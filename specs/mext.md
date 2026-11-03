@@ -24,11 +24,11 @@ Skill           에이전트용 작업 지침. 실행 어댑터 아님
 
 ## 2. 도입 흐름
 
-미구현: 도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다. 실행 파일은 하나.
+미구현: 도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다.
 
 ```bash
 # 도입 프로젝트
-npm install mext                 # npm 패키지 이름 미결
+npm install @obov/mext
 myapp mcp                        # MCP 서버. POST http://127.0.0.1:<port>/mcp
 
 # 고객
@@ -54,9 +54,8 @@ my-project/
 └── package.json
 ```
 
-미결: npm 패키지 이름 (`mext` 는 npm 에 다른 패키지가 있음)
-미결: 도입 프로젝트 실행 파일 이름의 결정 방식 (`package.json` bin · config)
-미결: `mext.config.ts` 항목
+미구현: npm 패키지 = `@obov/mext`.
+미구현: 도입 프로젝트 실행 파일 이름 = 도입 프로젝트 `package.json` 의 `bin`.
 미결: 서버 실행 진입점 (`myapp mcp`) 과 고객 배포 CLI 의 분리 (같은 실행 파일 · 별도 실행 파일)
 미결: MCP 클라이언트 등록 지원 범위 (등록 명령 안내 출력 · 클라이언트 설정 파일 기록)
 
@@ -67,14 +66,24 @@ my-project/
 미구현: `_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
 미구현: 개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
 
-미결: `index.ts` · 동적 인자 · private 파일 · 별칭 규칙
+미구현: 파일 규칙
+
+```text
+index.ts             네임스페이스 자체 명령어. commands/users/index.ts → users
+private              `_` · `.` 접두 파일 · 폴더는 명령어 아님 (`_index.md` 포함)
+제외                 *.test.ts · *.spec.ts · *.d.ts
+충돌                 같은 레벨의 users.ts 와 users/ 공존 = 빌드 오류
+세그먼트             kebab-case 만
+동적 인자            없음. 인자는 input 스키마로만
+별칭                 defineCommand 의 aliases. 같은 네임스페이스 안 kebab-case 세그먼트, 루트 금지. 응답 · help 는 정식 ID
+```
 
 ## 4. Command 계약
 
 ```ts
 // commands/users/get.ts
 import { z } from "zod"
-import { defineCommand } from "mext"
+import { defineCommand } from "@obov/mext"
 
 export default defineCommand({
   description: "Get a user by ID",
@@ -93,6 +102,8 @@ input                  필수. Zod 스키마. 검증 · CLI 플래그 · help ·
 output                 선택. MCP outputSchema 의 원본
 readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
 examples               선택. help · 오류 응답에 사용
+positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
+aliases                선택. 별칭
 ```
 
 미구현: 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
@@ -112,12 +123,45 @@ ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (M
 ```text
 UNKNOWN_COMMAND     요청 ID · suggested (유사 ID) · usage
 INVALID_ARGUMENT    missing_fields · expected_schema · examples
-PERMISSION_DENIED   필요한 scopes
+UNAUTHENTICATED     토큰 없음 · 잘못된 토큰. CLI 는 login 안내
+PERMISSION_DENIED   필요한 scopes · 보유 scopes
 ```
 
-미결: Zod 스키마 → CLI 플래그 매핑 범위 (중첩 객체 · 배열 · union · boolean 부정형 · positional 인자)
-미결: `ctx.principal` 형식 (CLI · MCP 공통 표현)
-미결: TTY 없는 CLI 실행에서 `ctx.ask()` 처리 (`--yes` · 즉시 오류)
+미구현: `ctx.principal` 형식
+
+```ts
+interface Principal {
+  id: string                         // "local:obov" | "user_123"
+  kind: "local" | "token" | "anonymous"
+  scopes: string[]                   // "*" = 전체
+  claims?: Record<string, unknown>   // 검증된 토큰 내용. 토큰 원문은 포함하지 않는다
+}
+```
+
+```text
+HTTP · CLI 원격    mext.config.ts 의 auth 함수가 요청마다 Authorization 헤더로 생성
+                   auth 미설정 = anonymous, scopes 없음 → readOnly 명령어만 실행
+                   잘못된 토큰 = 401 UNAUTHENTICATED. anonymous 로 낮추지 않는다
+로컬 · stdio       { id: "local:<OS 사용자>", kind: "local", scopes: ["*"] }. mext.config.ts 로 변경 가능
+```
+
+미구현: CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
+
+```text
+z.string · z.number           --name <v>
+z.boolean                     --x · --x=true|false · --no-x (--no- 는 boolean 만)
+z.enum · 리터럴 union          --x <a|b>
+z.array(원시 타입)             플래그 반복 (--tag a --tag b)
+z.object 1단                  점 플래그 (--filter.status active) 또는 JSON 문자열
+2단 이상 · union · record     JSON 문자열 (--filter '{"status":"active"}')
+입력 전체                     --input-json '<json>' · stdin (-)
+positional                    defineCommand 의 positional 로 명시
+camelCase 키                  --kebab-case
+변환 불가 타입 (any · 함수)    빌드 오류
+모르는 플래그                 항상 오류
+```
+
+미구현: TTY 없는 CLI 에서 `ctx.ask()` = 즉시 오류. `--yes` 가 있으면 확인 요청을 승인으로 처리.
 
 ## 5. CLI 어댑터
 
@@ -129,18 +173,26 @@ PERMISSION_DENIED   필요한 scopes
 로컬           핸들러를 CLI 프로세스 안에서 실행. ctx.principal.kind = local. 개발 · 사내 도구용
 ```
 
-미구현: `myapp login` = 토큰 발급 · 저장. 서버 URL 은 설정으로 지정. 토큰 없음 · 401 = login 안내 오류.
-
-미결: 로컬 모드 선택 방식 (플래그 · 환경변수 · 빌드 대상)
-미결: login 방식 (OAuth · API key) 과 토큰 저장 위치
-미결: 원격 모드 help 의 출처 (배포물 manifest · 서버 help 조회)
+미구현: 로컬 모드 선택 = `--local` 플래그 또는 환경변수 `<BIN>_MODE=local`. 핸들러가 없는 배포물에서는 로컬 모드 오류.
+미구현: `myapp login` = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. API key 는 환경변수 `<BIN>_TOKEN`.
+미구현: 토큰 저장 = OS 키체인. 키체인을 쓸 수 없으면 `~/.config/<bin>/credentials.json` (권한 0600).
+미구현: 서버 URL 은 설정으로 지정. 토큰 없음 · 401 = login 안내 오류.
+미구현: 원격 모드 help = 서버의 help 조회.
 미결: CLI 배포물에서 핸들러 코드를 빼는 빌드 방식
 
 미구현: `myapp help` · `myapp <ns> --help` · `myapp <ns> <cmd> --help` · `myapp <ns> <cmd> [flags]`
 미구현: 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
 
 미구현: CLI 파서 · help 생성은 자체 구현. 외부 CLI 프레임워크 의존 없음.
-미결: exit code ↔ 오류 코드 매핑
+미구현: exit code
+
+```text
+0     성공
+1     실행 오류
+2     INVALID_ARGUMENT · UNKNOWN_COMMAND
+77    UNAUTHENTICATED · PERMISSION_DENIED
+130   SIGINT
+```
 
 ## 6. MCP 어댑터
 
@@ -190,12 +242,12 @@ Origin         존재하고 허용 목록 밖이면 403
 
 미구현: 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry.
 
-미구현: help 탐색
+미구현: help 탐색. `command: "help"` + `args.target`.
 
 ```text
-help                네임스페이스 목록
-help users          users 의 명령어 목록
-help users.get      설명 · 입력 스키마 · 예시 · 오류 · 권한
+execute({ command: "help" })                                  네임스페이스 목록
+execute({ command: "help", args: { target: "users" } })       users 의 명령어 목록
+execute({ command: "help", args: { target: "users.get" } })   설명 · 입력 스키마 · 예시 · 오류 · 권한
 ```
 
 help 를 거치지 않은 유효한 호출도 실행한다. 검증은 서버가 독립적으로 수행한다.
@@ -211,9 +263,8 @@ split              query (readOnly 명령어 · help, readOnlyHint: true) + muta
 미구현: 노출 방식은 `mext.config.ts` 에서 고른다.
 미구현: dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
 
-미결: help 호출 형식 (`execute` 의 command 값 · 별도 도구)
-미결: 2025-11-25 이하 클라이언트 호환 (initialize 폴백) 지원 여부
-미결: 오래 걸리는 명령어의 tasks 확장 (`io.modelcontextprotocol/tasks`) 채택 여부
+미구현: 2025-11-25 이하 클라이언트 요청은 SDK `isLegacyRequest` 로 판별해 stateless 로 응답한다.
+미구현: tasks 확장 미사용. 오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
 
 ## 7. Skill
 
