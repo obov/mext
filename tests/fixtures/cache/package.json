@@ -1,0 +1,10 @@
+{
+  "name": "mext-fixture-cache",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "*"
+  }
+}

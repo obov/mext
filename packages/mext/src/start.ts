@@ -71,6 +71,7 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
       const server = serveMcpStdio({
         registry: build.registry,
         instrumentation: build.instrumentation,
+        manifestHash: build.manifest.manifestHash,
         principal: await resolveLocalPrincipal(build.config),
         ...(build.config.app ? { app: build.config.app } : {}),
         ...(build.config.tools ? { tools: build.config.tools } : {}),
@@ -233,6 +234,7 @@ function httpOptions(build: LoadedBuild, onerror: (error: Error) => void): McpHt
   return {
     registry: build.registry,
     instrumentation: build.instrumentation,
+    manifestHash: build.manifest.manifestHash,
     ...(config.app ? { app: config.app } : {}),
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),

@@ -32,12 +32,16 @@ import {
   formatProgress,
   formatResult,
 } from "../cli/output.ts"
+import { MANIFEST_HASH_META_KEY } from "../mcp/constants.ts"
+import { VERSION } from "../version.ts"
+import { openSchema, schemaCacheDir, schemaCacheFile, type FetchedHelp, type Schema } from "./cache.ts"
 import { manifestHelp, type ClientManifest } from "./manifest.ts"
 
 /**
  * 원격 실행 공용 runner: mext run --url (bin = mext) 과 고객 CLI (bin = cli.bin) 가 같은 코드 경로.
  * 서버 MCP 엔드포인트의 dispatcher 도구 (execute · split 의 query · mutate) 호출. 권한 검사는 서버만.
- * 경로 해석 · help · 플래그 파싱 = HelpSource (서버 help 또는 내장 manifest) 의 입력 스키마 (JSON Schema).
+ * 경로 해석 · help · 플래그 파싱 = HelpSource (캐시 · 내장 manifest · 서버 help, client/cache.ts) 의 입력 스키마 (JSON Schema).
+ * 로컬 파싱 실패 (UNKNOWN_COMMAND · INVALID_ARGUMENT) = 서버 help 로 1회 재시도. tools/call 결과의 manifestHash 로 drift 감지.
  * 토큰 = <BIN>_TOKEN, 없으면 저장된 토큰 (<bin> login). 출력 · exit code 는 로컬 모드와 같다.
  *
  * 이 모듈 (와 import 대상) 은 고객 CLI 번들에 들어간다: Zod · MCP 서버 SDK · 핸들러 · 스캔 · 빌드 코드 import 금지.
@@ -59,14 +63,13 @@ export interface RemoteRunOptions {
    * 없음 = 범용 형태: 서버 help 조회
    */
   manifest?: ClientManifest
+  /** 내장 manifest 의 manifestHash (빌드 시). manifest 와 같이 지정 */
+  manifestHash?: string
   /** 사람용 루트 help 뒤에 붙일 텍스트 (고객 CLI 의 login · logout · mcp install 목록) */
   rootHelpFooter?: string
 }
 
-/**
- * help 출처. 서버 (tools/list → dispatcher help 호출) · 내장 manifest.
- * 6단계 (스키마 drift · 캐시) 는 이 인터페이스를 감싸 캐시 → 내장 manifest → 서버 순서로 고른다
- */
+/** help 출처. 서버 (tools/list → dispatcher help 호출) · 내장 manifest · 스키마 캐시 (client/cache.ts Schema) */
 export interface HelpSource {
   /** 대상 ("" = 루트) → help. 없는 대상 = MextError UNKNOWN_COMMAND */
   help(target: string): Promise<Help>
@@ -96,33 +99,57 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
   io.signal?.addEventListener("abort", onAbort, { once: true })
   const lines = createLineReader(io)
   let session: Session | undefined
+  let schema: Schema | undefined
   try {
     if (!/^https?:\/\//i.test(url)) throw usageError(`--url must be an http(s) URL (got "${url}")`)
     session = openSession(options, tokenEnv, io, controller.signal)
     const s = session
-    const source = options.manifest ? manifestHelpSource(options.manifest) : serverHelpSource(s, ctx)
-
-    // <prog> help [target...]
-    if (rest[0] === "help") {
-      const tokens = rest.slice(1).filter((t) => !t.startsWith("-"))
-      const resolved = await resolveRemotePath(source, tokens)
-      if (resolved.consumed < tokens.length) throw await unknownAt(source, resolved, tokens.slice(resolved.consumed))
-      return printHelp(resolved.help, io, prog, json, ctx)
-    }
-
-    const resolved = await resolveRemotePath(source, rest)
-    const { help, consumed } = resolved
-    const command = help.kind === "command" ? help : help.kind === "namespace" ? help.command : undefined
-    const next = rest[consumed]
-    const acceptsPositional = command !== undefined && command.positional.length > 0
-    if (help.kind !== "command" && next !== undefined && !next.startsWith("-") && !acceptsPositional) {
-      throw await unknownAt(source, resolved, rest.slice(consumed))
-    }
-
+    schema = await openRunSchema(options, s, ctx, io)
+    const source: HelpSource = schema
     const wantsHelp = lead.help || beforeDashDash.includes("--help") || beforeDashDash.includes("-h")
-    if (wantsHelp) return printHelp(help, io, prog, json, ctx)
+    let stdin: Promise<string> | undefined
+    const readStdin = (): Promise<string> => (stdin ??= readAll(io.stdin))
 
-    if (!command) {
+    // 경로 해석 · 플래그 파싱 (로컬). 실패하면 서버 help 로 1회 재시도
+    const plan = async (): Promise<Plan> => {
+      // <prog> help [target...]
+      if (rest[0] === "help") {
+        const tokens = rest.slice(1).filter((t) => !t.startsWith("-"))
+        const resolved = await resolveRemotePath(source, tokens)
+        if (resolved.consumed < tokens.length) throw await unknownAt(source, resolved, tokens.slice(resolved.consumed))
+        return { kind: "help", help: resolved.help }
+      }
+      const resolved = await resolveRemotePath(source, rest)
+      const { help, consumed } = resolved
+      const command = help.kind === "command" ? help : help.kind === "namespace" ? help.command : undefined
+      const next = rest[consumed]
+      const acceptsPositional = command !== undefined && command.positional.length > 0
+      if (help.kind !== "command" && next !== undefined && !next.startsWith("-") && !acceptsPositional) {
+        throw await unknownAt(source, resolved, rest.slice(consumed))
+      }
+      if (wantsHelp) return { kind: "help", help }
+      if (!command) return { kind: "namespace", help }
+      const entry = entryFromHelp(command)
+      const parsed = await parseArgs(entry, rest.slice(consumed), { readStdin })
+      return { kind: "run", command, entry, input: parsed.input, yes: parsed.yes }
+    }
+    let planned: Plan
+    try {
+      planned = await plan()
+    } catch (error) {
+      if (!isLocalParseFailure(error) || !schema.refetch()) throw error
+      try {
+        planned = await plan()
+      } catch (retryError) {
+        // 재조회 실패 (오프라인 등) = 원래 로컬 오류
+        if (retryError instanceof RemoteTransportError || retryError instanceof RemoteRpcError) throw error
+        throw retryError
+      }
+    }
+
+    if (planned.kind === "help") return printHelp(planned.help, io, prog, json, ctx)
+    if (planned.kind === "namespace") {
+      const { help } = planned
       const id = help.kind === "namespace" ? help.id : ""
       const error = new MextError(
         "UNKNOWN_COMMAND",
@@ -135,11 +162,10 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
       return EXIT.usage
     }
 
-    const entry = entryFromHelp(command)
-    const parsed = await parseArgs(entry, rest.slice(consumed), { readStdin: () => readAll(io.stdin) })
-    const yes = lead.yes || parsed.yes
-    const tool = commandTool(await s.tools(), command)
-    const args = { command: entry.id, args: parsed.input as Record<string, unknown> }
+    const { command, entry } = planned
+    const yes = lead.yes || planned.yes
+    const tool = commandTool(dispatcherOf(url, await schema.tools()), command)
+    const args = { command: entry.id, args: planned.input as Record<string, unknown> }
     const result = await s.call((o) =>
       s.client.callTool(tool, args, {
         ...o,
@@ -154,6 +180,8 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
         onInputRequired: inputHandler(io, lines, yes, entry.id, controller.signal),
       }),
     )
+    // drift: 이번 결과는 그대로, 다르면 캐시 stale (다음 실행에서 서버 help)
+    schema.observe(metaHash(result))
     if (result.isError === true) throw toolError(result, ctx)
     const value = result.structuredContent === undefined ? textValue(result) : result.structuredContent
     io.stdout.write(json ? formatJson(value) : formatResult(value))
@@ -165,7 +193,46 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
   } finally {
     io.signal?.removeEventListener("abort", onAbort)
     lines.close()
+    await schema?.save()
   }
+}
+
+/** 로컬 경로 해석 · 플래그 파싱 결과 */
+type Plan =
+  | { kind: "help"; help: Help }
+  | { kind: "namespace"; help: Help }
+  | { kind: "run"; command: CommandHelp; entry: RegisteredCommand; input: unknown; yes: boolean }
+
+/** 서버 help 재조회 대상 로컬 오류 */
+function isLocalParseFailure(error: unknown): boolean {
+  return error instanceof MextError && (error.code === "UNKNOWN_COMMAND" || error.code === "INVALID_ARGUMENT")
+}
+
+/** 결과 _meta["dev.mext/manifestHash"] */
+function metaHash(result: CallToolResult): string | undefined {
+  const meta = result._meta
+  const value = isRecord(meta) ? meta[MANIFEST_HASH_META_KEY] : undefined
+  return typeof value === "string" ? value : undefined
+}
+
+/** 이번 실행의 스키마 상태: 캐시 파일 (<BIN>_CACHE_DIR · XDG · HOME) · 내장 manifest · 서버 help */
+function openRunSchema(options: RemoteRunOptions, s: Session, ctx: ReportContext, io: CliIo): Promise<Schema> {
+  const dir = schemaCacheDir(options.bin, io.env)
+  return openSchema({
+    file: dir === undefined ? undefined : schemaCacheFile(dir, options.url),
+    url: options.url,
+    client: { bin: options.bin, version: options.version, mext: VERSION },
+    ...(options.manifest && options.manifestHash !== undefined
+      ? { embedded: { manifest: options.manifest, hash: options.manifestHash } }
+      : {}),
+    fetchHelp: serverHelpFetcher(s, ctx),
+    fetchTools: async () => {
+      const r = await s.call((o) => s.client.listToolsResult(o))
+      dispatcherOf(s.url, r.tools)
+      return r.ttlMs === undefined ? { tools: r.tools } : { tools: r.tools, ttlMs: r.ttlMs }
+    },
+    warn: (message) => io.stderr.write(message),
+  })
 }
 
 /* 세션: 클라이언트 · 토큰 · dispatcher 도구 */
@@ -187,8 +254,6 @@ interface Session {
   readonly auth: AuthSource
   /** 401 이면 refresh_token 으로 1회 갱신 후 재시도 */
   call<T>(fn: (options: { signal: AbortSignal }) => Promise<T>): Promise<T>
-  /** tools/list → dispatcher 도구 (실행당 1회, 필요할 때) */
-  tools(): Promise<Tools>
 }
 
 /** 네트워크 · 키체인 접근은 첫 요청까지 미룬다 (번들 형태의 help 는 둘 다 없음) */
@@ -235,7 +300,6 @@ function openSession(options: RemoteRunOptions, tokenEnv: string, io: CliIo, sig
       throw error
     }
   }
-  let tools: Promise<Tools> | undefined
   return {
     url,
     client,
@@ -243,13 +307,11 @@ function openSession(options: RemoteRunOptions, tokenEnv: string, io: CliIo, sig
       return auth
     },
     call,
-    tools: () => (tools ??= loadTools(url, client, call)),
   }
 }
 
-/** tools/list → dispatcher 도구 (execute 또는 query · mutate) */
-async function loadTools(url: string, client: RemoteClient, call: Session["call"]): Promise<Tools> {
-  const list = await call((o) => client.listTools(o))
+/** tools/list 결과 → dispatcher 도구 (execute 또는 query · mutate). 없으면 RemoteTransportError */
+function dispatcherOf(url: string, list: RemoteTool[]): Tools {
   const execute = list.find((t) => t.name === "execute")
   const query = list.find((t) => t.name === "query")
   const helpTool = execute ?? query
@@ -265,20 +327,26 @@ function commandTool(tools: Tools, command: CommandHelp): RemoteTool {
   return byName(command.tool) ?? byName("execute") ?? byName(command.readOnly ? "query" : "mutate") ?? tools.helpTool
 }
 
-/** 범용 형태 · mext run --url: 서버의 dispatcher help */
-function serverHelpSource(s: Session, ctx: ReportContext): HelpSource {
-  return {
-    async help(target) {
-      const { helpTool } = await s.tools()
-      const args = target === "" ? { command: "help" } : { command: "help", args: { target } }
-      const result = await s.call((o) => s.client.callTool(helpTool, args, o))
-      if (result.isError === true) throw toolError(result, ctx)
-      const value = result.structuredContent
-      if (!isRecord(value) || (value.kind !== "root" && value.kind !== "namespace" && value.kind !== "command")) {
-        throw new RemoteTransportError(`${s.url} returned an unexpected help result.`)
-      }
-      return value as unknown as Help
-    },
+/** 서버의 dispatcher help (tools/call). UNKNOWN_COMMAND = 캐시할 결과, 그 외 오류 = throw */
+function serverHelpFetcher(
+  s: Session,
+  ctx: ReportContext,
+): (target: string, tools: () => Promise<RemoteTool[]>) => Promise<FetchedHelp> {
+  return async (target, tools) => {
+    const { helpTool } = dispatcherOf(s.url, await tools())
+    const args = target === "" ? { command: "help" } : { command: "help", args: { target } }
+    const result = await s.call((o) => s.client.callTool(helpTool, args, o))
+    const hash = metaHash(result)
+    if (result.isError === true) {
+      const error = toolError(result, ctx)
+      if (error instanceof MextError && error.code === "UNKNOWN_COMMAND") return { value: { error: error.toJSON() }, hash }
+      throw error
+    }
+    const value = result.structuredContent
+    if (!isRecord(value) || (value.kind !== "root" && value.kind !== "namespace" && value.kind !== "command")) {
+      throw new RemoteTransportError(`${s.url} returned an unexpected help result.`)
+    }
+    return { value: { help: value as unknown as Help }, hash }
   }
 }
 

@@ -24,7 +24,7 @@ export interface CustomerCliConfig {
   packageName: string
   /** 빌드한 @obov/mext 버전 */
   mextVersion: string
-  /** 빌드 시 manifestHash (6단계: 서버 _meta["dev.mext/manifestHash"] 와 비교) */
+  /** 빌드 시 manifestHash. 번들 형태 = 내장 manifest 의 해시 (서버 _meta["dev.mext/manifestHash"] 와 비교) */
   manifestHash: string
   /** 번들 형태의 내장 manifest. 없음 = 범용 형태 */
   manifest?: ClientManifest
@@ -77,7 +77,7 @@ export async function runCustomerCli(
       prog: bin,
       login: `${bin} login`,
       version: config.version,
-      ...(config.manifest ? { manifest: config.manifest } : {}),
+      ...(config.manifest ? { manifest: config.manifest, manifestHash: config.manifestHash } : {}),
       rootHelpFooter: builtinHelp(config, url),
     },
     argv,

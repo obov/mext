@@ -1,4 +1,4 @@
-export { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
+export { DEFAULT_HOST, DEFAULT_PORT, MANIFEST_HASH_META_KEY, MCP_PATH } from "./constants.ts"
 export {
   callDispatcher,
   dispatcherInputSchema,
@@ -32,6 +32,7 @@ export {
   principalAuthInfo,
   principalFromAuthInfo,
   PROGRESS_INTERVAL_MS,
+  registryManifestHash,
   TOOLS_LIST_CACHE,
 } from "./server.ts"
 export type { McpCoreOptions } from "./server.ts"

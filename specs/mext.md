@@ -231,13 +231,14 @@ cli: {
 고객 CLI 산출물 = `.mext/cli/` npm 패키지. `package.json` (name · version · bin · engines, dependencies 없음) + 번들된 실행 파일 하나 (mext 클라이언트 포함). 서버 코드 · MCP 서버 SDK · 핸들러 · 서버 환경변수 없음.
 고객 CLI 명령 = `<bin> help` · `<bin> <ns> <cmd> [flags]` · `<bin> login` · `<bin> logout` · `<bin> mcp install` · `<bin> --version`.
 
-미구현: 스키마 drift (manifest 와 서버 불일치)
+스키마 drift (manifest 와 서버 불일치)
 
 ```text
 manifestHash    명령어 ID · 입력 스키마 · 안전성 메타데이터의 정규화 JSON sha256. 빌드 manifest 에 포함
 서버            server/discover 결과와 모든 tools/call 결과의 _meta["dev.mext/manifestHash"] 로 현재 값 전달
 캐시            ${XDG_CACHE_HOME:-~/.cache}/<bin>/<서버 URL 해시>.json. tools/list · help 결과 + manifestHash + 클라이언트 버전.
                 수명 = tools/list 의 ttlMs. 클라이언트 버전이 바뀌면 무효
+                `<BIN>_CACHE_DIR` 가 있으면 그 폴더 (테스트 · CI)
 일치            캐시 (없으면 내장 manifest) 로 help · 플래그 파싱. 네트워크 왕복은 tools/call 하나
 불일치          이번 결과는 그대로 사용, 캐시를 stale 로 표시해 다음 실행에서 서버 help 재조회
 로컬 파싱 실패   UNKNOWN_COMMAND · INVALID_ARGUMENT 를 내기 전 서버 help 1회 재조회 후 재시도

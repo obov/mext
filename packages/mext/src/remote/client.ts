@@ -115,10 +115,18 @@ export interface RemoteClientOptions {
   clientInfo?: { name: string; version: string }
 }
 
+/** tools/list 전체 페이지 + 첫 페이지의 캐시 힌트 (2026-07-28 ttlMs · cacheScope) */
+export interface ToolsListResult {
+  tools: RemoteTool[]
+  ttlMs?: number
+  cacheScope?: string
+}
+
 export interface RemoteClient {
   readonly url: string
   request(method: string, params?: Record<string, unknown>, options?: RequestOptions): Promise<Record<string, unknown>>
   listTools(options?: RequestOptions): Promise<RemoteTool[]>
+  listToolsResult(options?: RequestOptions): Promise<ToolsListResult>
   callTool(tool: RemoteTool, args: Record<string, unknown>, options?: CallToolOptions): Promise<CallToolResult>
 }
 
@@ -202,18 +210,23 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
     return message.result
   }
 
-  const listTools = async (opts: RequestOptions = {}): Promise<RemoteTool[]> => {
+  const listToolsResult = async (opts: RequestOptions = {}): Promise<ToolsListResult> => {
     const tools: RemoteTool[] = []
+    const out: ToolsListResult = { tools }
     let cursor: string | undefined
     for (let page = 0; page < 100; page++) {
       const result = await request("tools/list", cursor === undefined ? {} : { cursor }, opts)
+      if (page === 0) {
+        if (typeof result.ttlMs === "number" && Number.isFinite(result.ttlMs) && result.ttlMs >= 0) out.ttlMs = result.ttlMs
+        if (typeof result.cacheScope === "string") out.cacheScope = result.cacheScope
+      }
       if (Array.isArray(result.tools)) {
         for (const t of result.tools) if (isRecord(t) && typeof t.name === "string") tools.push(t as unknown as RemoteTool)
       }
       if (typeof result.nextCursor !== "string" || result.nextCursor === "") break
       cursor = result.nextCursor
     }
-    return tools
+    return out
   }
 
   const callTool = async (
@@ -244,7 +257,8 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
   return {
     url: options.url,
     request: (method, params, opts) => request(method, params, opts),
-    listTools,
+    listTools: async (opts) => (await listToolsResult(opts)).tools,
+    listToolsResult,
     callTool,
   }
 }

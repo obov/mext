@@ -49,6 +49,8 @@ export interface McpHttpOptions {
   progressInterval?: number
   /** loadInstrumentation 결과 (onCommandError · span, transport = "http") */
   instrumentation?: Instrumentation
+  /** _meta["dev.mext/manifestHash"]. McpCoreOptions.manifestHash (기본 = registry 로 계산) */
+  manifestHash?: string
   /**
    * OAuth 보호 자원 메타데이터 (RFC 9728). 지정하면 GET /.well-known/oauth-protected-resource/mcp ·
    * /.well-known/oauth-protected-resource 응답, 401 의 WWW-Authenticate 에 resource_metadata.
@@ -96,6 +98,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
+    ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
     transport: "http",
   })
   const report = reporter(options.onerror)

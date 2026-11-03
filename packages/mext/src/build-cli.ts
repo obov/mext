@@ -184,6 +184,7 @@ function readme(cli: CliConfig, packageName: string): string {
     `- \`${prefix}_TOKEN\`: API token (used instead of the stored login)`,
     `- \`${prefix}_URL\`: server URL (default: ${cli.url})`,
     `- \`${prefix}_NO_KEYRING=1\`: store the token in \`~/.config/${bin}/credentials.json\` instead of the OS keychain`,
+    `- \`${prefix}_CACHE_DIR\`: server schema cache folder (default: \`\${XDG_CACHE_HOME:-~/.cache}/${bin}\`)`,
     "",
     "Exit codes: 0 success · 1 error · 2 invalid arguments or unknown command · 77 authentication or permission · 130 interrupted.",
     "",

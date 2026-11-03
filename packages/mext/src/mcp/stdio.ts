@@ -31,6 +31,8 @@ export interface McpStdioOptions {
   progressInterval?: number
   /** loadInstrumentation 결과 (onCommandError · span, transport = "stdio") */
   instrumentation?: Instrumentation
+  /** _meta["dev.mext/manifestHash"]. McpCoreOptions.manifestHash (기본 = registry 로 계산) */
+  manifestHash?: string
 }
 
 export interface McpStdioServer {
@@ -54,6 +56,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
+    ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
     transport: "stdio",
   })
   const transport = new StdioServerTransport(options.stdin, options.stdout)

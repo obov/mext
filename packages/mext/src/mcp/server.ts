@@ -14,6 +14,8 @@ import type { Instrumentation, Transport } from "../instrumentation.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
+import { describeCommand, manifestHash } from "../manifest.ts"
+import { MANIFEST_HASH_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
 
@@ -25,6 +27,7 @@ export const TOOLS_LIST_CACHE = { ttlMs: 300_000, cacheScope: "public" } as cons
  * TS SDK 클라이언트 기본 타임아웃 60초 · 프록시 유휴 타임아웃 (보통 60초) 보다 충분히 짧게
  */
 export const PROGRESS_INTERVAL_MS = 15_000
+
 
 export interface McpCoreOptions {
   registry: Registry
@@ -52,6 +55,11 @@ export interface McpCoreOptions {
   instrumentation?: Instrumentation
   /** onCommandError · span 의 transport. HTTP · stdio 어댑터가 지정 */
   transport?: Transport
+  /**
+   * _meta["dev.mext/manifestHash"] 값. 기본 = registry 명령어로 계산 (mext dev = 스캔 결과).
+   * mext start = manifest.json 의 manifestHash (같은 함수로 계산한 값)
+   */
+  manifestHash?: string
 }
 
 /**
@@ -63,12 +71,14 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
   const getApp = memoizeApp(options.app)
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
+  const meta = { [MANIFEST_HASH_META_KEY]: options.manifestHash ?? registryManifestHash(options.registry) }
   return (requestContext) => {
     const principal = resolvePrincipal(options.principal, requestContext)
     const server = new McpServer(serverInfo, {
       capabilities: { tools: { listChanged: false } },
       cacheHints: { "tools/list": TOOLS_LIST_CACHE, "server/discover": TOOLS_LIST_CACHE },
     })
+    withDiscoverMeta(server, meta)
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -78,10 +88,33 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
           inputSchema: passthroughSchema(tool.inputSchema),
           annotations: tool.annotations,
         },
-        (args, ctx) => runTool(options, tools, tool, args, ctx, principal, getApp, signer),
+        async (args, ctx) => withMeta(await runTool(options, tools, tool, args, ctx, principal, getApp, signer), meta),
       )
     }
     return server
+  }
+}
+
+/** registry 명령어 메타데이터의 manifestHash (빌드 manifest 와 같은 계산) */
+export function registryManifestHash(registry: Registry): string {
+  return manifestHash([...registry.commands.values()].map(describeCommand))
+}
+
+/** 결과 _meta 에 mext 키 추가 (SDK 의 serverInfo 등 기존 _meta 유지) */
+function withMeta<T extends { _meta?: Record<string, unknown> }>(result: T, meta: Record<string, unknown>): T {
+  return { ...result, _meta: { ...result._meta, ...meta } }
+}
+
+/**
+ * server/discover 결과에 _meta 추가. SDK 의 discover handler 는 McpServer 생성 후 transport 진입점이
+ * (재)설치하고 매번 server._ondiscover() 를 부르므로 인스턴스 메서드를 감싼다 (공개 API 에 discover _meta 옵션 없음)
+ */
+function withDiscoverMeta(server: McpServer, meta: Record<string, unknown>): void {
+  const inner = server.server as unknown as { _ondiscover?: () => Record<string, unknown> }
+  const original = inner._ondiscover
+  if (typeof original !== "function") return
+  inner._ondiscover = function (this: unknown) {
+    return withMeta(original.call(inner) as { _meta?: Record<string, unknown> }, meta)
   }
 }
 
