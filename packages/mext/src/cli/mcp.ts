@@ -97,6 +97,7 @@ async function http(args: McpArgs, io: CliIo): Promise<number> {
       ...(config.app ? { app: config.app } : {}),
       ...(config.auth ? { auth: config.auth } : {}),
       ...(config.tools ? { tools: config.tools } : {}),
+      ...(config.oauth ? { oauth: config.oauth } : {}),
       server: {
         ...config.server,
         ...(args.host !== undefined ? { host: args.host } : {}),

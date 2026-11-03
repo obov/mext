@@ -77,6 +77,7 @@ export function formatError(error: unknown, prog: string): string {
     lines.push(`  held scopes: ${d.held_scopes.join(", ") || "(none)"}`)
   } else if (isMextError(error, "UNAUTHENTICATED")) {
     lines.push(`error: ${error.message}`)
+    if (error.details.login !== undefined) lines.push(`Run "${error.details.login}" to log in.`)
   } else if (isMextError(error, "INPUT_UNAVAILABLE")) {
     lines.push(`error: ${error.message}`)
   } else if (error instanceof Error) {

@@ -306,6 +306,126 @@ function analyzed(entry: RegisteredCommand): { spec: CliSpec; problems: string[]
   return result
 }
 
+/**
+ * Registry 밖 명령어 (원격 help 로 만든 항목) 의 CLI 필드 지정. 이후 cliSpec · parseArgs · help 가 이 값을 쓴다.
+ * 로컬 명령어는 Zod 스키마로 분석하므로 쓰지 않는다
+ */
+export function defineCliSpec(entry: RegisteredCommand, spec: CliSpec): void {
+  specCache.set(entry, { spec, problems: [] })
+}
+
+// ---------------------------------------------------------------- JSON Schema 분석 (원격)
+
+/**
+ * input JSON Schema (원격 help 의 inputSchema) → CLI 필드. 로컬 (Zod) 분석과 같은 규칙을 JSON Schema 모양으로:
+ * type string · number · integer · boolean · enum · const · 리터럴 anyOf = 원시, nullable (anyOf null) 은 벗김,
+ * 원시 배열 = 반복, 최상위 1단 객체 (하위 전부 원시 · 원시 배열) = 점 플래그, 그 외 = JSON 문자열.
+ * 플래그로 쓸 수 없는 키 · 예약 플래그 · 충돌 키는 건너뛴다 (--input-json 으로 전달)
+ */
+export function cliSpecFromJsonSchema(jsonSchema: JsonSchema, positional: readonly string[] = []): CliSpec {
+  const { props, required } = propertiesOf(jsonSchema)
+  const fields: CliField[] = []
+  const flags = new Set<string>()
+  for (const [key, sub] of Object.entries(props)) {
+    const kind = jsonKind(sub, true)
+    const f = field(key, kind, sub, required.includes(key))
+    if (!FLAG_PATTERN.test(f.flag) || RESERVED_FLAGS.includes(f.flag) || flags.has(f.flag)) continue
+    if (kind.type === "object") {
+      const subProps = propertiesOf(stripNullable(sub))
+      const subs: CliField[] = []
+      const subFlags = new Set<string>()
+      for (const s of kind.fields) {
+        const sf = field(s.key, s.kind, subProps.props[s.key], subProps.required.includes(s.key))
+        if (!FLAG_PATTERN.test(sf.flag) || subFlags.has(sf.flag)) continue
+        subFlags.add(sf.flag)
+        subs.push(sf)
+      }
+      f.kind = { type: "object", fields: subs }
+    }
+    flags.add(f.flag)
+    fields.push(f)
+  }
+  return { fields, positional: positional.filter((k) => fields.some((f) => f.key === k)) }
+}
+
+function isJsonObject(value: unknown): value is JsonSchema {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isPrimitive(value: unknown): value is Primitive {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+}
+
+/** anyOf · oneOf 에서 { type: "null" } 을 뺀 나머지가 하나면 그것, type 배열의 "null" 제거 */
+function stripNullable(schema: JsonSchema): JsonSchema {
+  for (const key of ["anyOf", "oneOf"]) {
+    const list = schema[key]
+    if (!Array.isArray(list)) continue
+    const rest = list.filter((s) => !(isJsonObject(s) && s.type === "null"))
+    if (rest.length === 1 && rest.length < list.length && isJsonObject(rest[0])) return rest[0]
+  }
+  if (Array.isArray(schema.type)) {
+    const types = schema.type.filter((t) => t !== "null")
+    if (types.length === 1) return { ...schema, type: types[0] }
+  }
+  return schema
+}
+
+function jsonLiterals(schema: JsonSchema): Primitive[] | undefined {
+  if (Array.isArray(schema.enum)) return schema.enum.every(isPrimitive) ? [...new Set(schema.enum)] : undefined
+  if ("const" in schema) return isPrimitive(schema.const) ? [schema.const] : undefined
+  for (const key of ["anyOf", "oneOf"]) {
+    const list = schema[key]
+    if (!Array.isArray(list)) continue
+    const out: Primitive[] = []
+    for (const option of list) {
+      const values = isJsonObject(option) ? jsonLiterals(option) : undefined
+      if (!values) return undefined
+      out.push(...values)
+    }
+    return [...new Set(out)]
+  }
+  return undefined
+}
+
+function jsonScalar(raw: unknown): ScalarKind | undefined {
+  if (!isJsonObject(raw)) return undefined
+  const schema = stripNullable(raw)
+  const values = jsonLiterals(schema)
+  if (values) return { type: "enum", values }
+  switch (schema.type) {
+    case "string":
+      return { type: "string" }
+    case "number":
+    case "integer":
+      return { type: "number" }
+    case "boolean":
+      return { type: "boolean" }
+  }
+  return undefined
+}
+
+function jsonKind(raw: unknown, topLevel: boolean): FieldKind {
+  const scalar = jsonScalar(raw)
+  if (scalar) return scalar
+  if (!isJsonObject(raw)) return { type: "json" }
+  const schema = stripNullable(raw)
+  if (schema.type === "array" && isJsonObject(schema.items)) {
+    const item = jsonScalar(schema.items)
+    return item ? { type: "array", item } : { type: "json" }
+  }
+  if (topLevel && schema.type === "object" && isJsonObject(schema.properties)) {
+    const fields: CliField[] = []
+    for (const [key, sub] of Object.entries(schema.properties)) {
+      const kind = jsonKind(sub, false)
+      if (kind.type === "json" || kind.type === "object") return { type: "json" }
+      fields.push(field(key, kind, undefined))
+    }
+    return { type: "object", fields }
+  }
+  return { type: "json" }
+}
+
 /** 명령어의 CLI 필드 (캐시) */
 export function cliSpec(entry: RegisteredCommand): CliSpec {
   return analyzed(entry).spec

@@ -126,7 +126,7 @@ ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/prog
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
 ```
 
-미구현: 구조화 오류
+구조화 오류
 
 ```text
 UNKNOWN_COMMAND     요청 ID · suggested (유사 ID) · usage
@@ -173,7 +173,7 @@ TTY 없는 CLI 에서 `ctx.ask()` = 즉시 오류. `--yes` 가 있으면 확인 
 
 ## 5. CLI 어댑터
 
-미구현: 실행 모드
+실행 모드
 
 ```text
 로컬     핸들러를 CLI 프로세스 안에서 실행. ctx.principal.kind = local. mext CLI 만
@@ -188,7 +188,7 @@ mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 
 미구현: login = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. 고객 CLI `myapp login`, mext CLI `mext login --url <url>`.
 미구현: API key = 환경변수. 고객 CLI `<BIN>_TOKEN`, mext CLI `MEXT_TOKEN`.
 미구현: 토큰 저장 = OS 키체인, 서버 URL 별. 키체인을 쓸 수 없으면 `~/.config/<bin>/credentials.json` (권한 0600).
-미구현: 토큰 없음 · 401 = login 안내 오류.
+토큰 없음 · 401 = login 안내 오류.
 미구현: 원격 모드 help = 서버의 help 조회. 번들 형태는 오프라인일 때 manifest 사용.
 미구현: 고객 배포 CLI 형태 (둘 다 제공. 핸들러 코드 없음)
 

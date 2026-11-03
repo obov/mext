@@ -67,6 +67,8 @@ export interface MextErrorDetails {
   }
   UNAUTHENTICATED: {
     reason: "missing_token" | "invalid_token"
+    /** CLI 원격 실행: 토큰 발급 명령 (mext login --url <url>) */
+    login?: string
   }
   PERMISSION_DENIED: {
     command: string

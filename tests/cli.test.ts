@@ -226,7 +226,7 @@ test("help 보다 모르는 명령어가 먼저 · 네임스페이스만 지정 
 test("mext: help · 모르는 하위 명령 exit 2", async () => {
   const help = await mext(["--help"])
   assert.equal(help.code, 0)
-  assert.match(help.stdout, /Commands:\n {2}run {2}Run a command locally/)
+  assert.match(help.stdout, /Commands:\n {2}run +Run a command locally/)
   const unknown = await mext(["runn"])
   assert.equal(unknown.code, 2)
   assert.match(unknown.stderr, /Did you mean "mext run"\?/)

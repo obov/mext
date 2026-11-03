@@ -3,6 +3,7 @@ import { closest } from "../suggest.ts"
 import { table } from "./help.ts"
 import { resolveIo, type CliIo } from "./io.ts"
 import { EXIT } from "./output.ts"
+import { runLogin } from "./login.ts"
 import { mcpCommand } from "./mcp.ts"
 import { runCommand } from "./run.ts"
 
@@ -20,12 +21,13 @@ export interface CliSubcommand {
  * 순서 = help 표시 순서.
  */
 export const SUBCOMMANDS: CliSubcommand[] = [
-  { name: "run", summary: "Run a command locally (mext run help)", run: runCommand },
+  { name: "run", summary: "Run a command locally, or remotely with --url (mext run help)", run: runCommand },
   {
     name: "mcp",
     summary: "MCP server: Streamable HTTP (mext mcp), stdio (mext mcp --stdio), client setup (mext mcp install)",
     run: mcpCommand,
   },
+  { name: "login", summary: "Log in to a remote server (mext login --url <url>)", run: runLogin },
 ]
 
 /**

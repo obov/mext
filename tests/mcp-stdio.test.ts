@@ -137,6 +137,9 @@ describe("mext mcp --stdio", () => {
       const args = { text: "hey", times: 2 }
       const viaStdio = await callStdio(child, 1, "echo", args)
       const viaHttp = await callHttp(url, "echo", args)
+      // mext.config.ts oauth = 보호 자원 메타데이터
+      const prm = (await (await fetch(new URL("/.well-known/oauth-protected-resource/mcp", url))).json()) as Record<string, unknown>
+      assert.deepEqual(prm.authorization_servers, ["https://auth.example.com"])
       assert.deepEqual(viaStdio.structuredContent, { echoed: "hey hey", greeting: "hi" })
       assert.deepEqual(viaStdio, viaHttp)
 

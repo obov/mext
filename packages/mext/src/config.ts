@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { MextApp } from "./command.ts"
+import type { OAuthResourceOptions } from "./mcp/http.ts"
 import { localPrincipal, type Principal } from "./principal.ts"
 
 /** mext.config.ts 의 default export */
@@ -15,13 +16,15 @@ export interface MextConfig {
   /** MCP 노출 방식. 기본 "execute" */
   tools?: "execute" | "split"
   server?: { host?: string; port?: number; allowedOrigins?: string[] }
+  /** HTTP 전용. OAuth 보호 자원 메타데이터 (인가 서버 위치). mext login · MCP 클라이언트의 discovery */
+  oauth?: OAuthResourceOptions
   /** 로컬 실행 (mext run · stdio) 주체. 기본 localPrincipal() */
   localPrincipal?: Principal | (() => Principal | Promise<Principal>)
 }
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "localPrincipal"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal"]
 
 /** 타입 도우미. 값은 그대로 반환 */
 export function defineConfig(config: MextConfig): MextConfig {
@@ -68,6 +71,12 @@ function validateConfig(value: unknown): MextConfig {
   if (c.auth !== undefined && typeof c.auth !== "function") fail("auth must be a function")
   if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split") fail('tools must be "execute" or "split"')
   if (c.server !== undefined && (typeof c.server !== "object" || c.server === null)) fail("server must be an object")
+  if (c.oauth !== undefined) {
+    const o = c.oauth as { authorizationServers?: unknown } | null
+    if (typeof o !== "object" || o === null || !Array.isArray(o.authorizationServers) || o.authorizationServers.length === 0) {
+      fail("oauth.authorizationServers must be a non-empty array of URLs")
+    }
+  }
   const lp = c.localPrincipal
   if (lp !== undefined && typeof lp !== "function" && !isPrincipal(lp)) {
     fail("localPrincipal must be a Principal ({ id, kind, scopes }) or a function")

@@ -9,14 +9,18 @@ import { analyzeInput, assertCliConvertible, coerceValue, parseArgs } from "./ar
 import { cliPath, helpData, renderHelp } from "./help.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
 import { CliInterrupted, EXIT, errorJson, exitCodeOf, formatError, formatJson, formatResult } from "./output.ts"
+import { remoteTarget, runRemoteCommand } from "./remote.ts"
 
 export const RUN_PROG = "mext run"
 
 /**
  * mext run <ns> <cmd> [flags] — 로컬 실행 (ctx.principal.kind = local, mext.config.ts 의 localPrincipal 로 변경 가능).
  * mext run help [target] · mext run [<ns> [<cmd>]] --help · --json · --yes.
+ * --url <url> (또는 MEXT_URL) = 원격 실행 (cli/remote.ts)
  */
 export async function runCommand(argv: readonly string[], io: CliIo): Promise<number> {
+  const remote = remoteTarget(argv, io.env)
+  if (remote) return runRemoteCommand(remote, io)
   const prog = RUN_PROG
   const lead = { json: false, yes: false, help: false }
   let i = 0

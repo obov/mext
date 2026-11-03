@@ -35,8 +35,14 @@ export {
   TOOLS_LIST_CACHE,
 } from "./server.ts"
 export type { McpCoreOptions } from "./server.ts"
-export { createMcpHttpHandler, MAX_BODY_BYTES, originAllowed, startMcpHttpServer } from "./http.ts"
-export type { McpAuthRequest, McpHttpListener, McpHttpOptions, McpHttpServer } from "./http.ts"
+export {
+  createMcpHttpHandler,
+  MAX_BODY_BYTES,
+  originAllowed,
+  PROTECTED_RESOURCE_METADATA_PATH,
+  startMcpHttpServer,
+} from "./http.ts"
+export type { McpAuthRequest, McpHttpListener, McpHttpOptions, McpHttpServer, OAuthResourceOptions } from "./http.ts"
 export { mcpInstallText } from "./install.ts"
 export type { McpInstallOptions } from "./install.ts"
 export { redirectStdout, serveMcpStdio } from "./stdio.ts"

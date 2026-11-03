@@ -45,7 +45,24 @@ export interface McpHttpOptions {
   requestStateKey?: McpCoreOptions["requestStateKey"]
   /** 주기 progress 간격 (ms). McpCoreOptions.progressInterval */
   progressInterval?: number
+  /**
+   * OAuth 보호 자원 메타데이터 (RFC 9728). 지정하면 GET /.well-known/oauth-protected-resource/mcp ·
+   * /.well-known/oauth-protected-resource 응답, 401 의 WWW-Authenticate 에 resource_metadata.
+   * 클라이언트 (mext login · MCP 클라이언트) 가 인가 서버를 찾는 데 쓴다
+   */
+  oauth?: OAuthResourceOptions
 }
+
+export interface OAuthResourceOptions {
+  /** 인가 서버 issuer URL (1개 이상) */
+  authorizationServers: string[]
+  scopesSupported?: string[]
+  /** 토큰 대상 자원 ID (RFC 8707). 기본 = 요청 Host 기준 http://<host>/mcp (프록시 · TLS 뒤에서는 지정) */
+  resource?: string
+}
+
+/** RFC 9728 well-known 경로 */
+export const PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
 
 export type McpHttpListener = ((req: IncomingMessage, res: ServerResponse) => void) & {
   /** 진행 중인 요청 abort · SDK handler 정리 */
@@ -83,6 +100,11 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = requestUrl(req)
+    const oauth = options.oauth
+    if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
+      if (req.method !== "GET") return sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" })
+      return sendJson(res, 200, protectedResourceMetadata(oauth, url))
+    }
     if (url.pathname !== MCP_PATH) return sendJson(res, 404, rpcError(-32_000, `Not found. The MCP endpoint is POST ${MCP_PATH}.`))
     const origin = header(req, "origin")
     if (origin !== undefined && origin !== "" && !originAllowed(origin, allowedOrigins)) {
@@ -102,7 +124,9 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
       try {
         principal = await options.auth({ authorization: header(req, "authorization") })
       } catch (error) {
-        if (isMextError(error, "UNAUTHENTICATED")) return sendUnauthenticated(res, error, id)
+        if (isMextError(error, "UNAUTHENTICATED")) {
+          return sendUnauthenticated(res, error, id, oauth ? resourceMetadataUrl(oauth, url) : undefined)
+        }
         report(error)
         return sendJson(res, 500, rpcError(-32_603, "Internal server error", undefined, id))
       }
@@ -285,9 +309,44 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
   res.end(text)
 }
 
-function sendUnauthenticated(res: ServerResponse, error: MextError<"UNAUTHENTICATED">, id: string | number | null): void {
-  const challenge = error.details.reason === "invalid_token" ? 'Bearer error="invalid_token"' : "Bearer"
+function sendUnauthenticated(
+  res: ServerResponse,
+  error: MextError<"UNAUTHENTICATED">,
+  id: string | number | null,
+  resourceMetadata: string | undefined,
+): void {
+  const params: string[] = []
+  if (error.details.reason === "invalid_token") params.push('error="invalid_token"')
+  if (resourceMetadata !== undefined) params.push(`resource_metadata="${resourceMetadata}"`)
+  const challenge = params.length > 0 ? `Bearer ${params.join(", ")}` : "Bearer"
   sendJson(res, 401, rpcError(-32_001, error.message, error.toJSON(), id), { "WWW-Authenticate": challenge })
+}
+
+/* OAuth 보호 자원 메타데이터 (RFC 9728) */
+
+/** MCP 엔드포인트 경로를 삽입한 well-known 경로 (/.well-known/oauth-protected-resource/mcp) */
+function protectedResourceMetadataPath(): string {
+  return `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_PATH}`
+}
+
+function resourceOf(oauth: OAuthResourceOptions, url: URL): string {
+  return oauth.resource ?? `${url.origin}${MCP_PATH}`
+}
+
+function resourceMetadataUrl(oauth: OAuthResourceOptions, url: URL): string {
+  const resource = new URL(resourceOf(oauth, url))
+  const path = resource.pathname.replace(/\/$/, "")
+  return `${resource.origin}${PROTECTED_RESOURCE_METADATA_PATH}${path}`
+}
+
+function protectedResourceMetadata(oauth: OAuthResourceOptions, url: URL): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    resource: resourceOf(oauth, url),
+    authorization_servers: [...oauth.authorizationServers],
+    bearer_methods_supported: ["header"],
+  }
+  if (oauth.scopesSupported) doc.scopes_supported = [...oauth.scopesSupported]
+  return doc
 }
 
 function rpcError(code: number, message: string, data?: unknown, id: string | number | null = null) {
