@@ -193,4 +193,26 @@ describe("로컬 bin 실행 (node .mext/bin.js)", () => {
     assert.equal(two?.structuredContent.error.code, "SUBMIT_REJECTED")
     assert.equal(two?.structuredContent.error.reasons.length, 1)
   })
+
+  test("mcp serve: SIGTERM = onConnect cleanup 후 exit 0", async () => {
+    const child = spawn(process.execPath, [join(project, ".mext/bin.js"), "mcp", "serve"], { cwd: project })
+    let stdout = ""
+    let stderr = ""
+    child.stderr.setEncoding("utf8").on("data", (c: string) => (stderr += c))
+    const closed = new Promise<number | null>((resolve) => child.on("close", resolve))
+    const answered = new Promise<void>((resolve) =>
+      child.stdout.setEncoding("utf8").on("data", (c: string) => {
+        stdout += c
+        if (stdout.includes('"id":1')) resolve()
+      }),
+    )
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { command: "files.count", args: { paths: ["b.txt"] } }, _meta: META } })}\n`)
+    const timer = setTimeout(() => child.kill("SIGKILL"), 10_000)
+    await answered
+    child.kill("SIGTERM")
+    const code = await closed
+    clearTimeout(timer)
+    assert.equal(code, 0, stderr)
+    assert.match(stderr, /cleanup done/)
+  })
 })

@@ -89,7 +89,16 @@ async function mcp(dir: string | URL, options: LocalBinOptions, argv: readonly s
     return EXIT.ok
   }
   if (sub === "serve" && rest.length === 0) {
-    return startFromBuild(dir, { argv: ["--stdio"], stderr: io.stderr, ...(io.signal ? { signal: io.signal } : {}) })
+    // 종료 = SIGINT (io.signal) · SIGTERM → close → cleanup 후 exit 0 (mext start --stdio 와 같음)
+    const term = new AbortController()
+    const onTerm = (): void => term.abort()
+    process.once("SIGTERM", onTerm)
+    try {
+      const signal = io.signal ? AbortSignal.any([io.signal, term.signal]) : term.signal
+      return await startFromBuild(dir, { argv: ["--stdio"], stderr: io.stderr, signal })
+    } finally {
+      process.off("SIGTERM", onTerm)
+    }
   }
   if (sub === "install" && rest.length === 0) {
     io.stdout.write(`${mcpInstallText({ name: bin, url: false, stdioCommand: `${bin} mcp serve` })}\n`)

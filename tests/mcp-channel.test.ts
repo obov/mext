@@ -163,6 +163,26 @@ describe("mcp 설정: mext dev --stdio", () => {
   })
 })
 
+describe("stdio 종료: SIGTERM", () => {
+  test("mext dev --stdio: SIGTERM = cleanup 완료 후 exit 0", async () => {
+    const child = new Child(fixture, ["dev", "--stdio"])
+    try {
+      child.send({ id: 1, method: "initialize", params: { protocolVersion: LEGACY, capabilities: {}, clientInfo: { name: "test", version: "0" } } })
+      await child.response(1)
+      child.send({ method: "notifications/initialized" })
+      await child.channel()
+      child.proc.kill("SIGTERM")
+      const timer = setTimeout(() => child.proc.kill("SIGKILL"), 10_000)
+      const code = await child.exited
+      clearTimeout(timer)
+      assert.equal(code, 0, child.stderr)
+      assert.match(child.stderr, /cleanup done/)
+    } finally {
+      child.proc.kill("SIGKILL")
+    }
+  })
+})
+
 describe("mcp 설정: mext build → mext start", () => {
   let tmp: string
   before(async () => {

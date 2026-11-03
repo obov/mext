@@ -107,8 +107,11 @@ async function stdio(io: CliIo): Promise<number> {
     const onAbort = (): void => void server.close()
     if (io.signal?.aborted) onAbort()
     io.signal?.addEventListener("abort", onAbort, { once: true })
+    // SIGTERM (MCP 클라이언트 종료) = close → cleanup 후 exit 0. 실제 프로세스 stdio 일 때만
+    if (redirect) process.once("SIGTERM", onAbort)
     await server.closed
     io.signal?.removeEventListener("abort", onAbort)
+    if (redirect) process.off("SIGTERM", onAbort)
     return io.signal?.aborted ? EXIT.interrupted : EXIT.ok
   } catch (error) {
     io.stderr.write(formatError(error, DEV_PROG))
