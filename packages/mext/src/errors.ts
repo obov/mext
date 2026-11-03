@@ -10,6 +10,7 @@ export type BuildIssueCode =
   | "LOAD_FAILED"
   | "SCHEMA_UNREPRESENTABLE"
   | "CLI_UNCONVERTIBLE"
+  | "BUNDLE_FAILED"
 
 export interface BuildIssue {
   code: BuildIssueCode

@@ -78,7 +78,7 @@ npm 패키지 내용 = 컴파일된 JS (`dist/`) + `.d.ts`. 저장소 안 개발
 `commands/` 아래 폴더 = 네임스페이스, `.ts` 파일 = 명령어.
 명령어 ID 표준 형식 = 점 구분 경로. `commands/users/get.ts` → `users.get`. CLI 는 공백 구분 (`users get`), MCP 는 ID 그대로.
 `_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
-미구현: 개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
+개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
 미구현: 명령어 모듈 최상위 부수효과 금지 (빌드 · help 가 모듈을 import 한다). 자원 연결은 `app` 팩토리 · 핸들러 안에서.
 
 파일 규칙
@@ -395,7 +395,8 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 └── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때, §5)
 ```
 
-미구현: 도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고. 고객 CLI 만 의존성 전부 번들.
+도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고.
+미구현: 고객 CLI 만 의존성 전부 번들.
 미구현: help · tools/list · UNKNOWN_COMMAND 는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import.
 미구현: manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.
 

@@ -33,7 +33,7 @@ export type {
   OtelApi,
   Transport,
 } from "./instrumentation.ts"
-export { createRegistry, resolveCommand } from "./registry.ts"
+export { collectRegistry, createRegistry, resolveCommand } from "./registry.ts"
 export type {
   JsonSchema,
   NamespaceInfo,
@@ -43,10 +43,14 @@ export type {
   RegistryInput,
   RegistryNamespaceInput,
 } from "./registry.ts"
-export { loadRegistry, scanCommands, walkCommands } from "./scan.ts"
+export { collectCommands, loadRegistry, scanCommands, walkCommands } from "./scan.ts"
 export type { ScannedFile, ScanResult } from "./scan.ts"
-export { buildManifest, describeCommand, generateManifest, MANIFEST_SCHEMA_VERSION } from "./manifest.ts"
-export type { Manifest, ManifestCommand, ManifestNamespace } from "./manifest.ts"
+export { buildManifest, describeCommand, generateManifest, MANIFEST_SCHEMA_VERSION, manifestHash } from "./manifest.ts"
+export type { BuildManifest, BuildManifestCommand, Manifest, ManifestCommand, ManifestNamespace } from "./manifest.ts"
+export { BUILD_DIR, BUILD_MANIFEST_FILE, buildProject, HANDLER_JS, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
+export type { BuildOptions, BuildResult, BuildWarning, RolldownModule, RolldownOutputItem } from "./build.ts"
+export { formatBuildSummary, runBuild } from "./cli/build.ts"
+export { mextVersion } from "./version.ts"
 export * from "./mcp/index.ts"
 export { CONFIG_FILE, createApp, defineConfig, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "./config.ts"
 export type { MextConfig } from "./config.ts"

@@ -28,13 +28,19 @@ const EXCLUDED_SUFFIXES = [".test.ts", ".spec.ts", ".d.ts"]
  * 같은 레벨 x.ts + x/ = 오류 · 세그먼트 kebab-case.
  */
 export function walkCommands(dir: string): { files: ScannedFile[]; namespaces: RegistryNamespaceInput[] } {
+  const { files, namespaces, issues } = collectWalk(dir)
+  if (issues.length > 0) throw new MextBuildError(issues)
+  return { files, namespaces }
+}
+
+function collectWalk(dir: string): { files: ScannedFile[]; namespaces: RegistryNamespaceInput[]; issues: BuildIssue[] } {
   const root = resolve(dir)
   const files: ScannedFile[] = []
   const namespaces: RegistryNamespaceInput[] = []
   const issues: BuildIssue[] = []
 
   if (!isDirectory(root)) {
-    throw new MextBuildError([{ code: "COMMANDS_DIR_MISSING", message: `commands directory not found: ${root}` }])
+    return { files, namespaces, issues: [{ code: "COMMANDS_DIR_MISSING", message: `commands directory not found: ${root}` }] }
   }
 
   const visit = (abs: string, segments: string[]): void => {
@@ -90,14 +96,33 @@ export function walkCommands(dir: string): { files: ScannedFile[]; namespaces: R
   }
 
   visit(root, [])
-  if (issues.length > 0) throw new MextBuildError(issues)
-  return { files, namespaces }
+  return { files, namespaces, issues }
 }
 
 /** 파일 트리 해석 + 각 파일의 default export (defineCommand) import */
 export async function scanCommands(dir: string): Promise<ScanResult> {
   const root = resolve(dir)
   const { files, namespaces } = walkCommands(root)
+  const { commands, issues } = await importCommands(root, files)
+  if (issues.length > 0) throw new MextBuildError(issues)
+  return { dir: root, commands, namespaces }
+}
+
+/**
+ * scanCommands 의 수집형 (mext build 의 일괄 검증용). 던지지 않는다.
+ * 파일 규칙 위반이 있어도 해석된 파일은 import 해 LOAD_FAILED · INVALID_COMMAND 까지 issues 에 모은다
+ */
+export async function collectCommands(dir: string): Promise<ScanResult & { issues: BuildIssue[] }> {
+  const root = resolve(dir)
+  const walked = collectWalk(root)
+  const { commands, issues } = await importCommands(root, walked.files)
+  return { dir: root, commands, namespaces: walked.namespaces, issues: [...walked.issues, ...issues] }
+}
+
+async function importCommands(
+  root: string,
+  files: readonly ScannedFile[],
+): Promise<{ commands: RegistryCommandInput[]; issues: BuildIssue[] }> {
   const issues: BuildIssue[] = []
   const commands: RegistryCommandInput[] = []
   for (const { id, file } of files) {
@@ -114,8 +139,7 @@ export async function scanCommands(dir: string): Promise<ScanResult> {
     }
     commands.push({ id, file, command: mod.default })
   }
-  if (issues.length > 0) throw new MextBuildError(issues)
-  return { dir: root, commands, namespaces }
+  return { commands, issues }
 }
 
 /** 개발 모드 런타임 스캔: commands/ → Registry */

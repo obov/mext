@@ -9,6 +9,11 @@
       "src": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./start": {
+      "src": "./src/start.ts",
+      "types": "./dist/start.d.ts",
+      "default": "./dist/start.js"
     }
   },
   "bin": {
@@ -29,11 +34,18 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@opentelemetry/api": "^1.9.0"
+    "@opentelemetry/api": "^1.9.0",
+    "rolldown": "^1.2.16"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
       "optional": true
+    },
+    "rolldown": {
+      "optional": true
     }
+  },
+  "devDependencies": {
+    "rolldown": "^1.2.16"
   }
 }

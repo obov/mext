@@ -58,6 +58,16 @@ export interface Registry {
 
 /** 명령어 목록에서 Registry 생성. ID · 별칭 · 스키마 규칙 위반은 MextBuildError */
 export function createRegistry(input: RegistryInput): Registry {
+  const { registry, issues } = collectRegistry(input)
+  if (issues.length > 0) throw new MextBuildError(issues)
+  return registry
+}
+
+/**
+ * createRegistry 의 수집형 (mext build 의 일괄 검증용). 던지지 않는다.
+ * registry = 규칙을 통과한 명령어만, issues = 위반 전부
+ */
+export function collectRegistry(input: RegistryInput): { registry: Registry; issues: BuildIssue[] } {
   const issues: BuildIssue[] = []
   const accepted: RegistryCommandInput[] = []
   const seen = new Map<string, RegistryCommandInput>()
@@ -146,8 +156,6 @@ export function createRegistry(input: RegistryInput): Registry {
     })
   }
 
-  if (issues.length > 0) throw new MextBuildError(issues)
-
   const descriptions = new Map<string, string | undefined>()
   for (const ns of input.namespaces ?? []) descriptions.set(ns.id, ns.description)
 
@@ -161,7 +169,7 @@ export function createRegistry(input: RegistryInput): Registry {
     })
   }
 
-  return { commands, aliases, namespaces }
+  return { registry: { commands, aliases, namespaces }, issues }
 }
 
 /** 정식 ID 또는 별칭으로 명령어 찾기 */

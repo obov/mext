@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
 import { loadRegistry } from "./scan.ts"
 
@@ -76,4 +77,61 @@ export function buildManifest(registry: Registry): Manifest {
 /** 빌드 시 manifest 생성: commands/ 스캔 → Manifest (JSON 직렬화 가능) */
 export async function generateManifest(dir: string): Promise<Manifest> {
   return buildManifest(await loadRegistry(dir))
+}
+
+/** mext build 의 .mext/manifest.json 명령어: Manifest 명령어 + 번들 모듈 경로 */
+export interface BuildManifestCommand extends ManifestCommand {
+  /** .mext/ 기준 상대 경로 (posix). commands/users/get.ts → "commands/users/get.js". default export = defineCommand 결과 */
+  module: string
+}
+
+/**
+ * .mext/manifest.json (mext build 산출, mext start · handler.js 가 읽는다).
+ * namespaces · description = Manifest 와 같음
+ */
+export interface BuildManifest extends Omit<Manifest, "commands"> {
+  /** 빌드한 @obov/mext 버전. 실행 시 설치된 버전과 다르면 시작 오류 */
+  mextVersion: string
+  /** 빌드 식별자 (D3: mextVersion · manifestHash · 번들 코드의 sha256 앞 16자, 같은 입력 = 같은 값) */
+  buildId: string
+  /** manifestHash(commands) */
+  manifestHash: string
+  /** mext.config.ts 번들 (.mext/ 기준). 설정 파일이 없으면 생략 */
+  config?: string
+  /** instrumentation.ts 번들 (.mext/ 기준). 없으면 생략 */
+  instrumentation?: string
+  /** ID 순 */
+  commands: BuildManifestCommand[]
+}
+
+/**
+ * 명령어 계약의 지문: ID · 별칭 · positional · 입력 스키마 · 안전성 메타데이터 (readOnly · destructive ·
+ * requiresConfirmation · scopes) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
+ * 설명 · examples · outputSchema · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
+ * 빌드 manifest · 서버 (_meta["dev.mext/manifestHash"]) · 클라이언트가 같은 함수로 계산한다
+ */
+export function manifestHash(commands: readonly ManifestCommand[]): string {
+  const normalized = [...commands]
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((c) => ({
+      id: c.id,
+      aliases: [...c.aliases].sort(),
+      positional: c.positional,
+      inputSchema: c.inputSchema,
+      readOnly: c.readOnly,
+      destructive: c.destructive,
+      requiresConfirmation: c.requiresConfirmation,
+      scopes: [...c.scopes].sort(),
+    }))
+  return createHash("sha256").update(canonicalJson(normalized)).digest("hex")
+}
+
+/** 키 정렬 JSON (배열 순서 유지, undefined 속성 생략) */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null"
+  if (Array.isArray(value)) return `[${value.map((v) => (v === undefined ? "null" : canonicalJson(v))).join(",")}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`
 }

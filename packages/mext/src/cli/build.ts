@@ -1,0 +1,85 @@
+import { relative } from "node:path"
+import { buildProject, type BuildOptions, type BuildResult } from "../build.ts"
+import type { BuildManifestCommand } from "../manifest.ts"
+import { table } from "./help.ts"
+import type { CliIo } from "./io.ts"
+import { EXIT, exitCodeOf, formatError } from "./output.ts"
+
+export const BUILD_PROG = "mext build"
+
+/**
+ * mext build: commands/ → .mext/. 경고 · 오류 = stderr, 성공 요약 · 명령어 표 = stdout.
+ * 검증 오류는 MextBuildError 하나에 모아 한 번에 출력, exit 1
+ */
+export async function runBuild(argv: readonly string[], io: CliIo, options: Omit<BuildOptions, "cwd"> = {}): Promise<number> {
+  for (const tok of argv) {
+    if (tok === "--help" || tok === "-h") {
+      io.stdout.write(buildHelp())
+      return EXIT.ok
+    }
+    io.stderr.write(`error: unexpected argument "${tok}"\nRun "${BUILD_PROG} --help" for usage.\n`)
+    return EXIT.usage
+  }
+  let result: BuildResult
+  try {
+    result = await buildProject({ ...options, cwd: io.cwd })
+  } catch (error) {
+    io.stderr.write(formatError(error, BUILD_PROG))
+    return exitCodeOf(error)
+  }
+  for (const w of result.warnings) io.stderr.write(`warning: ${w.message}\n`)
+  io.stdout.write(formatBuildSummary(result, io.cwd))
+  return EXIT.ok
+}
+
+/** 성공 요약 + 명령어 표 (ID · 안전성 · scopes), next build 의 route 표와 같은 역할 */
+export function formatBuildSummary(result: BuildResult, cwd: string): string {
+  const { manifest } = result
+  const dir = relative(cwd, result.outDir) || "."
+  const n = manifest.commands.length
+  const lines = [
+    `Built ${dir}/ (${n} command${n === 1 ? "" : "s"}, buildId ${manifest.buildId})`,
+    "",
+    ...table([
+      ["Command", "Safety", "Scopes"],
+      ...manifest.commands.map((c) => [c.id, safetyOf(c), c.scopes.join(", ") || "-"]),
+    ]).map((l) => `  ${l}`),
+    "",
+    `Start: node ${dir}/server.js [--stdio]`,
+  ]
+  return `${lines.join("\n")}\n`
+}
+
+/** readOnly · destructive · confirm. 아무것도 없으면 write */
+function safetyOf(c: BuildManifestCommand): string {
+  const flags = [
+    ...(c.readOnly ? ["readOnly"] : []),
+    ...(c.destructive ? ["destructive"] : []),
+    ...(c.requiresConfirmation ? ["confirm"] : []),
+  ]
+  return flags.length === 0 ? "write" : flags.join(" · ")
+}
+
+export function buildHelp(): string {
+  const lines = [
+    "Build commands/ into .mext/ for production (mext start · node .mext/server.js).",
+    "",
+    "Usage:",
+    `  ${BUILD_PROG}`,
+    "",
+    "Output (.mext/):",
+    ...table([
+      ["manifest.json", "schemaVersion · mextVersion · buildId · manifestHash · namespaces · commands (+ module)"],
+      ["server.js", "node .mext/server.js [--stdio]. PORT · HOST environment variables"],
+      ["handler.js", "export default { fetch(request) } (Web Request → Response)"],
+      ["config.js", "mext.config.ts bundle (when present)"],
+      ["instrumentation.js", "instrumentation.ts bundle (when present)"],
+      ["commands/**/*.js", "one module per command"],
+      ["chunks/", "shared code"],
+    ]).map((l) => `  ${l}`),
+    "",
+    "Requires rolldown (npm install --save-dev rolldown). Package imports stay external.",
+    "All validation errors are reported at once (exit 1).",
+  ]
+  return `${lines.join("\n")}\n`
+}

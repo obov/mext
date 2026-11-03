@@ -126,8 +126,14 @@ class Child {
     return this.lines.map((l) => JSON.parse(l))
   }
 
+  /** SIGINT (mext dev 가 .mext/dev/lock 을 지우고 종료) → 3초 안에 안 끝나면 SIGKILL */
   async kill(): Promise<void> {
-    if (this.proc.exitCode === null && this.proc.signalCode === null) this.proc.kill("SIGKILL")
+    if (this.proc.exitCode === null && this.proc.signalCode === null) {
+      this.proc.kill("SIGINT")
+      const timer = setTimeout(() => this.proc.kill("SIGKILL"), 3000)
+      await this.exited
+      clearTimeout(timer)
+    }
     await this.exited
   }
 }

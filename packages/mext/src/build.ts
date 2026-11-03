@@ -1,0 +1,275 @@
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { isBuiltin } from "node:module"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { cliBuildIssues } from "./cli/args.ts"
+import { CONFIG_FILE, loadConfig, resolveCommandsDir } from "./config.ts"
+import { MextBuildError } from "./errors.ts"
+import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
+import { collectRegistry } from "./registry.ts"
+import { collectCommands } from "./scan.ts"
+import { mextVersion } from "./version.ts"
+
+/** mext build 산출 폴더 (도입 프로젝트 루트 기준) */
+export const BUILD_DIR = ".mext"
+export const BUILD_MANIFEST_FILE = "manifest.json"
+export const INSTRUMENTATION_FILE = "instrumentation.ts"
+/** 생성 파일 (server.js · handler.js) 이 import 하는 런타임 엔트리 */
+export const START_ENTRY = "@obov/mext/start"
+/** 빌드가 지우지 않는 .mext/ 하위 (mext dev 산출 · 잠금) */
+const PRESERVED_ENTRIES = new Set(["dev"])
+
+/** rolldown 모듈 중 mext build 가 쓰는 부분 */
+export interface RolldownModule {
+  build(options: Record<string, unknown>): Promise<{ output: readonly RolldownOutputItem[] }>
+}
+
+export interface RolldownOutputItem {
+  type: "chunk" | "asset"
+  fileName: string
+  /** chunk 코드 */
+  code?: string
+  isEntry?: boolean
+  name?: string
+}
+
+export interface BuildOptions {
+  /** 도입 프로젝트 루트 (mext.config.ts · package.json · instrumentation.ts 위치). 기본 process.cwd() */
+  cwd?: string
+  /** 산출 폴더. 기본 <cwd>/.mext. 기존 내용은 dev/ 외 삭제 */
+  outDir?: string
+  /** rolldown 로더 (테스트 주입). 기본 import("rolldown") (선택 peer dependency) */
+  importRolldown?: () => Promise<RolldownModule>
+}
+
+export interface BuildWarning {
+  /** UNDECLARED_DEPENDENCY = 외부로 남긴 패키지가 package.json dependencies · peerDependencies · optionalDependencies 에 없음 */
+  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING"
+  message: string
+}
+
+export interface BuildResult {
+  /** 산출 폴더 절대 경로 */
+  outDir: string
+  manifest: BuildManifest
+  /** outDir 기준 생성 파일 (posix, 정렬) */
+  files: string[]
+  warnings: BuildWarning[]
+}
+
+/** rolldown 을 찾을 수 없음. message 에 설치 명령 */
+export class RolldownUnavailableError extends Error {
+  readonly installCommand: string
+
+  constructor(installCommand: string, cause?: unknown) {
+    super(`mext build requires rolldown (optional peer dependency of @obov/mext). Install it: ${installCommand}`, { cause })
+    this.name = "RolldownUnavailableError"
+    this.installCommand = installCommand
+  }
+}
+
+/**
+ * mext build: commands/ → .mext/ (§10).
+ * 1. rolldown 확인 (없으면 RolldownUnavailableError)
+ * 2. 검증: 파일 규칙 · import · Registry (ID · 별칭 · 스키마) · CLI 변환 issue 를 모두 모아 MextBuildError 한 번
+ * 3. rolldown 다중 엔트리 번들: commands/**\/*.js (명령어별) · config.js · instrumentation.js · chunks/. 패키지 import 는 외부
+ * 4. server.js · handler.js (얇은 생성 파일, 런타임 = @obov/mext/start) · package.json (type module) · manifest.json (마지막)
+ */
+export async function buildProject(options: BuildOptions = {}): Promise<BuildResult> {
+  const cwd = resolve(options.cwd ?? process.cwd())
+  const outDir = resolve(cwd, options.outDir ?? BUILD_DIR)
+  // 빌드 전 outDir 을 비우므로 프로젝트 폴더 자체 · 상위는 거부
+  const up = relative(outDir, cwd)
+  if (up === "" || (!up.startsWith("..") && !isAbsolute(up))) {
+    throw new Error(`mext build: outDir must not be the project directory or its parent (${outDir})`)
+  }
+  const rolldown = await (options.importRolldown ?? importRolldown)().catch((error: unknown) => {
+    if (isModuleNotFound(error, "rolldown")) throw new RolldownUnavailableError(installCommand(cwd), error)
+    throw error
+  })
+
+  const config = await loadConfig(cwd)
+  const commandsDir = resolveCommandsDir(cwd, config)
+  const scanned = await collectCommands(commandsDir)
+  const { registry, issues: registryIssues } = collectRegistry(scanned)
+  const issues = [...scanned.issues, ...registryIssues, ...cliBuildIssues(registry)]
+  if (issues.length > 0) throw new MextBuildError(issues)
+
+  // 엔트리 이름 = 출력 경로 (확장자 제외). 명령어 = commands/ 아래 소스 경로 그대로
+  const input: Record<string, string> = {}
+  const moduleOf = new Map<string, string>()
+  for (const entry of registry.commands.values()) {
+    const file = entry.file!
+    const name = `commands/${file.replace(/\.ts$/, "")}`
+    input[name] = join(commandsDir, file)
+    moduleOf.set(entry.id, `${name}.js`)
+  }
+  const hasConfig = existsSync(join(cwd, CONFIG_FILE))
+  if (hasConfig) input.config = join(cwd, CONFIG_FILE)
+  const hasInstrumentation = existsSync(join(cwd, INSTRUMENTATION_FILE))
+  if (hasInstrumentation) input.instrumentation = join(cwd, INSTRUMENTATION_FILE)
+
+  cleanOutDir(outDir)
+
+  const warnings: BuildWarning[] = []
+  /** 외부 패키지 이름 → 처음 import 한 파일 */
+  const externals = new Map<string, string | undefined>()
+  let output: readonly RolldownOutputItem[]
+  try {
+    ;({ output } = await rolldown.build({
+      cwd,
+      input,
+      platform: "node",
+      // 상대 · 절대 경로 · # (package.json imports) = 번들. 그 외 bare import = 외부 (도입 프로젝트 node_modules 에서 해석)
+      external: (id: string, importer: string | undefined): boolean => {
+        if (id.startsWith(".") || id.startsWith("#") || id.startsWith("\0") || isAbsolute(id)) return false
+        if (id.startsWith("node:") || isBuiltin(id)) return true
+        const pkg = packageName(id)
+        if (!externals.has(pkg) && importer !== undefined && !importer.startsWith("\0")) externals.set(pkg, importer)
+        return true
+      },
+      transform: { target: "node22" },
+      logLevel: "warn",
+      onLog: (_level: string, log: { message: string }) => warnings.push({ code: "BUNDLER_WARNING", message: log.message }),
+      output: {
+        dir: outDir,
+        format: "esm",
+        entryFileNames: "[name].js",
+        chunkFileNames: "chunks/[name]-[hash].js",
+        sourcemap: true,
+      },
+    }))
+  } catch (error) {
+    throw new MextBuildError([{ code: "BUNDLE_FAILED", message: error instanceof Error ? error.message : String(error) }])
+  }
+
+  const declared = declaredDependencies(cwd)
+  for (const [pkg, importer] of externals) {
+    if (declared.has(pkg)) continue
+    const from = importer === undefined ? "" : ` (imported by ${toPosix(relative(cwd, importer))})`
+    warnings.push({
+      code: "UNDECLARED_DEPENDENCY",
+      message: `"${pkg}" is not in package.json dependencies${from}. It stays external and must be installed where .mext/ runs`,
+    })
+  }
+
+  const emitted = new Set(output.map((o) => o.fileName))
+  for (const name of Object.keys(input)) {
+    if (!emitted.has(`${name}.js`)) throw new Error(`mext build: rolldown did not emit ${name}.js`)
+  }
+
+  const base = buildManifest(registry)
+  const hash = manifestHash(base.commands)
+  const version = mextVersion()
+  const manifest: BuildManifest = {
+    schemaVersion: MANIFEST_SCHEMA_VERSION,
+    mextVersion: version,
+    buildId: buildIdOf(version, hash, output),
+    manifestHash: hash,
+    ...(hasConfig ? { config: "config.js" } : {}),
+    ...(hasInstrumentation ? { instrumentation: "instrumentation.js" } : {}),
+    ...(base.description !== undefined ? { description: base.description } : {}),
+    namespaces: base.namespaces,
+    commands: base.commands.map((c) => ({ ...c, module: moduleOf.get(c.id)! })),
+  }
+
+  const generated: Record<string, string> = {
+    "package.json": `${JSON.stringify({ type: "module" }, null, 2)}\n`,
+    "server.js": SERVER_JS,
+    "handler.js": HANDLER_JS,
+  }
+  for (const [file, content] of Object.entries(generated)) writeFileSync(join(outDir, file), content)
+
+  // 고객 CLI (.mext/cli/, §5): config.cli 가 있을 때 여기서 생성 (manifest · buildId 확정 후, manifest.json 쓰기 전). 아직 없음
+
+  // manifest.json 은 마지막: 중간 실패한 빌드는 manifest 가 없어 mext start 가 "mext build 먼저" 로 거부
+  writeFileSync(join(outDir, BUILD_MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)
+
+  const files = [...emitted, ...Object.keys(generated), BUILD_MANIFEST_FILE].sort()
+  return { outDir, manifest, files, warnings }
+}
+
+/**
+ * .mext/server.js. 계약: startFromBuild(.mext 폴더 URL, { argv, env }) → exit code.
+ * argv = server.js 뒤 인자 (--stdio), env = PORT · HOST
+ */
+export const SERVER_JS = `// Generated by mext build. Do not edit.
+// node .mext/server.js [--stdio]  (= mext start). Environment: PORT · HOST
+import { startFromBuild } from "${START_ENTRY}"
+
+process.exitCode = await startFromBuild(new URL(".", import.meta.url), { argv: process.argv.slice(2), env: process.env })
+`
+
+/** .mext/handler.js. 계약: createFetchHandler(.mext 폴더 URL) → { fetch(request: Request): Promise<Response> } (동기 반환) */
+export const HANDLER_JS = `// Generated by mext build. Do not edit.
+// Web fetch handler (Request → Response) for other runtimes and platforms
+import { createFetchHandler } from "${START_ENTRY}"
+
+export default createFetchHandler(new URL(".", import.meta.url))
+`
+
+async function importRolldown(): Promise<RolldownModule> {
+  // 문자열 변수: 타입 검사 · 번들러가 선택 peer 를 정적 의존으로 취급하지 않게
+  const specifier = "rolldown"
+  return (await import(specifier)) as RolldownModule
+}
+
+function isModuleNotFound(error: unknown, pkg: string): boolean {
+  const e = error as { code?: unknown; message?: unknown } | null
+  if (typeof e !== "object" || e === null) return false
+  if (e.code !== "ERR_MODULE_NOT_FOUND" && e.code !== "MODULE_NOT_FOUND") return false
+  return typeof e.message !== "string" || e.message.includes(`'${pkg}'`) || e.message.includes(`"${pkg}"`)
+}
+
+/** 도입 프로젝트의 lock 파일로 패키지 관리자 추정 */
+function installCommand(cwd: string): string {
+  for (let dir = cwd; ; dir = resolve(dir, "..")) {
+    if (existsSync(join(dir, "pnpm-lock.yaml"))) return "pnpm add -D rolldown"
+    if (existsSync(join(dir, "yarn.lock"))) return "yarn add -D rolldown"
+    if (existsSync(join(dir, "bun.lock")) || existsSync(join(dir, "bun.lockb"))) return "bun add -d rolldown"
+    if (existsSync(join(dir, "package-lock.json")) || resolve(dir, "..") === dir) return "npm install --save-dev rolldown"
+  }
+}
+
+function cleanOutDir(outDir: string): void {
+  mkdirSync(outDir, { recursive: true })
+  for (const name of readdirSync(outDir)) {
+    if (!PRESERVED_ENTRIES.has(name)) rmSync(join(outDir, name), { recursive: true, force: true })
+  }
+}
+
+/** "@scope/pkg/sub" → "@scope/pkg" · "pkg/sub" → "pkg" */
+function packageName(specifier: string): string {
+  const parts = specifier.split("/")
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!
+}
+
+function declaredDependencies(cwd: string): Set<string> {
+  let pkg: Record<string, unknown>
+  try {
+    pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as Record<string, unknown>
+  } catch {
+    return new Set()
+  }
+  const names = new Set<string>()
+  if (typeof pkg.name === "string") names.add(pkg.name)
+  for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+    const deps = pkg[field]
+    if (typeof deps === "object" && deps !== null) for (const name of Object.keys(deps)) names.add(name)
+  }
+  return names
+}
+
+/** D3: mextVersion · manifestHash · 번들 chunk (파일 이름 · 코드) 의 sha256 앞 16자. 같은 입력 = 같은 buildId */
+function buildIdOf(version: string, hash: string, output: readonly RolldownOutputItem[]): string {
+  const h = createHash("sha256").update(`${version}\n${hash}\n`)
+  for (const item of [...output].sort((a, b) => (a.fileName < b.fileName ? -1 : 1))) {
+    if (item.type !== "chunk") continue
+    h.update(`${item.fileName}\0${item.code ?? ""}\0`)
+  }
+  return h.digest("hex").slice(0, 16)
+}
+
+function toPosix(path: string): string {
+  return path.split(sep).join("/")
+}

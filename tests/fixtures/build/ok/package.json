@@ -1,0 +1,8 @@
+{
+  "name": "mext-fixture-build-ok",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@obov/mext": "*"
+  }
+}
