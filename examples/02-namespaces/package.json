@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "mext": "mext",
-    "start": "mext mcp",
+    "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
+    "start": "node --conditions=src ../../packages/mext/src/cli/bin.ts mcp",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

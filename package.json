@@ -12,7 +12,8 @@
   "scripts": {
     "postinstall": "gnam link",
     "typecheck": "tsc --noEmit -p tsconfig.json && npm run typecheck --workspaces --if-present",
-    "test": "node --test 'tests/**/*.test.ts'",
+    "build": "npm run build -w @obov/mext && npm rebuild @obov/mext",
+    "test": "NODE_OPTIONS=--conditions=src node --test 'tests/**/*.test.ts'",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {

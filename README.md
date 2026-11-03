@@ -60,7 +60,12 @@ examples/04-long-running   ctx.progress · ctx.signal 취소
 
 ```bash
 npm install
-npm run check                     # typecheck (packages · tests · examples) + node --test
+npm run check                     # typecheck (packages · tests · examples) + node --test. 빌드 불필요
+npm run build                     # packages/mext/dist (npm 패키지 내용 · npx mext 가 실행하는 bin)
 ```
+
+`@obov/mext` 의 exports · bin 은 `dist/` 를 가리킨다. 저장소 안에서 원본 `.ts` 를 실행하려면 `src` condition:
+`npm test` · 예제 `npm run mext -- run …` 은 `--conditions=src` 로 실행한다. 테스트 파일 하나만 돌릴 때는
+`NODE_OPTIONS=--conditions=src node --test tests/<name>.test.ts`.
 
 사양: [specs/mext.md](specs/mext.md)
