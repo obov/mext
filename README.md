@@ -16,7 +16,7 @@ npm install -D rolldown           # mext build 에만 필요 (선택 peer)
 npm install @opentelemetry/api    # 선택. 있으면 명령어 실행마다 span (instrumentation.ts)
 ```
 
-아직 npm 에 배포하지 않았다. 지금은 이 저장소의 workspace (`examples/*` 처럼) 또는 `npm pack packages/mext` tarball 로 사용한다.
+`npx mext` 는 프로젝트에 `@obov/mext` 를 설치한 뒤 실행한다. 설치 전에는 npm 의 다른 패키지 `mext` 를 내려받는다.
 
 ## 시작
 
