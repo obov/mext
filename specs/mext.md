@@ -57,7 +57,7 @@ my-project/
 미구현: npm 패키지 = `@obov/mext`.
 미구현: 도입 프로젝트 실행 파일 이름 = 도입 프로젝트 `package.json` 의 `bin`.
 미결: 서버 실행 진입점 (`myapp mcp`) 과 고객 배포 CLI 의 분리 (같은 실행 파일 · 별도 실행 파일)
-미결: MCP 클라이언트 등록 지원 범위 (등록 명령 안내 출력 · 클라이언트 설정 파일 기록)
+미구현: `myapp mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
 
 ## 3. 명령어 파일 규약
 
@@ -177,8 +177,13 @@ camelCase 키                  --kebab-case
 미구현: `myapp login` = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. API key 는 환경변수 `<BIN>_TOKEN`.
 미구현: 토큰 저장 = OS 키체인. 키체인을 쓸 수 없으면 `~/.config/<bin>/credentials.json` (권한 0600).
 미구현: 서버 URL 은 설정으로 지정. 토큰 없음 · 401 = login 안내 오류.
-미구현: 원격 모드 help = 서버의 help 조회.
-미결: CLI 배포물에서 핸들러 코드를 빼는 빌드 방식
+미구현: 원격 모드 help = 서버의 help 조회. 번들 형태는 오프라인일 때 manifest 사용.
+미구현: 고객 배포 CLI 형태 (둘 다 제공. 핸들러 코드 없음)
+
+```text
+번들     빌드 시 manifest (ID · 입력 스키마 · 설명) 포함. 오프라인에서도 help · 플래그 파싱
+범용     mext 범용 클라이언트 + 설정 (서버 URL · 실행 파일 이름). 스키마는 서버에서 조회해 ttlMs 동안 캐시
+```
 
 미구현: `myapp help` · `myapp <ns> --help` · `myapp <ns> <cmd> --help` · `myapp <ns> <cmd> [flags]`
 미구현: 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
