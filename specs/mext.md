@@ -316,8 +316,13 @@ export default ((e) => ({
 입력           code · message · details (MextError) · reasons (INVALID_ARGUMENT issues 의 "경로: 메시지", 그 외 [])
                body (mext 기본 --json 오류 본문) · text (mext 기본 사람용 텍스트) · exitCode (mext 기본) · json (--json 여부)
 출력           { exitCode?, stderr?, stdout? }. 지정한 필드만 기본값을 대체. undefined 반환 = 전부 기본
-적용           고객 CLI (빌드 시 bin.js 에 번들) · 로컬 bin · mext run (로컬, 도입 프로젝트 mext.config.ts). 명령어 실행 · help 경로의 오류
-               mext run --url · login · logout · mcp install 은 기본 형식
+적용           고객 CLI (빌드 시 bin.js 에 번들) · 로컬 bin · mext run (로컬, 도입 프로젝트 mext.config.ts)
+               고객 CLI · 로컬 bin = 모든 오류 (명령어 실행 · help · login · logout · mcp · <BIN>_URL 형식)
+               mext run = 명령어 실행 · help 경로의 오류
+               mext CLI 자체 명령 (mext run --url · mext login · mext logout) 은 기본 형식 (도입 프로젝트 formatter 없음)
+               <bin> mcp serve 시작 후 출력 = MCP 서버 로그라 대상 아님
+내장 명령 code 사용법 오류 · <BIN>_URL 형식 = INVALID_ARGUMENT · login = LOGIN_FAILED · REMOTE_ERROR
+               logout = LOGOUT_FAILED · Ctrl-C = INTERRUPTED. 기본 출력 · exit code 는 formatter 없을 때와 같다
 예외           formatter 예외 = mext 기본 출력 + stderr 경고 1줄
 빌드           파일 없음 = INVALID_CONFIG 빌드 오류
 ```
