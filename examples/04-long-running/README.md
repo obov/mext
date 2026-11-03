@@ -35,7 +35,7 @@ npx mext run report --steps 50              # 실행 중 Ctrl-C
 # report: cancelled after 2/50 steps
 # error: Interrupted.                       (exit 130)
 
-npx mext mcp                                # 다른 터미널
+npx mext dev                                # 다른 터미널
 npx mext run --url http://127.0.0.1:3100/mcp report --steps 50   # Ctrl-C = 서버 쪽 "report: cancelled …"
 ```
 
@@ -68,7 +68,7 @@ data: {"result":{...,"structuredContent":{"steps":3,"rows":["row 1","row 2","row
 
 취소: 같은 요청을 `"steps":50` 으로 보내고 Ctrl-C (curl 종료 = 스트림 종료). 서버 stderr 에 `report: cancelled after N/50 steps`.
 
-stdio (`npx mext mcp --stdio`) 는 같은 `tools/call` 을 한 줄 JSON 으로 stdin 에 쓰고, 취소는 다음 메시지:
+stdio (`npx mext dev --stdio`) 는 같은 `tools/call` 을 한 줄 JSON 으로 stdin 에 쓰고, 취소는 다음 메시지:
 
 ```json
 {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"user","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
@@ -79,5 +79,5 @@ stdio (`npx mext mcp --stdio`) 는 같은 `tools/call` 을 한 줄 JSON 으로 s
 ```bash
 npx mext mcp install --name reports
 # claude mcp add --transport http reports http://127.0.0.1:3100/mcp
-# claude mcp add reports -- npx mext mcp --stdio
+# claude mcp add reports -- npx mext dev --stdio
 ```

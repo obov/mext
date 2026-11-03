@@ -369,12 +369,14 @@ mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번�
 mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 · TypeScript 없음. .mext/ 없음 = "mext build 먼저" 오류
 ```
 
-미구현: `mext dev`
+`mext dev`
 
 ```text
-감시          commandsDir/** · mext.config.ts · instrumentation.ts (fs.watch recursive, debounce)
+감시          commandsDir/** · mext.config.ts · instrumentation.ts (fs.watch recursive, debounce 100ms)
 재시작        변경 시 서버 자식 프로세스 교체. ESM 모듈 캐시 무효화 대신 프로세스 교체
-소켓          부모가 listen 소켓 유지. 재시작 중 연결 거부 없음
+소켓          부모가 listen 소켓 · HTTP 연결 유지, 요청마다 현재 자식으로 중계. 재시작 중 연결 거부 없음
+재시작 중     새 자식 준비까지 요청 대기 후 새 자식이 처리. 진행 중 요청은 이전 자식이 끝까지 처리 후 종료
+로드 오류     stderr 출력. 이전 자식이 계속 처리, 이전 자식이 없으면 503 + JSON-RPC 오류. 다음 변경에 재시도
 잠금          .mext/dev/lock = { pid, url, startedAt }. 실행 중인 dev 가 있으면 두 번째 mext dev = 오류 (URL · PID 안내)
 stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 ```

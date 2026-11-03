@@ -23,7 +23,7 @@
 whoami         누구나
 notes list     notes:read
 notes delete   notes:write + 확인 (CLI = [y/N] · --yes, MCP = InputRequiredResult 후 재시도)
-로컬 실행      mext run · mext mcp --stdio = local 주체 (scopes ["*"]), auth 미사용
+로컬 실행      mext run · mext dev --stdio = local 주체 (scopes ["*"]), auth 미사용
 ```
 
 ## 실행
@@ -31,7 +31,7 @@ notes delete   notes:write + 확인 (CLI = [y/N] · --yes, MCP = InputRequiredRe
 ```bash
 cd examples/03-auth-confirm
 npm run auth-server        # 터미널 1: 개발용 인가 서버 http://127.0.0.1:4000
-npx mext mcp               # 터미널 2: MCP 서버 http://127.0.0.1:3100/mcp
+npx mext dev               # 터미널 2: MCP 서버 http://127.0.0.1:3100/mcp
 ```
 
 ## CLI

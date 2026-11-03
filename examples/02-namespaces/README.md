@@ -40,7 +40,7 @@ npx mext run users gett                   # UNKNOWN_COMMAND: Did you mean: mext 
 `--help --json` = MCP help 의 `structuredContent`. 원격 (`--url` · `MEXT_URL`) 도 서버 help 로 같은 텍스트를 만든다.
 
 ```bash
-npx mext mcp                              # 다른 터미널
+npx mext dev                              # 다른 터미널
 MEXT_URL=http://127.0.0.1:3100/mcp npx mext run users --help
 ```
 
@@ -75,5 +75,5 @@ mcp orders.list '{"status":"open"}'
 ```bash
 npx mext mcp install --name shop
 # claude mcp add --transport http shop http://127.0.0.1:3100/mcp
-# claude mcp add shop -- npx mext mcp --stdio
+# claude mcp add shop -- npx mext dev --stdio
 ```

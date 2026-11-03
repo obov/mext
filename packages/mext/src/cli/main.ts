@@ -4,10 +4,11 @@ import { table } from "./help.ts"
 import { resolveIo, type CliIo } from "./io.ts"
 import { EXIT } from "./output.ts"
 import { runLogin } from "./login.ts"
+import { devCommand } from "./dev.ts"
 import { mcpCommand } from "./mcp.ts"
 import { runCommand } from "./run.ts"
 
-/** mext 의 하위 명령 (run · 이후 mcp · login · build) */
+/** mext 의 하위 명령 (run · dev · mcp install · login · 이후 build · start) */
 export interface CliSubcommand {
   name: string
   /** mext help 한 줄 설명 */
@@ -22,11 +23,8 @@ export interface CliSubcommand {
  */
 export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "run", summary: "Run a command locally, or remotely with --url (mext run help)", run: runCommand },
-  {
-    name: "mcp",
-    summary: "MCP server: Streamable HTTP (mext mcp), stdio (mext mcp --stdio), client setup (mext mcp install)",
-    run: mcpCommand,
-  },
+  { name: "dev", summary: "Development MCP server with file watching (mext dev, mext dev --stdio)", run: devCommand },
+  { name: "mcp", summary: "Print MCP client registration commands (mext mcp install)", run: mcpCommand },
   { name: "login", summary: "Log in to a remote server (mext login --url <url>)", run: runLogin },
 ]
 

@@ -63,7 +63,7 @@ const json = (s: string): any => JSON.parse(s)
 /** 프롬프트 · 진행률 줄 뒤의 JSON 오류 본문 (2칸 들여쓰기 JSON 의 첫 "{\n") */
 const stderrJson = (r: Run): any => JSON.parse(r.stderr.slice(r.stderr.search(/\{\n/)))
 
-/* ---------------------------------------------------------------- 자식 프로세스 (mext mcp · mcp --stdio · run) */
+/* ---------------------------------------------------------------- 자식 프로세스 (mext dev · dev --stdio · run) */
 
 class Child {
   readonly proc: ChildProcessWithoutNullStreams
@@ -132,9 +132,9 @@ class Child {
   }
 }
 
-/** mext mcp --port 0 (example 의 mext.config.ts 사용) */
+/** mext dev --port 0 (example 의 mext.config.ts 사용) */
 async function startHttp(cwd: string, env: Record<string, string> = {}): Promise<{ child: Child; url: string }> {
-  const child = new Child(cwd, ["mcp", "--port", "0"], env)
+  const child = new Child(cwd, ["dev", "--port", "0"], env)
   const url = await child.until(() => /listening on (\S+)/.exec(child.stderr)?.[1], "HTTP url")
   return { child, url }
 }
@@ -224,7 +224,7 @@ describe("01-minimal: CLI (로컬 · 원격) = MCP (HTTP · stdio)", () => {
   let stdio: Child
   before(async () => {
     http = await startHttp(MINIMAL)
-    stdio = new Child(MINIMAL, ["mcp", "--stdio"])
+    stdio = new Child(MINIMAL, ["dev", "--stdio"])
   })
   after(async () => {
     await http.child.kill()
@@ -266,7 +266,7 @@ describe("01-minimal: CLI (로컬 · 원격) = MCP (HTTP · stdio)", () => {
     const r = await mext(MINIMAL, ["mcp", "install", "--name", "minimal"])
     assert.equal(r.code, 0)
     assert.match(r.stdout, /claude mcp add --transport http minimal http:\/\/127\.0\.0\.1:3100\/mcp/)
-    assert.match(r.stdout, /claude mcp add minimal -- npx mext mcp --stdio/)
+    assert.match(r.stdout, /claude mcp add minimal -- npx mext dev --stdio/)
   })
 })
 
@@ -501,7 +501,7 @@ describe("04-long-running: ctx.progress · ctx.signal 취소", () => {
   let stdio: Child
   before(async () => {
     http = await startHttp(LONG)
-    stdio = new Child(LONG, ["mcp", "--stdio"])
+    stdio = new Child(LONG, ["dev", "--stdio"])
   })
   after(async () => {
     await http.child.kill()

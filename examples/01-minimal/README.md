@@ -25,7 +25,7 @@ npx mext run greet --help                     # 인자 · 플래그 · 예시
 원격 실행 (배포된 서버를 같은 CLI 로 호출). auth 를 설정하지 않은 서버라 anonymous 로 readOnly 명령어를 실행한다.
 
 ```bash
-npx mext mcp                                  # 다른 터미널. POST http://127.0.0.1:3100/mcp
+npx mext dev                                  # 다른 터미널. POST http://127.0.0.1:3100/mcp
 npx mext run --url http://127.0.0.1:3100/mcp greet Ada --json
 MEXT_URL=http://127.0.0.1:3100/mcp npx mext run greet Ada
 ```
@@ -72,7 +72,7 @@ Claude Code (Streamable HTTP):
   claude mcp add --transport http minimal http://127.0.0.1:3100/mcp
 
 Claude Code (stdio, runs commands locally):
-  claude mcp add minimal -- npx mext mcp --stdio
+  claude mcp add minimal -- npx mext dev --stdio
 ```
 
 stdio 는 클라이언트가 띄운 프로세스의 작업 폴더에서 `commands/` 를 찾는다. 이 폴더에서 `claude mcp add` 를 실행한다.

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
-    "start": "node --conditions=src ../../packages/mext/src/cli/bin.ts mcp",
+    "dev": "node --conditions=src ../../packages/mext/src/cli/bin.ts dev",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

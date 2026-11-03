@@ -1,0 +1,87 @@
+/**
+ * mext dev 의 서버 자식 프로세스 엔트리 (cli/dev.ts 가 fork). 직접 실행하지 않는다.
+ * cwd 의 mext.config.ts · commands/ 를 로드해 127.0.0.1 임의 포트에서 MCP HTTP 처리기를 띄우고 IPC 로 보고한다.
+ * 요청은 감독 프로세스 (부모) 가 받아 이 포트로 중계한다. 부모 IPC 가 끊기면 종료.
+ */
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
+import { loadConfig, resolveCommandsDir } from "../config.ts"
+import { loadProjectInstrumentation } from "../instrumentation.ts"
+import { createMcpHttpHandler } from "../mcp/http.ts"
+import { loadRegistry } from "../scan.ts"
+
+/** 자식 → 부모 */
+export type DevChildMessage =
+  | { type: "config"; commandsDir: string; server: { host?: string; port?: number } }
+  | { type: "ready"; port: number; commands: number }
+  | { type: "error"; message: string }
+
+/** 부모 → 자식 */
+export type DevParentMessage = { type: "shutdown" }
+
+const send = (message: DevChildMessage): Promise<void> =>
+  new Promise((resolve) => {
+    if (!process.connected) return resolve()
+    process.send!(message, undefined, {}, () => resolve())
+  })
+
+// 터미널 Ctrl-C 는 프로세스 그룹 전체에 간다. 종료는 부모가 정한다 (shutdown · IPC 끊김)
+process.on("SIGINT", () => {})
+process.on("disconnect", () => process.exit(0))
+
+async function main(): Promise<void> {
+  const cwd = process.cwd()
+  // register() = 명령어 · config import 전
+  const instrumentation = await loadProjectInstrumentation(cwd)
+  const config = await loadConfig(cwd)
+  const commandsDir = resolveCommandsDir(cwd, config)
+  await send({
+    type: "config",
+    commandsDir,
+    server: {
+      ...(config.server?.host !== undefined ? { host: config.server.host } : {}),
+      ...(config.server?.port !== undefined ? { port: config.server.port } : {}),
+    },
+  })
+  const registry = await loadRegistry(commandsDir)
+  const listener = createMcpHttpHandler({
+    registry,
+    instrumentation,
+    ...(config.app ? { app: config.app } : {}),
+    ...(config.auth ? { auth: config.auth } : {}),
+    ...(config.tools ? { tools: config.tools } : {}),
+    ...(config.oauth ? { oauth: config.oauth } : {}),
+    server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
+    onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
+  })
+  const server = createServer(listener)
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject)
+      resolve()
+    })
+  })
+  process.on("message", (message: DevParentMessage) => {
+    if (message?.type !== "shutdown") return
+    void listener.close().finally(() => {
+      server.closeAllConnections()
+      server.close(() => process.exit(0))
+    })
+  })
+  await send({ type: "ready", port: (server.address() as AddressInfo).port, commands: registry.commands.size })
+}
+
+main().catch(async (error: unknown) => {
+  await send({ type: "error", message: describeLoadError(error) })
+  process.exit(1)
+})
+
+/** SyntaxError 는 stack 첫 줄들에 파일 위치가 있다 (ESM 파싱 오류). 그 외는 message (MextBuildError = issue 목록) */
+function describeLoadError(error: unknown): string {
+  if (error instanceof SyntaxError && error.stack) {
+    const at = error.stack.indexOf("\n    at ")
+    return (at < 0 ? error.stack : error.stack.slice(0, at)).trim()
+  }
+  return error instanceof Error ? error.message : String(error)
+}

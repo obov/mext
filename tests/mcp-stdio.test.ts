@@ -96,7 +96,7 @@ class Child {
 }
 
 function stdio(): Child {
-  return new Child(["mcp", "--stdio"])
+  return new Child(["dev", "--stdio"])
 }
 
 async function callStdio(child: Child, id: number, command: string, args: Record<string, unknown> = {}) {
@@ -128,10 +128,10 @@ async function callHttp(url: string, command: string, args: Record<string, unkno
   return ((await res.json()) as { result: CallResult }).result
 }
 
-describe("mext mcp --stdio", () => {
-  test("tools/call 결과 = HTTP (mext mcp) 결과", async () => {
+describe("mext dev --stdio", () => {
+  test("tools/call 결과 = HTTP (mext dev) 결과", async () => {
     const child = stdio()
-    const http = new Child(["mcp", "--port", "0"])
+    const http = new Child(["dev", "--port", "0"])
     try {
       const url = await http.until(() => /listening on (\S+)/.exec(http.stderr)?.[1], "HTTP url")
       const args = { text: "hey", times: 2 }
@@ -235,12 +235,12 @@ function capture() {
   return { out, io }
 }
 
-describe("mext mcp CLI", () => {
+describe("mext mcp install CLI", () => {
   test("mext mcp install = claude mcp add 안내 (설정 파일은 쓰지 않음)", async () => {
     const { out, io } = capture()
     assert.equal(await runCli(["mcp", "install"], io), 0)
     assert.match(out.stdout, /claude mcp add --transport http mext http:\/\/127\.0\.0\.1:3100\/mcp/)
-    assert.match(out.stdout, /claude mcp add mext -- npx mext mcp --stdio/)
+    assert.match(out.stdout, /claude mcp add mext -- npx mext dev --stdio/)
 
     const custom = capture()
     assert.equal(await runCli(["mcp", "install", "--name", "acme", "--url=https://acme.example.com/mcp"], custom.io), 0)
@@ -254,10 +254,10 @@ describe("mext mcp CLI", () => {
 
     const help = capture()
     assert.equal(await runCli(["mcp", "--help"], help.io), 0)
-    assert.match(help.out.stdout, /mext mcp --stdio/)
     assert.match(help.out.stdout, /mext mcp install/)
+    assert.match(help.out.stdout, /mext dev/)
 
-    for (const argv of [["mcp", "--stdio", "--port", "1"], ["mcp", "--bogus"], ["mcp", "--port", "x"], ["mcp", "extra"]]) {
+    for (const argv of [["mcp", "install", "--bogus"], ["mcp", "install", "--name"], ["mcp", "install", "extra"], ["mcp", "extra"]]) {
       const bad = capture()
       assert.equal(await runCli(argv, bad.io), 2, argv.join(" "))
       assert.match(bad.out.stderr, /^error: /)

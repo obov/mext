@@ -34,8 +34,8 @@ export default defineCommand({
 
 ```bash
 npx mext run users get usr_123 --json            # 로컬 실행
-npx mext mcp                                     # MCP 서버 POST http://127.0.0.1:3100/mcp
-npx mext mcp --stdio                             # MCP 서버 (stdio)
+npx mext dev                                     # 개발 MCP 서버 (파일 감시) POST http://127.0.0.1:3100/mcp
+npx mext dev --stdio                             # 개발 MCP 서버 (stdio)
 npx mext mcp install                             # claude mcp add … 안내
 npx mext login --url https://api.example.com/mcp # 배포된 서버 OAuth 로그인
 npx mext run --url https://api.example.com/mcp users get usr_123   # 배포된 서버 원격 실행

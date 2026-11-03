@@ -5,7 +5,7 @@ import { authIssuer, verifyToken } from "./auth/token.ts"
 export default defineConfig({
   app: () => ({ notes: createNotesStore() }),
 
-  // HTTP (mext mcp) 요청마다 실행. 원격 CLI (mext run --url) 와 MCP 클라이언트가 같은 함수를 거친다
+  // HTTP (mext dev) 요청마다 실행. 원격 CLI (mext run --url) 와 MCP 클라이언트가 같은 함수를 거친다
   auth({ authorization }) {
     // 토큰 없음 = anonymous (readOnly · scopes 없는 명령어만). 로그인을 강제하려면 unauthenticated("missing_token")
     if (authorization === undefined) return ANONYMOUS
