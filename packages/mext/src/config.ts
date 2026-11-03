@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { MextApp } from "./command.ts"
+import { isSegment } from "./ids.ts"
 import type { OAuthResourceOptions } from "./mcp/http.ts"
 import { localPrincipal, type Principal } from "./principal.ts"
 
@@ -20,11 +21,30 @@ export interface MextConfig {
   oauth?: OAuthResourceOptions
   /** 로컬 실행 (mext run · stdio) 주체. 기본 localPrincipal() */
   localPrincipal?: Principal | (() => Principal | Promise<Principal>)
+  /** 고객 CLI (mext build → .mext/cli/). 없으면 고객 CLI 를 만들지 않는다 */
+  cli?: CliConfig
+}
+
+/** mext.config.ts 의 cli (§5 고객 CLI 설정) */
+export interface CliConfig {
+  /** 실행 파일 이름 (kebab-case). 환경변수 접두 (MYAPP_TOKEN · MYAPP_URL) · 설정 폴더 (~/.config/<bin>) */
+  bin: string
+  /** 서버 MCP 엔드포인트 (http(s)). 실행 시 <BIN>_URL 환경변수가 있으면 그 값 */
+  url: string
+  /** npm 패키지 이름. 기본 = bin */
+  packageName?: string
+  /** 고객 CLI 버전 (--version · clientInfo). 기본 = 도입 프로젝트 package.json version */
+  version?: string
+  /** true = 번들 형태 (내장 manifest, 기본), false = 범용 형태 (help · 스키마를 서버에서 조회) */
+  manifest?: boolean
 }
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli"]
+const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest"]
+/** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
+export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
 
 /** 타입 도우미. 값은 그대로 반환 */
 export function defineConfig(config: MextConfig): MextConfig {
@@ -81,7 +101,37 @@ function validateConfig(value: unknown): MextConfig {
   if (lp !== undefined && typeof lp !== "function" && !isPrincipal(lp)) {
     fail("localPrincipal must be a Principal ({ id, kind, scopes }) or a function")
   }
+  if (c.cli !== undefined) validateCli(c.cli, fail)
   return c as MextConfig
+}
+
+function validateCli(value: unknown, fail: (message: string) => never): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail("cli must be an object ({ bin, url })")
+  const cli = value as Record<string, unknown>
+  const unknown = Object.keys(cli).filter((k) => !CLI_KEYS.includes(k))
+  if (unknown.length > 0) fail(`unknown cli key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
+  if (typeof cli.bin !== "string" || !isSegment(cli.bin)) fail('cli.bin must be a kebab-case name (e.g. "myapp")')
+  if (typeof cli.url !== "string" || !isHttpUrl(cli.url)) fail("cli.url must be an http(s) URL of the MCP endpoint")
+  if (cli.packageName !== undefined && (typeof cli.packageName !== "string" || !NPM_NAME.test(cli.packageName))) {
+    fail('cli.packageName must be an npm package name (e.g. "@example/myapp-cli")')
+  }
+  if (cli.version !== undefined && (typeof cli.version !== "string" || cli.version.trim() === "")) {
+    fail("cli.version must be a non-empty string")
+  }
+  if (cli.manifest !== undefined && typeof cli.manifest !== "boolean") fail("cli.manifest must be a boolean")
+}
+
+/** npm 패키지 이름 (소문자 · scope 선택) */
+const NPM_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
+
+function isHttpUrl(value: string): boolean {
+  if (!/^https?:\/\//i.test(value)) return false
+  try {
+    new URL(value)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function isPrincipal(value: unknown): value is Principal {

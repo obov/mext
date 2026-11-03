@@ -66,7 +66,16 @@ MEXT_TOKEN=bad npx mext run --url $URL whoami      # UNAUTHENTICATED (401) · lo
 
 `mext login` 흐름: 보호 자원 메타데이터 (`/.well-known/oauth-protected-resource/mcp`) → 인가 서버 메타데이터 → 동적 클라이언트 등록 → PKCE (S256) + loopback redirect (`127.0.0.1`) → token (`resource` = 서버 URL). 토큰은 OS 키체인 (없으면 `~/.config/mext/credentials.json`, 0600) 에 서버 URL 별로 저장된다.
 
-고객 CLI (`myapp login` · `myapp notes delete`) 는 아직 없다. 현재는 운영자 도구 `mext run --url` 이 같은 원격 경로를 쓴다.
+고객 CLI (`mext.config.ts` 의 `cli`): `mext build` 가 `.mext/cli/` (npm 패키지, 의존성 없음) 를 만든다. `mext run --url` 과 같은 원격 경로 · 출력 · exit code.
+
+```bash
+npx mext build                                     # .mext/cli/{package.json,bin.js,README.md}
+node .mext/cli/bin.js help                         # 내장 manifest 로 help (오프라인 가능)
+node .mext/cli/bin.js login                        # 토큰 저장 위치 = ~/.config/myapp · 키체인 "myapp credentials"
+MYAPP_TOKEN=$(npm run -s token) node .mext/cli/bin.js notes delete n1 --yes --json
+MYAPP_URL=https://staging.example.com/mcp node .mext/cli/bin.js whoami   # 서버 URL 변경
+npm publish .mext/cli                              # 고객 배포 → myapp login · myapp notes list
+```
 
 ## MCP (Streamable HTTP)
 

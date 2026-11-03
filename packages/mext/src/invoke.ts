@@ -1,11 +1,10 @@
 import * as z from "zod"
 import type { Ask, AskRequest, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
-import { parentNamespace } from "./ids.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
+import { findCommand } from "./lookup.ts"
 import { hasScope, type Principal } from "./principal.ts"
-import { loadCommand, resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
-import { closest } from "./suggest.ts"
+import { loadCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
 
 /** 어댑터가 주입하는 ctx.ask 구현. command = 정식 ID */
 export type AskHandler = (request: AskHandlerRequest) => Promise<unknown>
@@ -75,21 +74,8 @@ export async function invoke(
   })
 }
 
-/** ID · 별칭 → 명령어. 없으면 UNKNOWN_COMMAND (suggested · usage) */
-export function findCommand(registry: Registry, id: string): RegisteredCommand {
-  const entry = resolveCommand(registry, id)
-  if (entry) return entry
-  const candidates: [string, string][] = [
-    ...[...registry.commands.keys()].map((c): [string, string] => [c, c]),
-    ...[...registry.aliases].map(([alias, c]): [string, string] => [alias, c]),
-  ]
-  const suggested = closest(id, candidates)
-  let ns = id
-  while (ns !== "" && !registry.namespaces.has(ns)) ns = parentNamespace(ns)
-  const usage = ns === "" ? "help" : `help ${ns}`
-  const hint = suggested.length > 0 ? ` Did you mean: ${suggested.join(", ")}?` : ""
-  return throwError(new MextError("UNKNOWN_COMMAND", `Unknown command "${id}".${hint}`, { command: id, suggested, usage }))
-}
+/** ID · 별칭 → 명령어. 없으면 UNKNOWN_COMMAND (suggested · usage). 구현 = lookup.ts (help · 고객 CLI 공용) */
+export { findCommand }
 
 /**
  * 안전성 메타데이터를 주체에 대해 강제.

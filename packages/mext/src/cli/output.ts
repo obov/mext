@@ -1,3 +1,4 @@
+import type { ProgressUpdate } from "../command.ts"
 import { isMextError, MextBuildError, MextError } from "../errors.ts"
 import { toKebab } from "./args.ts"
 import { cliPath, table } from "./help.ts"
@@ -146,4 +147,10 @@ function cell(value: unknown): string {
 
 function lines(list: string[]): string {
   return `${list.join("\n")}\n`
+}
+
+/** ctx.progress → stderr 한 줄 */
+export function formatProgress(update: ProgressUpdate): string {
+  const head = update.total !== undefined ? `[${update.progress}/${update.total}]` : `[${update.progress}]`
+  return `${update.message ? `${head} ${update.message}` : head}\n`
 }

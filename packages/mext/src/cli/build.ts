@@ -47,6 +47,13 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
     "",
     `Start: node ${dir}/server.js [--stdio]`,
   ]
+  const cli = result.cli
+  if (cli) {
+    const kb = (cli.size / 1024).toFixed(1)
+    lines.push(
+      `Customer CLI: ${dir}/cli/ (${cli.packageName}@${cli.version}, bin ${cli.bin}, ${cli.form}, ${kb} KB). Publish: npm publish ${dir}/cli`,
+    )
+  }
   return `${lines.join("\n")}\n`
 }
 
@@ -76,6 +83,7 @@ export function buildHelp(): string {
       ["instrumentation.js", "instrumentation.ts bundle (when present)"],
       ["commands/**/*.js", "one module per command"],
       ["chunks/", "shared code"],
+      ["cli/", "customer CLI npm package (when mext.config.ts has cli): package.json · bin.js · README.md"],
     ]).map((l) => `  ${l}`),
     "",
     "Requires rolldown (npm install --save-dev rolldown). Package imports stay external.",

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { buildCustomerCli, CLI_DIR, customerCliIssues, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
 import { CONFIG_FILE, loadConfig, resolveCommandsDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
@@ -55,6 +56,8 @@ export interface BuildResult {
   /** outDir 기준 생성 파일 (posix, 정렬) */
   files: string[]
   warnings: BuildWarning[]
+  /** 고객 CLI (.mext/cli/). config.cli 가 있을 때 */
+  cli?: CustomerCliBuild
 }
 
 /** rolldown 을 찾을 수 없음. message 에 설치 명령 */
@@ -92,7 +95,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
   const { registry, issues: registryIssues } = collectRegistry(scanned)
-  const issues = [...scanned.issues, ...registryIssues, ...cliBuildIssues(registry)]
+  const issues = [...scanned.issues, ...registryIssues, ...cliBuildIssues(registry), ...customerCliIssues(config.cli, registry)]
   if (issues.length > 0) throw new MextBuildError(issues)
 
   // 엔트리 이름 = 출력 경로 (확장자 제외). 명령어 = commands/ 아래 소스 경로 그대로
@@ -180,13 +183,19 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   }
   for (const [file, content] of Object.entries(generated)) writeFileSync(join(outDir, file), content)
 
-  // 고객 CLI (.mext/cli/, §5): config.cli 가 있을 때 여기서 생성 (manifest · buildId 확정 후, manifest.json 쓰기 전). 아직 없음
+  // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전
+  const cli = config.cli ? await buildCustomerCli({ rolldown, cwd, outDir, cli: config.cli, manifest }) : undefined
 
   // manifest.json 은 마지막: 중간 실패한 빌드는 manifest 가 없어 mext start 가 "mext build 먼저" 로 거부
   writeFileSync(join(outDir, BUILD_MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)
 
-  const files = [...emitted, ...Object.keys(generated), BUILD_MANIFEST_FILE].sort()
-  return { outDir, manifest, files, warnings }
+  const files = [
+    ...emitted,
+    ...Object.keys(generated),
+    BUILD_MANIFEST_FILE,
+    ...(cli?.files.map((f) => `${CLI_DIR}/${f}`) ?? []),
+  ].sort()
+  return { outDir, manifest, files, warnings, ...(cli ? { cli } : {}) }
 }
 
 /**

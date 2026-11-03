@@ -1,4 +1,3 @@
-import type { ProgressUpdate } from "../command.ts"
 import { createApp, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
 import { MextError } from "../errors.ts"
 import { isSegment } from "../ids.ts"
@@ -11,7 +10,7 @@ import { loadRegistry } from "../scan.ts"
 import { analyzeInput, assertCliConvertible, coerceValue, parseArgs } from "./args.ts"
 import { cliPath, renderHelp } from "./help.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
-import { CliInterrupted, EXIT, errorJson, exitCodeOf, formatError, formatJson, formatResult } from "./output.ts"
+import { CliInterrupted, EXIT, errorJson, exitCodeOf, formatError, formatJson, formatProgress, formatResult } from "./output.ts"
 import { remoteTarget, runRemoteCommand } from "./remote.ts"
 
 export const RUN_PROG = "mext run"
@@ -174,11 +173,6 @@ function usageError(message: string): MextError<"INVALID_ARGUMENT"> {
   })
 }
 
-/** ctx.progress → stderr 한 줄 */
-export function formatProgress(update: ProgressUpdate): string {
-  const head = update.total !== undefined ? `[${update.progress}/${update.total}]` : `[${update.progress}]`
-  return `${update.message ? `${head} ${update.message}` : head}\n`
-}
 
 /**
  * ctx.ask. --yes = confirm 승인. TTY 없음 = 즉시 INPUT_UNAVAILABLE.

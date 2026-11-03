@@ -1,4 +1,4 @@
-import { VERSION } from "../index.ts"
+import { VERSION } from "../version.ts"
 
 /**
  * 원격 실행용 최소 MCP 클라이언트 (Streamable HTTP, 프로토콜 2026-07-28, stateless).

@@ -106,9 +106,12 @@ describe("examples 01 ~ 04 build", () => {
       }
       assert.equal(files.includes("config.js"), hasConfig)
       assert.ok(!files.includes("instrumentation.js"))
-      // 소스 · 생성 파일 외 = chunks/ 아래만
+      // 소스 · 생성 파일 외 = chunks/ 아래만 (+ cli 설정이 있으면 cli/, tests/customer-cli.test.ts)
       const other = files.filter((f) => !f.endsWith(".map") && !["manifest.json", "server.js", "handler.js", "package.json", "config.js", ...modules].includes(f))
-      assert.ok(other.every((f) => f.startsWith("chunks/")), other.join(", "))
+      const cliFiles = result.cli ? ["cli/README.md", "cli/bin.js", "cli/package.json"] : []
+      assert.equal(result.cli !== undefined, name === "03-auth-confirm")
+      assert.deepEqual(other.filter((f) => f.startsWith("cli/")), cliFiles)
+      assert.ok(other.every((f) => f.startsWith("chunks/") || f.startsWith("cli/")), other.join(", "))
       assert.ok(!files.some((f) => f.endsWith(".ts")))
 
       // manifest

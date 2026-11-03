@@ -69,9 +69,9 @@ my-project/
 
 npm 패키지 = `@obov/mext` (`packages/mext`).
 npm 패키지 내용 = 컴파일된 JS (`dist/`) + `.d.ts`. 저장소 안 개발 · 테스트는 `src` export condition 으로 원본 `.ts` 실행.
-미구현: 고객 CLI 실행 파일 이름 = `mext.config.ts` 의 `cli.bin`. 고객 CLI 는 도입 프로젝트와 별개 npm 패키지 (`.mext/cli/`).
-미구현: 운영자 명령은 mext CLI, 고객 명령은 고객 CLI. 고객 CLI 에는 핸들러 · 서버 실행 · 로컬 실행이 없다.
-미구현: `myapp mcp install` · `mext mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
+고객 CLI 실행 파일 이름 = `mext.config.ts` 의 `cli.bin`. 고객 CLI 는 도입 프로젝트와 별개 npm 패키지 (`.mext/cli/`).
+운영자 명령은 mext CLI, 고객 명령은 고객 CLI. 고객 CLI 에는 핸들러 · 서버 실행 · 로컬 실행이 없다.
+`myapp mcp install` · `mext mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
 
 ## 3. 명령어 파일 규약
 
@@ -192,7 +192,7 @@ mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 
 고객 CLI     원격만. 서버 URL 은 빌드 설정. 핸들러 코드 · 서버 비밀 없음
 ```
 
-미구현: login = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. 고객 CLI `myapp login`, mext CLI `mext login --url <url>`.
+login = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. 고객 CLI `myapp login`, mext CLI `mext login --url <url>`.
 login 브라우저 판정 · headless
 
 ```text
@@ -204,19 +204,19 @@ device flow         인가 서버 메타데이터에 device_authorization_endpoi
 API key 저장        login --with-token (stdin 한 줄)
 ```
 
-미구현: logout = 인가 서버 `revocation_endpoint` (RFC 7009) 가 있으면 refresh token · access token 폐기 후 저장분 삭제. 고객 CLI `myapp logout`, mext CLI `mext logout --url <url>`.
-미구현: API key = 환경변수. 고객 CLI `<BIN>_TOKEN`, mext CLI `MEXT_TOKEN`.
-미구현: 토큰 저장 = OS 키체인, 서버 URL 별. 키체인을 쓸 수 없거나 `<BIN>_NO_KEYRING` 이면 `~/.config/<bin>/credentials.json` (권한 0600).
+logout = 인가 서버 `revocation_endpoint` (RFC 7009) 가 있으면 refresh token · access token 폐기 후 저장분 삭제. 고객 CLI `myapp logout`, mext CLI `mext logout --url <url>`.
+API key = 환경변수. 고객 CLI `<BIN>_TOKEN`, mext CLI `MEXT_TOKEN`.
+토큰 저장 = OS 키체인, 서버 URL 별. 키체인을 쓸 수 없거나 `<BIN>_NO_KEYRING` 이면 `~/.config/<bin>/credentials.json` (권한 0600).
 토큰 없음 · 401 = login 안내 오류.
-미구현: 원격 모드 help = 서버의 help 조회. 번들 형태는 오프라인일 때 manifest 사용.
-미구현: 고객 배포 CLI 형태 (둘 다 제공. 핸들러 코드 없음). 런타임 코드는 하나, 번들 형태 = 범용 + 내장 manifest
+원격 모드 help = 서버의 help 조회. 번들 형태는 오프라인일 때 manifest 사용.
+고객 배포 CLI 형태 (둘 다 제공. 핸들러 코드 없음). 런타임 코드는 하나, 번들 형태 = 범용 + 내장 manifest
 
 ```text
 번들     빌드 시 manifest (ID · 입력 스키마 · 설명) 포함. 오프라인에서도 help · 플래그 파싱
 범용     mext 범용 클라이언트 + 설정 (서버 URL · 실행 파일 이름). 스키마는 서버에서 조회해 ttlMs 동안 캐시
 ```
 
-미구현: 고객 CLI 설정 = `mext.config.ts` 의 `cli`
+고객 CLI 설정 = `mext.config.ts` 의 `cli`
 
 ```ts
 cli: {
@@ -228,8 +228,8 @@ cli: {
 }
 ```
 
-미구현: 고객 CLI 산출물 = `.mext/cli/` npm 패키지. `package.json` (name · version · bin · engines, dependencies 없음) + 번들된 실행 파일 하나 (mext 클라이언트 포함). 서버 코드 · MCP 서버 SDK · 핸들러 · 서버 환경변수 없음.
-미구현: 고객 CLI 명령 = `<bin> help` · `<bin> <ns> <cmd> [flags]` · `<bin> login` · `<bin> logout` · `<bin> mcp install` · `<bin> --version`.
+고객 CLI 산출물 = `.mext/cli/` npm 패키지. `package.json` (name · version · bin · engines, dependencies 없음) + 번들된 실행 파일 하나 (mext 클라이언트 포함). 서버 코드 · MCP 서버 SDK · 핸들러 · 서버 환경변수 없음.
+고객 CLI 명령 = `<bin> help` · `<bin> <ns> <cmd> [flags]` · `<bin> login` · `<bin> logout` · `<bin> mcp install` · `<bin> --version`.
 
 미구현: 스키마 drift (manifest 와 서버 불일치)
 
@@ -245,7 +245,7 @@ manifestHash    명령어 ID · 입력 스키마 · 안전성 메타데이터의
 적용            고객 CLI · mext run --url (bin = mext)
 ```
 
-미구현: `<cli> help` · `<cli> <ns> --help` · `<cli> <ns> <cmd> --help` · `<cli> <ns> <cmd> [flags]`. `<cli>` = `myapp` · `mext run`
+`<cli> help` · `<cli> <ns> --help` · `<cli> <ns> <cmd> --help` · `<cli> <ns> <cmd> [flags]`. `<cli>` = `myapp` · `mext run`
 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
 
 CLI 파서 · help 생성은 자체 구현. 외부 CLI 프레임워크 의존 없음.
@@ -382,7 +382,7 @@ mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 �
 stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 ```
 
-미구현: `.mext/` 레이아웃 (mext build)
+`.mext/` 레이아웃 (mext build)
 
 ```text
 .mext/
@@ -397,7 +397,7 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 ```
 
 도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고.
-미구현: 고객 CLI 만 의존성 전부 번들.
+고객 CLI 만 의존성 전부 번들.
 help · tools/list · UNKNOWN_COMMAND · 권한 거부는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import (입력 검증은 모듈의 Zod 스키마).
 handler.js 초기화 (manifest 검증 · instrumentation register · config) = 첫 요청에서 1회. 실패 = 500 + JSON-RPC 오류, 다음 요청에서 재시도.
 manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.

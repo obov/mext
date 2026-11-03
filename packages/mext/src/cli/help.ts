@@ -1,4 +1,4 @@
-import { findCommand } from "../invoke.ts"
+import { findCommand } from "../lookup.ts"
 import type { NamespaceInfo, RegisteredCommand, Registry } from "../registry.ts"
 import { cliSpec, type CliField, type FieldKind, type ScalarKind } from "./args.ts"
 

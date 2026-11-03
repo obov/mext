@@ -21,4 +21,10 @@ export default defineConfig({
     authorizationServers: [authIssuer()],
     scopesSupported: ["notes:read", "notes:write"],
   },
+
+  // 고객 CLI (mext build → .mext/cli/, npm publish .mext/cli). url = 배포 서버. 실행 시 MYAPP_URL 환경변수가 우선
+  cli: {
+    bin: "myapp",
+    url: "http://127.0.0.1:3100/mcp",
+  },
 })
