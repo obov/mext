@@ -21,7 +21,7 @@ Skill           에이전트용 작업 지침. 실행 어댑터 아님
 도입 프로젝트   mext 를 의존성으로 설치해 자신의 CLI · MCP 서버를 만드는 프로젝트
 고객            도입 프로젝트가 배포한 CLI · MCP 서버를 쓰는 사용자 · 에이전트
 mext CLI        운영자 (도입 프로젝트 개발자) 도구. 로컬 실행 · 서버 실행 · 빌드 · 배포된 앱 원격 테스트
-고객 CLI        도입 프로젝트가 고객에게 배포하는 CLI (예: myapp). 원격 실행만
+고객 CLI        도입 프로젝트가 고객에게 배포하는 CLI (예: myapp). 원격 실행 (기본) 또는 로컬 bin (cli.local, §5)
 ```
 
 ## 2. 도입 흐름
@@ -70,7 +70,7 @@ my-project/
 npm 패키지 = `@obov/mext` (`packages/mext`).
 npm 패키지 내용 = 컴파일된 JS (`dist/`) + `.d.ts`. 저장소 안 개발 · 테스트는 `src` export condition 으로 원본 `.ts` 실행.
 고객 CLI 실행 파일 이름 = `mext.config.ts` 의 `cli.bin`. 고객 CLI 는 도입 프로젝트와 별개 npm 패키지 (`.mext/cli/`).
-운영자 명령은 mext CLI, 고객 명령은 고객 CLI. 고객 CLI 에는 핸들러 · 서버 실행 · 로컬 실행이 없다.
+운영자 명령은 mext CLI, 고객 명령은 고객 CLI. 고객 CLI 에는 핸들러 · 서버 실행 · 로컬 실행이 없다. 예외 = 로컬 bin (`cli.local`, §5).
 `myapp mcp install` · `mext mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
 
 ## 3. 명령어 파일 규약
@@ -142,6 +142,24 @@ UNAUTHENTICATED     토큰 없음 · 잘못된 토큰. CLI 는 login 안내
 PERMISSION_DENIED   필요한 scopes · 보유 scopes
 ```
 
+핸들러 정의 오류 = `CommandError` (미구현: 전체)
+
+```ts
+import { CommandError } from "@obov/mext"
+throw new CommandError("SUBMIT_REJECTED", "2 tasks failed validation", { reasons: [{ task, file, path, code, reason }] })
+```
+
+```text
+응답 본문      { code, message, ...details }. MextError toJSON 과 같은 모양. details 의 code · message 키는 무시
+code           대문자 스네이크 (^[A-Z][A-Z0-9_]*$). mext 예약 code = 생성 시 TypeError
+               예약 = 위 4개 · INPUT_UNAVAILABLE · INPUT_DECLINED · EXECUTION_ERROR · EXECUTION_FAILED · INTERRUPTED · BUILD_ERROR · REMOTE_ERROR
+details        선택. JSON 직렬화 가능한 객체
+전달           MCP = isError + structuredContent.error (HTTP · stdio). CLI --json = 같은 본문. 고객 CLI · mext run --url = 서버 본문 그대로
+CLI            사람용 = "error: <message>", exit code 1. cli.errors 입력 = code · message · details 그대로
+관측           onCommandError 미보고 (의도된 오류). span = ERROR + mext.error.code = code
+그 외 예외      EXECUTION_ERROR. message 만 전달 (상세 · stack 미전달)
+```
+
 `ctx.principal` 형식
 
 ```ts
@@ -183,13 +201,14 @@ TTY 없는 CLI 에서 `ctx.ask()` = 즉시 오류. `--yes` 가 있으면 확인 
 실행 모드
 
 ```text
-로컬     핸들러를 CLI 프로세스 안에서 실행. ctx.principal.kind = local. mext CLI 만
-원격     서버 MCP 엔드포인트의 dispatcher 도구를 호출. 인증 · 권한 검사는 서버에서만. 고객 CLI 는 원격만
+로컬     핸들러를 CLI 프로세스 안에서 실행. ctx.principal.kind = local. mext CLI · 로컬 bin
+원격     서버 MCP 엔드포인트의 dispatcher 도구를 호출. 인증 · 권한 검사는 서버에서만. 고객 CLI 기본
 ```
 
 ```text
 mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 원격. mext dev · mext build · mext start (§10)
 고객 CLI     원격만. 서버 URL 은 빌드 설정. 핸들러 코드 · 서버 비밀 없음
+로컬 bin     cli.local. 이름 붙은 bin 이 핸들러를 사용자 PC 에서 실행 (아래 로컬 bin)
 ```
 
 login = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. 고객 CLI `myapp login`, mext CLI `mext login --url <url>`.
@@ -226,7 +245,23 @@ cli: {
   version: "1.2.0",                      // 선택. 기본 = 도입 프로젝트 package.json version
   manifest: true,                        // 선택. true = 번들 (기본), false = 범용
   errors: "./cli-errors.ts",             // 선택. 오류 출력 · exit code 커스텀 (아래 exit code 뒤)
+  local: true,                           // 선택. true = 로컬 bin (아래). url · packageName · manifest 와 함께 쓰면 설정 오류
 }
+```
+
+로컬 bin = `cli.local: true` (미구현: 전체). 작업이 사용자 PC 의 파일 · 실행 파일 · 로그인을 쓰는 도입 프로젝트용.
+
+```text
+산출물        mext build → .mext/bin.js (실행 권한). .mext/cli/ 는 만들지 않는다. cli.errors = .mext/cli-errors.js 로 번들
+배포          도입 프로젝트 패키지 자체. package.json bin { "<bin>": ".mext/bin.js" } · files 에 .mext · dependencies 에 @obov/mext
+              패키지 import 는 외부 (server.js 와 같음). bin 항목이 없거나 다르면 빌드 경고
+런타임        .mext/ 만 읽음 (mext start 와 같음). 소스 스캔 · TypeScript 없음 → node_modules 안에서도 실행
+명령          <bin> help · <bin> <ns> <cmd> [flags] · <bin> mcp serve (stdio MCP 서버 = mext start --stdio)
+              <bin> mcp install (stdio 등록 명령 안내) · <bin> --version
+실행          mext run (로컬) 과 같은 파서 · help · 출력 · exit code · --json · --yes · ctx (principal = localPrincipal, signal = SIGINT)
+버전          cli.version > 도입 프로젝트 package.json version
+예약 ID       help · mcp (login · logout 은 예약 아님)
+없음          login · logout · 토큰 · 서버 URL · 스키마 캐시
 ```
 
 고객 CLI 산출물 = `.mext/cli/` npm 패키지. `package.json` (name · version · bin · engines, dependencies 없음) + 번들된 실행 파일 하나 (mext 클라이언트 포함). 서버 코드 · MCP 서버 SDK · 핸들러 · 서버 환경변수 없음.
@@ -281,7 +316,7 @@ export default ((e) => ({
 입력           code · message · details (MextError) · reasons (INVALID_ARGUMENT issues 의 "경로: 메시지", 그 외 [])
                body (mext 기본 --json 오류 본문) · text (mext 기본 사람용 텍스트) · exitCode (mext 기본) · json (--json 여부)
 출력           { exitCode?, stderr?, stdout? }. 지정한 필드만 기본값을 대체. undefined 반환 = 전부 기본
-적용           고객 CLI (빌드 시 bin.js 에 번들) · mext run (로컬, 도입 프로젝트 mext.config.ts). 명령어 실행 · help 경로의 오류
+적용           고객 CLI (빌드 시 bin.js 에 번들) · 로컬 bin · mext run (로컬, 도입 프로젝트 mext.config.ts). 명령어 실행 · help 경로의 오류
                mext run --url · login · logout · mcp install 은 기본 형식
 예외           formatter 예외 = mext 기본 출력 + stderr 경고 1줄
 빌드           파일 없음 = INVALID_CONFIG 빌드 오류
@@ -450,7 +485,9 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 ├── instrumentation.js   instrumentation.ts 가 있을 때
 ├── commands/**/*.js     명령어별 모듈. 실행 시 해당 모듈만 import
 ├── chunks/              공유 코드
-└── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때, §5)
+├── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때, §5)
+├── bin.js               로컬 bin (cli.local 일 때 cli/ 대신, §5)
+└── cli-errors.js        로컬 bin 의 cli.errors 번들
 ```
 
 도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고.
@@ -468,6 +505,6 @@ export function register() {}                 // 프로세스당 1회, 첫 명�
 export function onCommandError(error, info) {} // 핸들러 오류. info = { command, transport, principal: { id, kind } }
 ```
 
-register 는 설정 · 명령어 모듈 import 전에 await. 핸들러 오류 = 핸들러가 던진 MextError 외 예외 (응답 `EXECUTION_ERROR`). 검증 · 권한 등 MextError · 취소 · MRTR 입력 대기는 보고하지 않는다. onCommandError 는 응답 전에 await, 그 자체의 예외는 stderr 출력만 (응답 불변).
+register 는 설정 · 명령어 모듈 import 전에 await. 핸들러 오류 = 핸들러가 던진 MextError · CommandError 외 예외 (응답 `EXECUTION_ERROR`). 검증 · 권한 등 MextError · 취소 · MRTR 입력 대기는 보고하지 않는다. onCommandError 는 응답 전에 await, 그 자체의 예외는 stderr 출력만 (응답 불변).
 span = `@opentelemetry/api` (선택 peer) 가 있으면 명령어 실행마다 `mext.command <id>`. 속성 `mext.command.id` · `mext.transport` (http · stdio · local) · `mext.principal.kind`. 인자 · 결과 · 토큰은 기록하지 않는다. 없으면 no-op. OpenTelemetry SDK 설정은 `register()` 에서 도입 프로젝트가 한다.
-실패 span = status ERROR + `mext.error.code` (MextError code · `EXECUTION_ERROR`). exception 이벤트는 핸들러 오류만. MCP `params._meta` 의 `traceparent` · `tracestate` = 부모 trace context (등록된 propagator 로 해석).
+실패 span = status ERROR + `mext.error.code` (MextError · CommandError code · `EXECUTION_ERROR`). exception 이벤트는 핸들러 오류만. MCP `params._meta` 의 `traceparent` · `tracestate` = 부모 trace context (등록된 propagator 로 해석).
