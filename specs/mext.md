@@ -62,7 +62,7 @@ my-project/
 └── package.json
 ```
 
-미구현: npm 패키지 = `@obov/mext`.
+npm 패키지 = `@obov/mext` (`packages/mext`).
 미구현: 도입 프로젝트 실행 파일 이름 = 도입 프로젝트 `package.json` 의 `bin`.
 미구현: 운영자 명령은 mext CLI, 고객 명령은 고객 CLI. 고객 CLI 에는 핸들러 · 서버 실행 · 로컬 실행이 없다.
 미구현: `myapp mcp install` · `mext mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
