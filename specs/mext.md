@@ -193,7 +193,7 @@ mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 
 ```
 
 미구현: login = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. 고객 CLI `myapp login`, mext CLI `mext login --url <url>`.
-미구현: login 브라우저 판정 · headless
+login 브라우저 판정 · headless
 
 ```text
 브라우저 열지 않음   --no-browser · SSH_CONNECTION · SSH_CLIENT · SSH_TTY 존재 · Linux 에서 DISPLAY · WAYLAND_DISPLAY 없음

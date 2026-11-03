@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { setTimeout as delay } from "node:timers/promises"
 import type { BearerChallenge } from "./client.ts"
 import { canonicalServerUrl, type StoredCredentials } from "./credentials.ts"
 
@@ -10,6 +11,8 @@ import { canonicalServerUrl, type StoredCredentials } from "./credentials.ts"
  * 인가 서버 메타데이터 (RFC 8414 · OIDC Discovery, issuer 일치 검증) → 클라이언트 등록 (사전 등록 client_id ·
  * Client ID Metadata Document URL · RFC 7591 동적 등록) → 인가 요청 (resource = RFC 8707) → iss 검증 (RFC 9207) →
  * 토큰 교환. refresh_token 갱신.
+ * headless: redirect URL 붙여넣기 (loopback 과 먼저 온 쪽) · device authorization grant (RFC 8628, 인가 서버 메타데이터에
+ * device_authorization_endpoint 가 있을 때만. MCP 사양 밖). logout = token revocation (RFC 7009).
  */
 
 export class OAuthFlowError extends Error {
@@ -35,6 +38,10 @@ export interface AuthorizationServerMetadata {
   scopes_supported?: string[]
   authorization_response_iss_parameter_supported?: boolean
   client_id_metadata_document_supported?: boolean
+  /** RFC 8628 */
+  device_authorization_endpoint?: string
+  /** RFC 7009 */
+  revocation_endpoint?: string
   [key: string]: unknown
 }
 
@@ -126,9 +133,12 @@ export interface RegisterOptions {
   /** 사전 등록 client_id 또는 Client ID Metadata Document URL (https) */
   clientId?: string
   clientName?: string
-  redirectUri: string
+  /** 없으면 redirect 없는 등록 (device flow) */
+  redirectUri?: string
   scope?: string
 }
+
+export const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 /**
  * 등록 순서: 사전 등록 client_id (https URL 이면 Client ID Metadata Document) → 동적 등록 (registration_endpoint).
@@ -150,14 +160,23 @@ export async function registerClient(
       `${as.issuer} has no dynamic client registration. Pass a pre-registered client ID with --client-id.`,
     )
   }
-  const body: Record<string, unknown> = {
-    client_name: options.clientName ?? "mext",
-    redirect_uris: [options.redirectUri],
-    grant_types: ["authorization_code", "refresh_token"],
-    response_types: ["code"],
-    token_endpoint_auth_method: "none",
-    application_type: "native",
-  }
+  const body: Record<string, unknown> =
+    options.redirectUri !== undefined
+      ? {
+          client_name: options.clientName ?? "mext",
+          redirect_uris: [options.redirectUri],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+          application_type: "native",
+        }
+      : {
+          client_name: options.clientName ?? "mext",
+          grant_types: [DEVICE_CODE_GRANT, "refresh_token"],
+          response_types: [],
+          token_endpoint_auth_method: "none",
+          application_type: "native",
+        }
   if (options.scope) body.scope = options.scope
   const res = await doFetch(as.registration_endpoint, {
     method: "POST",
@@ -298,7 +317,7 @@ interface TokenContext {
   issuer: string
   token_endpoint: string
   client: OAuthClient
-  resource: string
+  resource?: string
 }
 
 export async function exchangeCode(
@@ -317,29 +336,31 @@ export async function exchangeCode(
 /** refresh_token 갱신. 새 refresh_token 이 없으면 기존 값 유지 */
 export async function refreshCredentials(credentials: StoredCredentials, doFetch: Fetch = fetch): Promise<StoredCredentials> {
   if (!credentials.refresh_token) throw new OAuthFlowError("No refresh token.")
-  const client: OAuthClient = { client_id: credentials.client_id }
-  if (credentials.client_secret !== undefined) client.client_secret = credentials.client_secret
-  if (credentials.token_endpoint_auth_method !== undefined) client.token_endpoint_auth_method = credentials.token_endpoint_auth_method
+  if (credentials.issuer === undefined || credentials.token_endpoint === undefined || credentials.client_id === undefined) {
+    throw new OAuthFlowError("Stored credentials have no OAuth client.")
+  }
   return tokenRequest(
-    { issuer: credentials.issuer, token_endpoint: credentials.token_endpoint, client, resource: credentials.resource },
+    {
+      issuer: credentials.issuer,
+      token_endpoint: credentials.token_endpoint,
+      client: storedClient(credentials, credentials.client_id),
+      ...(credentials.resource !== undefined ? { resource: credentials.resource } : {}),
+    },
     { grant_type: "refresh_token", refresh_token: credentials.refresh_token },
     credentials,
     doFetch,
   )
 }
 
-async function tokenRequest(
-  context: TokenContext,
-  grant: Record<string, string>,
-  previous: StoredCredentials | undefined,
-  doFetch: Fetch,
-): Promise<StoredCredentials> {
-  const body = new URLSearchParams({ ...grant, resource: context.resource })
-  const headers: Record<string, string> = {
-    "Content-Type": "application/x-www-form-urlencoded",
-    Accept: "application/json",
-  }
-  const { client } = context
+function storedClient(credentials: StoredCredentials, clientId: string): OAuthClient {
+  const client: OAuthClient = { client_id: clientId }
+  if (credentials.client_secret !== undefined) client.client_secret = credentials.client_secret
+  if (credentials.token_endpoint_auth_method !== undefined) client.token_endpoint_auth_method = credentials.token_endpoint_auth_method
+  return client
+}
+
+/** 클라이언트 인증 (token · revocation · device authorization 공통): secret 없음 = client_id 본문, basic · post */
+function clientAuth(client: OAuthClient, body: URLSearchParams, headers: Record<string, string>): void {
   const method = client.token_endpoint_auth_method ?? (client.client_secret ? "client_secret_basic" : "none")
   if (client.client_secret && method === "client_secret_basic") {
     const pair = `${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret)}`
@@ -348,18 +369,53 @@ async function tokenRequest(
     body.set("client_id", client.client_id)
     if (client.client_secret && method === "client_secret_post") body.set("client_secret", client.client_secret)
   }
-  const res = await doFetch(context.token_endpoint, { method: "POST", headers, body })
-  const doc = (await res.json().catch(() => undefined)) as Record<string, unknown> | undefined
+}
+
+function formHeaders(): Record<string, string> {
+  return { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }
+}
+
+async function tokenRequest(
+  context: TokenContext,
+  grant: Record<string, string>,
+  previous: StoredCredentials | undefined,
+  doFetch: Fetch,
+): Promise<StoredCredentials> {
+  const res = await postTokenEndpoint(context, grant, doFetch)
+  const doc = res.doc
   if (!res.ok || typeof doc?.access_token !== "string") {
     throw new OAuthFlowError(`Token request failed (HTTP ${res.status})${describeOAuthError(doc)}.`)
   }
+  return credentialsFrom(context, doc as Record<string, unknown> & { access_token: string }, previous)
+}
+
+async function postTokenEndpoint(
+  context: TokenContext,
+  grant: Record<string, string>,
+  doFetch: Fetch,
+): Promise<{ ok: boolean; status: number; doc: Record<string, unknown> | undefined }> {
+  const body = new URLSearchParams(grant)
+  if (context.resource !== undefined) body.set("resource", context.resource)
+  const headers = formHeaders()
+  clientAuth(context.client, body, headers)
+  const res = await doFetch(context.token_endpoint, { method: "POST", headers, body })
+  const doc = (await res.json().catch(() => undefined)) as Record<string, unknown> | undefined
+  return { ok: res.ok, status: res.status, doc }
+}
+
+function credentialsFrom(
+  context: TokenContext,
+  doc: Record<string, unknown> & { access_token: string },
+  previous: StoredCredentials | undefined,
+): StoredCredentials {
+  const { client } = context
   const out: StoredCredentials = {
     access_token: doc.access_token,
     issuer: context.issuer,
     token_endpoint: context.token_endpoint,
     client_id: client.client_id,
-    resource: context.resource,
   }
+  if (context.resource !== undefined) out.resource = context.resource
   if (typeof doc.token_type === "string") out.token_type = doc.token_type
   const refresh = typeof doc.refresh_token === "string" ? doc.refresh_token : previous?.refresh_token
   if (refresh !== undefined) out.refresh_token = refresh
@@ -378,23 +434,25 @@ export function isExpired(credentials: StoredCredentials, now = Date.now()): boo
 
 /* 전체 흐름 */
 
-export interface LoginOptions {
+/** login 대상: 보호 자원 메타데이터 → 인가 서버 메타데이터 · resource · scope */
+export interface LoginTarget {
+  serverUrl: string
+  as: AuthorizationServerMetadata
+  /** RFC 8707 resource */
+  resource: string
+  scope?: string
+}
+
+export interface DiscoverLoginOptions {
   serverUrl: string
   /** 서버 401 의 WWW-Authenticate (없으면 well-known 탐색) */
   challenge?: BearerChallenge
-  clientId?: string
   /** 기본: challenge 의 scope → 보호 자원 메타데이터 scopes_supported → 생략 */
   scope?: string
-  /** loopback 포트. 기본 임의 */
-  port?: number
-  signal?: AbortSignal
-  timeoutMs?: number
   fetch?: Fetch
-  /** 인가 URL 준비됨 (브라우저 열기 · 안내 출력) */
-  onAuthorizationUrl(url: string, loopback: { redirectUri: string; port: number }): void
 }
 
-export async function login(options: LoginOptions): Promise<StoredCredentials> {
+export async function discoverLoginTarget(options: DiscoverLoginOptions): Promise<LoginTarget> {
   const doFetch = options.fetch ?? fetch
   const prm = await discoverProtectedResource(options.serverUrl, options.challenge, doFetch)
   // 여러 인가 서버 중 첫 번째 (RFC 9728 7.6: 선택은 클라이언트 몫)
@@ -404,18 +462,47 @@ export async function login(options: LoginOptions): Promise<StoredCredentials> {
     options.scope ??
     options.challenge?.scope ??
     (Array.isArray(prm.scopes_supported) && prm.scopes_supported.length > 0 ? prm.scopes_supported.join(" ") : undefined)
+  return { serverUrl: options.serverUrl, as, resource, ...(scope !== undefined ? { scope } : {}) }
+}
 
+export interface AuthorizationCodeLoginOptions {
+  clientId?: string
+  /** 동적 등록 client_name. 기본 mext */
+  clientName?: string
+  /** loopback 포트. 기본 임의 */
+  port?: number
+  signal?: AbortSignal
+  timeoutMs?: number
+  fetch?: Fetch
+  /** 인가 URL 준비됨 (브라우저 열기 · 안내 출력) */
+  onAuthorizationUrl(url: string, loopback: { redirectUri: string; port: number }): void
+  /**
+   * 붙여넣은 redirect URL 의 query (stdin). loopback callback 과 먼저 온 쪽을 쓰고, 다른 쪽은 signal 로 중단.
+   * undefined = 입력 끝 (loopback 만 대기)
+   */
+  readRedirect?(signal: AbortSignal): Promise<URLSearchParams | undefined>
+}
+
+/** authorization code + PKCE. redirect = loopback callback 또는 붙여넣은 URL. 둘 다 state · iss 검증 */
+export async function authorizationCodeLogin(
+  target: LoginTarget,
+  options: AuthorizationCodeLoginOptions,
+): Promise<StoredCredentials> {
+  const doFetch = options.fetch ?? fetch
+  const { as, resource, scope } = target
   const loopback = await startLoopback({
     ...(options.port !== undefined ? { port: options.port } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   })
+  const pasteAbort = new AbortController()
   try {
     const client = await registerClient(
       as,
       {
         redirectUri: loopback.redirectUri,
         ...(options.clientId !== undefined ? { clientId: options.clientId } : {}),
+        ...(options.clientName !== undefined ? { clientName: options.clientName } : {}),
         ...(scope !== undefined ? { scope } : {}),
       },
       doFetch,
@@ -426,7 +513,11 @@ export async function login(options: LoginOptions): Promise<StoredCredentials> {
       ...(scope !== undefined ? { scope } : {}),
     })
     options.onAuthorizationUrl(request.url, { redirectUri: loopback.redirectUri, port: loopback.port })
-    const query = await loopback.callback
+    const never = new Promise<never>(() => {})
+    const pasted = options.readRedirect
+      ? options.readRedirect(pasteAbort.signal).then((q) => q ?? never)
+      : never
+    const query = await Promise.race([loopback.callback, pasted])
     const code = authorizationCode(query, as, request.state)
     return await exchangeCode(
       { issuer: as.issuer, token_endpoint: as.token_endpoint, client, resource },
@@ -434,8 +525,174 @@ export async function login(options: LoginOptions): Promise<StoredCredentials> {
       doFetch,
     )
   } finally {
+    pasteAbort.abort()
     await loopback.close()
   }
+}
+
+/** 붙여넣은 redirect URL (또는 query 문자열) → query. code · error 가 없으면 undefined */
+export function parseRedirectUrl(text: string): URLSearchParams | undefined {
+  const trimmed = text.trim()
+  if (trimmed === "") return undefined
+  let query: URLSearchParams
+  try {
+    query = new URL(trimmed).searchParams
+  } catch {
+    if (!trimmed.includes("=")) return undefined
+    query = new URLSearchParams(trimmed.replace(/^[^?]*\?/, ""))
+  }
+  return query.has("code") || query.has("error") ? query : undefined
+}
+
+/* device authorization grant (RFC 8628) */
+
+export interface DeviceAuthorization {
+  verification_uri: string
+  verification_uri_complete?: string
+  user_code: string
+  /** 초 */
+  expires_in: number
+  /** polling 간격 (초). 기본 5 */
+  interval: number
+}
+
+export interface DeviceLoginOptions {
+  clientId?: string
+  /** 동적 등록 client_name. 기본 mext */
+  clientName?: string
+  signal?: AbortSignal
+  fetch?: Fetch
+  /** polling 대기 (테스트 주입). 기본 setTimeout */
+  sleep?(ms: number, signal?: AbortSignal): Promise<void>
+  /** 사용자 코드 준비됨 (안내 출력 · 브라우저 열기) */
+  onDeviceCode(device: DeviceAuthorization): void
+}
+
+export async function deviceLogin(target: LoginTarget, options: DeviceLoginOptions): Promise<StoredCredentials> {
+  const doFetch = options.fetch ?? fetch
+  const sleep = options.sleep ?? ((ms: number, signal?: AbortSignal) => delay(ms, undefined, signal ? { signal } : {}))
+  const { as, resource, scope } = target
+  const endpoint = as.device_authorization_endpoint
+  if (typeof endpoint !== "string") {
+    throw new OAuthFlowError(
+      `${as.issuer} does not support the device authorization grant (no device_authorization_endpoint in its metadata).`,
+    )
+  }
+  const client = await registerClient(
+    as,
+    {
+      ...(options.clientId !== undefined ? { clientId: options.clientId } : {}),
+      ...(options.clientName !== undefined ? { clientName: options.clientName } : {}),
+      ...(scope !== undefined ? { scope } : {}),
+    },
+    doFetch,
+  )
+  const body = new URLSearchParams({ resource })
+  if (scope !== undefined) body.set("scope", scope)
+  const headers = formHeaders()
+  clientAuth(client, body, headers)
+  const res = await doFetch(endpoint, { method: "POST", headers, body })
+  const doc = (await res.json().catch(() => undefined)) as Record<string, unknown> | undefined
+  if (
+    !res.ok ||
+    typeof doc?.device_code !== "string" ||
+    typeof doc.user_code !== "string" ||
+    typeof doc.verification_uri !== "string" ||
+    typeof doc.expires_in !== "number"
+  ) {
+    throw new OAuthFlowError(`Device authorization request failed (HTTP ${res.status})${describeOAuthError(doc)}.`)
+  }
+  const device: DeviceAuthorization = {
+    verification_uri: doc.verification_uri,
+    user_code: doc.user_code,
+    expires_in: doc.expires_in,
+    interval: typeof doc.interval === "number" && doc.interval >= 0 ? doc.interval : 5,
+  }
+  if (typeof doc.verification_uri_complete === "string") device.verification_uri_complete = doc.verification_uri_complete
+  const deviceCode = doc.device_code
+  options.onDeviceCode(device)
+
+  const context: TokenContext = { issuer: as.issuer, token_endpoint: as.token_endpoint, client, resource }
+  const deadline = Date.now() + device.expires_in * 1000
+  let interval = device.interval * 1000
+  const expired = () => new OAuthFlowError("The device code expired before authorization. Run login again.")
+  for (;;) {
+    if (Date.now() >= deadline) throw expired()
+    await sleep(interval, options.signal)
+    const token = await postTokenEndpoint(context, { grant_type: DEVICE_CODE_GRANT, device_code: deviceCode }, doFetch)
+    if (token.ok && typeof token.doc?.access_token === "string") {
+      return credentialsFrom(context, token.doc as Record<string, unknown> & { access_token: string }, undefined)
+    }
+    const error = token.doc?.error
+    if (error === "authorization_pending") continue
+    if (error === "slow_down") {
+      interval += 5000 // RFC 8628 3.5
+      continue
+    }
+    if (error === "expired_token") throw expired()
+    if (error === "access_denied") throw new OAuthFlowError("Authorization was denied.")
+    throw new OAuthFlowError(`Token request failed (HTTP ${token.status})${describeOAuthError(token.doc)}.`)
+  }
+}
+
+/* token revocation (RFC 7009) */
+
+export interface RevokeResult {
+  /** 인가 서버에 revocation_endpoint 가 있음 */
+  supported: boolean
+  /** 폐기 요청이 성공한 토큰 종류 (refresh_token → access_token 순서) */
+  revoked: ("refresh_token" | "access_token")[]
+  /** 실패 (메타데이터 조회 · 요청). 실패해도 저장분 삭제는 호출자가 진행 */
+  errors: string[]
+}
+
+/** 저장된 OAuth 토큰 폐기. refresh token 먼저 (RFC 7009 2.1: 연결된 access token 도 무효화될 수 있음), 그다음 access token */
+export async function revokeCredentials(credentials: StoredCredentials, options: { fetch?: Fetch } = {}): Promise<RevokeResult> {
+  const doFetch = options.fetch ?? fetch
+  const result: RevokeResult = { supported: false, revoked: [], errors: [] }
+  if (credentials.issuer === undefined || credentials.client_id === undefined) return result
+  let as: AuthorizationServerMetadata
+  try {
+    as = await discoverAuthorizationServer(credentials.issuer, doFetch)
+  } catch (error) {
+    result.errors.push(error instanceof Error ? error.message : String(error))
+    return result
+  }
+  const endpoint = as.revocation_endpoint
+  if (typeof endpoint !== "string") return result
+  result.supported = true
+  const client = storedClient(credentials, credentials.client_id)
+  const tokens: [RevokeResult["revoked"][number], string | undefined][] = [
+    ["refresh_token", credentials.refresh_token],
+    ["access_token", credentials.access_token],
+  ]
+  for (const [hint, token] of tokens) {
+    if (token === undefined || token === "") continue
+    const body = new URLSearchParams({ token, token_type_hint: hint })
+    const headers = formHeaders()
+    clientAuth(client, body, headers)
+    try {
+      const res = await doFetch(endpoint, { method: "POST", headers, body })
+      if (res.ok) {
+        await res.body?.cancel().catch(() => {})
+        result.revoked.push(hint)
+      } else {
+        const doc = (await res.json().catch(() => undefined)) as Record<string, unknown> | undefined
+        result.errors.push(`${hint} revocation failed (HTTP ${res.status})${describeOAuthError(doc)}`)
+      }
+    } catch (error) {
+      result.errors.push(`${hint} revocation failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return result
+}
+
+/** 이전 API: 탐색 + authorization code (loopback) */
+export interface LoginOptions extends DiscoverLoginOptions, Omit<AuthorizationCodeLoginOptions, "fetch"> {}
+
+export async function login(options: LoginOptions): Promise<StoredCredentials> {
+  const target = await discoverLoginTarget(options)
+  return authorizationCodeLogin(target, options)
 }
 
 /* 공통 */

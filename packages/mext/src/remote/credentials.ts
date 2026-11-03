@@ -6,10 +6,14 @@ import { dirname, join } from "node:path"
 /**
  * 서버 URL 별 토큰 저장 (D6). OS 키체인 = 시스템 CLI (child_process, 네이티브 의존성 없음):
  * macOS `security` (login keychain, generic password) · Linux `secret-tool` (Secret Service).
- * 키체인을 쓸 수 없으면 (그 외 OS · 명령 없음 · 실패) ~/.config/<bin>/credentials.json (0600).
+ * 키체인을 쓸 수 없으면 (그 외 OS · 명령 없음 · 실패) 또는 <BIN>_NO_KEYRING 이면 ~/.config/<bin>/credentials.json (0600).
  * <BIN>_CREDENTIALS_FILE 환경변수 = 그 파일만 사용 (키체인 · 홈 디렉터리 미사용. 테스트 · CI 용).
  */
 
+/**
+ * 저장 항목. OAuth (login) = issuer · token_endpoint · client_id · resource 가 있다.
+ * API key (login --with-token) = access_token (· token_type) 만.
+ */
 export interface StoredCredentials {
   access_token: string
   token_type?: string
@@ -18,13 +22,13 @@ export interface StoredCredentials {
   expires_at?: number
   scope?: string
   /** 토큰을 발급한 인가 서버 (RFC 8414 issuer) */
-  issuer: string
-  token_endpoint: string
-  client_id: string
+  issuer?: string
+  token_endpoint?: string
+  client_id?: string
   client_secret?: string
   token_endpoint_auth_method?: string
   /** RFC 8707 resource (토큰 대상 MCP 서버) */
-  resource: string
+  resource?: string
 }
 
 export interface CredentialStore {
@@ -37,7 +41,7 @@ export interface CredentialStore {
 
 export interface CredentialStoreOptions {
   env: Record<string, string | undefined>
-  /** 실행 파일 이름. 환경변수 접두 (<BIN>_CREDENTIALS_FILE) · 설정 폴더 · 키체인 service. 기본 mext */
+  /** 실행 파일 이름. 환경변수 접두 (<BIN>_CREDENTIALS_FILE · <BIN>_NO_KEYRING) · 설정 폴더 · 키체인 service. 기본 mext */
   bin?: string
   /** 기본 process.platform */
   platform?: NodeJS.Platform
@@ -53,13 +57,24 @@ export function canonicalServerUrl(url: string): string {
   return text
 }
 
+/** 실행 파일 이름 → 환경변수 접두. mext → MEXT, my-app → MY_APP */
+export function envPrefix(bin: string): string {
+  return bin.toUpperCase().replace(/[^A-Z0-9]/g, "_")
+}
+
+/** 환경변수 플래그: 비어 있지 않고 0 · false 가 아니면 켜짐 */
+export function envFlag(value: string | undefined): boolean {
+  return value !== undefined && value !== "" && value !== "0" && value.toLowerCase() !== "false"
+}
+
 export function credentialStore(options: CredentialStoreOptions): CredentialStore {
   const bin = options.bin ?? "mext"
-  const envName = `${bin.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_CREDENTIALS_FILE`
-  const forced = options.env[envName]
+  const prefix = envPrefix(bin)
+  const forced = options.env[`${prefix}_CREDENTIALS_FILE`]
   if (forced !== undefined && forced !== "") return fileStore(forced)
   const configHome = options.env.XDG_CONFIG_HOME || join(homedir(), ".config")
   const file = fileStore(join(configHome, bin, "credentials.json"))
+  if (envFlag(options.env[`${prefix}_NO_KEYRING`])) return file
   const platform = options.platform ?? process.platform
   const keychain = platform === "darwin" ? macKeychain(bin) : platform === "linux" ? secretService(bin) : undefined
   return keychain ? withFallback(keychain, file) : file

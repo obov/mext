@@ -5,6 +5,7 @@ import { resolveIo, type CliIo } from "./io.ts"
 import { EXIT } from "./output.ts"
 import { runLogin } from "./login.ts"
 import { devCommand } from "./dev.ts"
+import { runLogout } from "./logout.ts"
 import { mcpCommand } from "./mcp.ts"
 import { runCommand } from "./run.ts"
 
@@ -26,6 +27,7 @@ export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "dev", summary: "Development MCP server with file watching (mext dev, mext dev --stdio)", run: devCommand },
   { name: "mcp", summary: "Print MCP client registration commands (mext mcp install)", run: mcpCommand },
   { name: "login", summary: "Log in to a remote server (mext login --url <url>)", run: runLogin },
+  { name: "logout", summary: "Revoke and remove stored credentials (mext logout --url <url>)", run: runLogout },
 ]
 
 /**

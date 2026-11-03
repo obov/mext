@@ -21,15 +21,33 @@ export type {
   RemoteTool,
   RequestOptions,
 } from "./client.ts"
-export { canonicalServerUrl, credentialStore, fileStore } from "./credentials.ts"
+export { browserDecision, systemBrowserOpener } from "./browser.ts"
+export type { BrowserDecision, BrowserOpener } from "./browser.ts"
+export { canonicalServerUrl, credentialStore, envFlag, envPrefix, fileStore } from "./credentials.ts"
 export type { CredentialStore, CredentialStoreOptions, StoredCredentials } from "./credentials.ts"
 export {
+  authorizationCodeLogin,
   authorizationServerMetadataUrls,
+  DEVICE_CODE_GRANT,
+  deviceLogin,
   discoverAuthorizationServer,
+  discoverLoginTarget,
   discoverProtectedResource,
   login,
   OAuthFlowError,
+  parseRedirectUrl,
   protectedResourceMetadataUrls,
   refreshCredentials,
+  revokeCredentials,
 } from "./oauth.ts"
-export type { AuthorizationServerMetadata, LoginOptions, ProtectedResourceMetadata } from "./oauth.ts"
+export type {
+  AuthorizationCodeLoginOptions,
+  AuthorizationServerMetadata,
+  DeviceAuthorization,
+  DeviceLoginOptions,
+  DiscoverLoginOptions,
+  LoginOptions,
+  LoginTarget,
+  ProtectedResourceMetadata,
+  RevokeResult,
+} from "./oauth.ts"
