@@ -2,8 +2,8 @@ import { canonicalServerUrl, credentialStore, envPrefix, type StoredCredentials 
 import { revokeCredentials, type RevokeResult } from "../remote/oauth.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
-import { resolveServerUrl, type AuthCommandOptions } from "./login.ts"
-import { EXIT, formatJson } from "./output.ts"
+import { resolveServerUrl, usageError, type AuthCommandOptions } from "./login.ts"
+import { emitError, EXIT, formatJson } from "./output.ts"
 
 /**
  * <bin> logout — 저장된 토큰 폐기 · 삭제. 인가 서버 메타데이터에 revocation_endpoint (RFC 7009) 가 있으면
@@ -50,8 +50,7 @@ async function runLogoutWith(options: AuthCommandOptions, argv: readonly string[
     await store.delete(url)
   } catch (error) {
     const message = `Cannot remove stored credentials from ${store.location}: ${error instanceof Error ? error.message : String(error)}`
-    io.stderr.write(json ? formatJson({ code: "LOGOUT_FAILED", message }) : `error: ${message}\n`)
-    return EXIT.error
+    return emitError(io, { body: { code: "LOGOUT_FAILED", message }, text: `error: ${message}\n`, exitCode: EXIT.error, json }, options.formatter)
   }
 
   if (json) {
@@ -76,8 +75,7 @@ async function runLogoutWith(options: AuthCommandOptions, argv: readonly string[
 }
 
 function usage(io: CliIo, options: AuthCommandOptions, message: string): number {
-  io.stderr.write(`error: ${message}\n\n${logoutHelp(options)}`)
-  return EXIT.usage
+  return usageError(io, options.formatter, message, logoutHelp(options))
 }
 
 function logoutHelp(options: AuthCommandOptions): string {

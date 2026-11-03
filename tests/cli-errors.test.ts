@@ -138,7 +138,7 @@ describe("고객 CLI: cli.errors 번들", () => {
     rmSync(tmp, { recursive: true, force: true })
   })
 
-  function customer(argv: string[]): Promise<Run> {
+  function customer(argv: string[], env: Record<string, string> = {}): Promise<Run> {
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [join(dir, "bin.js"), ...argv], {
         env: {
@@ -147,6 +147,7 @@ describe("고객 CLI: cli.errors 번들", () => {
           ERRCLI_URL: server.url,
           ERRCLI_CREDENTIALS_FILE: join(tmp, "credentials.json"),
           ERRCLI_CACHE_DIR: join(tmp, "cache"),
+          ...env,
         },
       })
       let stdout = ""
@@ -177,6 +178,24 @@ describe("고객 CLI: cli.errors 번들", () => {
       const body = JSON.parse(r.stderr)
       assert.equal(body.code, code, r.stderr)
       check(body)
+    }
+  })
+
+  test("내장 명령 오류 (login · logout · mcp · ERRCLI_URL) 도 formatter = exit 1 + { error, code }", async () => {
+    const cases: [string[], Record<string, string>, string[]][] = [
+      [["login", "--bogus"], {}, ["INVALID_ARGUMENT"]],
+      [["logout", "--bogus"], {}, ["INVALID_ARGUMENT"]],
+      [["mcp", "bogus"], {}, ["INVALID_ARGUMENT"]],
+      [["greet", "--name", "x"], { ERRCLI_URL: "ftp://example" }, ["INVALID_ARGUMENT"]],
+      [["login", "--no-browser"], {}, ["LOGIN_FAILED", "REMOTE_ERROR"]], // 서버에 OAuth 없음
+    ]
+    for (const [argv, env, codes] of cases) {
+      const r = await customer(argv, env)
+      const label = `${argv.join(" ")}: ${r.stderr}`
+      assert.equal(r.code, 1, label)
+      const body = JSON.parse(r.stderr)
+      assert.ok(codes.includes(body.code), label)
+      assert.equal(typeof body.error, "string", label)
     }
   })
 

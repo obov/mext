@@ -194,6 +194,12 @@ describe("로컬 bin 실행 (node .mext/bin.js)", () => {
     assert.equal(two?.structuredContent.error.reasons.length, 1)
   })
 
+  test("mcp 사용법 오류 = cli.errors formatter", async () => {
+    const r = await lb(["mcp", "bogus"])
+    assert.equal(r.code, 4, r.stderr)
+    assert.equal(r.stderr, 'formatted: unknown argument "bogus"\n')
+  })
+
   test("mcp serve: SIGTERM = onConnect cleanup 후 exit 0", async () => {
     const child = spawn(process.execPath, [join(project, ".mext/bin.js"), "mcp", "serve"], { cwd: project })
     let stdout = ""

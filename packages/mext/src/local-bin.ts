@@ -2,7 +2,7 @@ import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { table } from "./cli/help.ts"
 import { resolveIo, type CliIo } from "./cli/io.ts"
-import { EXIT, type CliErrorFormatter } from "./cli/output.ts"
+import { emitError, EXIT, type CliErrorFormatter } from "./cli/output.ts"
 import { runLocalCommand, type LocalRunSource } from "./cli/run.ts"
 import { mcpInstallText } from "./mcp/install.ts"
 import { loadBuild, startFromBuild } from "./start.ts"
@@ -104,8 +104,10 @@ async function mcp(dir: string | URL, options: LocalBinOptions, argv: readonly s
     io.stdout.write(`${mcpInstallText({ name: bin, url: false, stdioCommand: `${bin} mcp serve` })}\n`)
     return EXIT.ok
   }
-  io.stderr.write(`error: ${sub === undefined ? "missing subcommand" : `unknown argument "${argv.join(" ")}"`}\n\n${usage}`)
-  return EXIT.usage
+  // 사용법 오류 = INVALID_ARGUMENT. cli.errors 적용 (명령어 실행과 같은 formatter)
+  const message = sub === undefined ? "missing subcommand" : `unknown argument "${argv.join(" ")}"`
+  const formatter = options.errors === undefined ? undefined : await loadFormatter(dir, options.errors)
+  return emitError(io, { body: { code: "INVALID_ARGUMENT", message }, text: `error: ${message}\n\n${usage}`, exitCode: EXIT.usage, json: false }, formatter)
 }
 
 /** 사람용 루트 help 뒤의 내장 명령 */

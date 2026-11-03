@@ -159,7 +159,7 @@ export function formatProgress(update: ProgressUpdate): string {
 
 /** cli.errors formatter 입력: 오류 하나 + mext 기본 출력 */
 export interface CliErrorInfo {
-  /** MextErrorCode · EXECUTION_ERROR · INTERRUPTED · REMOTE_ERROR · 서버 핸들러 오류 code 등 (= body.code) */
+  /** MextErrorCode · EXECUTION_ERROR · INTERRUPTED · REMOTE_ERROR · LOGIN_FAILED · LOGOUT_FAILED · 핸들러 정의 오류 code 등 (= body.code) */
   code: string
   message: string
   /** 오류 상세 (MextError.details · 서버 오류 본문의 code · message 외 필드) */

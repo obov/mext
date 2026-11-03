@@ -2,7 +2,7 @@ import { table } from "../cli/help.ts"
 import { resolveIo, type CliIo } from "../cli/io.ts"
 import { loginCommand } from "../cli/login.ts"
 import { logoutCommand } from "../cli/logout.ts"
-import { EXIT, formatJson, type CliErrorFormatter } from "../cli/output.ts"
+import { emitError, EXIT, formatJson, type CliErrorFormatter } from "../cli/output.ts"
 import { mcpInstallText } from "../mcp/install.ts"
 import { envPrefix } from "../remote/credentials.ts"
 import type { ClientManifest } from "./manifest.ts"
@@ -46,9 +46,10 @@ export async function runCustomerCli(
   const { bin } = config
   const prefix = envPrefix(bin)
   const url = io.env[`${prefix}_URL`] || config.url
+  const formatter = hooks.formatError
   if (!/^https?:\/\//i.test(url)) {
-    io.stderr.write(`error: ${prefix}_URL must be an http(s) URL (got "${url}")\n`)
-    return EXIT.usage
+    const message = `${prefix}_URL must be an http(s) URL (got "${url}")`
+    return emitError(io, { body: { code: "INVALID_ARGUMENT", message }, text: `error: ${message}\n`, exitCode: EXIT.usage, json: false }, formatter)
   }
   const [first, ...rest] = argv
   switch (first) {
@@ -57,11 +58,11 @@ export async function runCustomerCli(
       io.stdout.write(`${config.version}\n`)
       return EXIT.ok
     case "login":
-      return loginCommand({ bin, url })(rest, io)
+      return loginCommand({ bin, url, ...(formatter ? { formatter } : {}) })(rest, io)
     case "logout":
-      return logoutCommand({ bin, url })(rest, io)
+      return logoutCommand({ bin, url, ...(formatter ? { formatter } : {}) })(rest, io)
     case "mcp":
-      return mcp(config, url, rest, io)
+      return mcp(config, url, rest, io, formatter)
     case "__mext_inspect":
       // 숨김: 지원 · 디버깅용 내장 설정 (토큰 없음)
       io.stdout.write(
@@ -86,7 +87,7 @@ export async function runCustomerCli(
       version: config.version,
       ...(config.manifest ? { manifest: config.manifest, manifestHash: config.manifestHash } : {}),
       rootHelpFooter: builtinHelp(config, url),
-      ...(hooks.formatError ? { formatError: hooks.formatError } : {}),
+      ...(formatter ? { formatError: formatter } : {}),
     },
     argv,
     io,
@@ -104,7 +105,7 @@ export async function main(config: CustomerCliConfig, hooks: CustomerCliHooks = 
   process.stdout.write("", () => process.stderr.write("", () => process.exit(code)))
 }
 
-function mcp(config: CustomerCliConfig, url: string, argv: readonly string[], io: CliIo): number {
+function mcp(config: CustomerCliConfig, url: string, argv: readonly string[], io: CliIo, formatter: CliErrorFormatter | undefined): number {
   const [sub, ...rest] = argv
   const isHelp = (t: string) => t === "--help" || t === "-h"
   const usage = `Usage:\n  ${config.bin} mcp install    Print MCP client registration commands (does not modify client config files)\n`
@@ -116,8 +117,8 @@ function mcp(config: CustomerCliConfig, url: string, argv: readonly string[], io
     io.stdout.write(`${mcpInstallText({ name: config.bin, url, stdioCommand: false, auth: true })}\n`)
     return EXIT.ok
   }
-  io.stderr.write(`error: ${sub === undefined ? "missing subcommand" : `unknown argument "${argv.join(" ")}"`}\n\n${usage}`)
-  return EXIT.usage
+  const message = sub === undefined ? "missing subcommand" : `unknown argument "${argv.join(" ")}"`
+  return emitError(io, { body: { code: "INVALID_ARGUMENT", message }, text: `error: ${message}\n\n${usage}`, exitCode: EXIT.usage, json: false }, formatter)
 }
 
 /** 사람용 루트 help 뒤의 내장 명령 · 환경변수 */

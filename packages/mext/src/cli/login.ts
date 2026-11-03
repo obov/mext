@@ -11,7 +11,7 @@ import {
 } from "../remote/oauth.ts"
 import { table } from "./help.ts"
 import { createLineReader, type CliIo } from "./io.ts"
-import { CliInterrupted, EXIT, formatJson } from "./output.ts"
+import { CliInterrupted, emitError, EXIT, formatJson, type CliErrorFormatter } from "./output.ts"
 
 /**
  * login · logout 명령 공통 설정. mext CLI = { bin: "mext" }, 고객 CLI = { bin, url } (설정의 cli.bin · cli.url).
@@ -30,6 +30,8 @@ export interface AuthCommandOptions {
   fetch?: typeof fetch
   /** device flow polling 대기 (테스트 주입) */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** cli.errors (고객 CLI). 오류 출력 · exit code 커스텀. 없음 = 기본 형식 */
+  formatter?: CliErrorFormatter
 }
 
 interface LoginFlags {
@@ -215,15 +217,15 @@ async function runLoginWith(options: AuthCommandOptions, argv: readonly string[]
     return EXIT.ok
   } catch (error) {
     if (controller.signal.aborted || error instanceof CliInterrupted) {
-      io.stderr.write(opts.json ? formatJson({ code: "INTERRUPTED", message: "Interrupted." }) : "error: Interrupted.\n")
-      return EXIT.interrupted
+      const body = { code: "INTERRUPTED", message: "Interrupted." }
+      return emitError(io, { body, text: "error: Interrupted.\n", exitCode: EXIT.interrupted, json: opts.json }, options.formatter)
     }
     const message = error instanceof Error ? error.message : String(error)
     const unauthorized = error instanceof RemoteUnauthorizedError
     const code = error instanceof OAuthFlowError || unauthorized ? "LOGIN_FAILED" : "REMOTE_ERROR"
     const text = unauthorized && opts.withToken ? `The server rejected the token (${message})` : message
-    io.stderr.write(opts.json ? formatJson({ code, message: text }) : `error: login failed: ${text}\n`)
-    return unauthorized ? EXIT.auth : EXIT.error
+    const exitCode = unauthorized ? EXIT.auth : EXIT.error
+    return emitError(io, { body: { code, message: text }, text: `error: login failed: ${text}\n`, exitCode, json: opts.json }, options.formatter)
   } finally {
     reader.close()
     io.signal?.removeEventListener("abort", onAbort)
@@ -271,8 +273,13 @@ export function resolveServerUrl(
 }
 
 function usage(io: CliIo, options: AuthCommandOptions, message: string): number {
-  io.stderr.write(`error: ${message}\n\n${loginHelp(options)}`)
-  return EXIT.usage
+  return usageError(io, options.formatter, message, loginHelp(options))
+}
+
+/** login · logout 사용법 오류 = INVALID_ARGUMENT (exit 2). 기본 출력 = "error: …" + help (--json 이어도 텍스트) */
+export function usageError(io: CliIo, formatter: CliErrorFormatter | undefined, message: string, help: string): number {
+  const body = { code: "INVALID_ARGUMENT", message }
+  return emitError(io, { body, text: `error: ${message}\n\n${help}`, exitCode: EXIT.usage, json: false }, formatter)
 }
 
 function loginHelp(options: AuthCommandOptions): string {
