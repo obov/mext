@@ -322,6 +322,10 @@ mcp: {
 onConnect      stdio 연결 하나에 1회. 2025 클라이언트 = notifications/initialized 후, 2026-07-28 = 연결 직후
 conn.notify    conn.notify(method, params) = 요청과 무관한 서버 발신 알림 (예: notifications/claude/channel)
                연결 종료 후 호출 = reject
+conn.onNotification
+               conn.onNotification(method, (params) => …) = 클라이언트 발신 알림 수신 (미구현)
+               (예: notifications/claude/channel/permission_request). SDK 가 처리하는 사양 알림은 대상 아님
+               반환 = 해제 함수. 같은 method 재등록 = 교체. handler 예외 = stderr 보고
 종료           stdin EOF · close() = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
 HTTP           stateless 라 서버 발신 경로 없음. onConnect 무시
 ```
