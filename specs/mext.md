@@ -32,15 +32,18 @@ mext CLI        운영자 (도입 프로젝트 개발자) 도구. 로컬 실행 
 # 운영자 (도입 프로젝트)
 npm install @obov/mext
 npx mext run users get --id usr_123                         # 로컬 실행
-npx mext mcp                                                # MCP 서버. POST http://127.0.0.1:<port>/mcp
-npx mext mcp --stdio                                        # MCP 서버 (stdio)
-npx mext build                                              # manifest · 고객 CLI
+npx mext dev                                                # 개발 MCP 서버 (파일 감시). POST http://127.0.0.1:<port>/mcp
+npx mext dev --stdio                                        # 개발 MCP 서버 (stdio)
+npx mext build                                              # .mext/ (서버 산출물 · manifest · 고객 CLI)
+npx mext start                                              # 운영 MCP 서버. .mext/ 만 사용 (--stdio 가능)
 npx mext login --url https://staging.example.com/mcp        # 배포된 앱 토큰 발급
 npx mext run --url https://staging.example.com/mcp users get --id usr_123   # 배포된 앱 원격 테스트
+npm publish .mext/cli                                       # 고객 CLI 배포
 
 # 고객
 myapp login                      # 토큰 발급 · 저장
 myapp users get --id usr_123     # 원격 실행. 서버의 POST /mcp 호출
+myapp logout                     # 토큰 폐기 · 삭제
 myapp mcp install                # MCP 클라이언트 등록 명령 안내
 ```
 
@@ -58,12 +61,15 @@ my-project/
 │       ├── _index.md            # 네임스페이스 설명 (선택)
 │       └── get.ts
 ├── skills/                      # 선택. Command 와 별개
+├── instrumentation.ts           # 선택. OpenTelemetry 등록 (§11)
 ├── mext.config.ts
+├── .mext/                       # mext dev · mext build 산출물 (git 제외)
 └── package.json
 ```
 
 npm 패키지 = `@obov/mext` (`packages/mext`).
-미구현: 도입 프로젝트 실행 파일 이름 = 도입 프로젝트 `package.json` 의 `bin`.
+미구현: npm 패키지 내용 = 컴파일된 JS (`dist/`) + `.d.ts`. 저장소 안 개발 · 테스트는 `src` export condition 으로 원본 `.ts` 실행.
+미구현: 고객 CLI 실행 파일 이름 = `mext.config.ts` 의 `cli.bin`. 고객 CLI 는 도입 프로젝트와 별개 npm 패키지 (`.mext/cli/`).
 미구현: 운영자 명령은 mext CLI, 고객 명령은 고객 CLI. 고객 CLI 에는 핸들러 · 서버 실행 · 로컬 실행이 없다.
 미구현: `myapp mcp install` · `mext mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
 
@@ -73,6 +79,7 @@ npm 패키지 = `@obov/mext` (`packages/mext`).
 명령어 ID 표준 형식 = 점 구분 경로. `commands/users/get.ts` → `users.get`. CLI 는 공백 구분 (`users get`), MCP 는 ID 그대로.
 `_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
 미구현: 개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
+미구현: 명령어 모듈 최상위 부수효과 금지 (빌드 · help 가 모듈을 import 한다). 자원 연결은 `app` 팩토리 · 핸들러 안에서.
 
 파일 규칙
 
@@ -181,20 +188,61 @@ TTY 없는 CLI 에서 `ctx.ask()` = 즉시 오류. `--yes` 가 있으면 확인 
 ```
 
 ```text
-mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 원격. mext mcp · mext build
+mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 원격. mext dev · mext build · mext start (§10)
 고객 CLI     원격만. 서버 URL 은 빌드 설정. 핸들러 코드 · 서버 비밀 없음
 ```
 
 미구현: login = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. 고객 CLI `myapp login`, mext CLI `mext login --url <url>`.
+미구현: login 브라우저 판정 · headless
+
+```text
+브라우저 열지 않음   --no-browser · SSH_CONNECTION · SSH_CLIENT · SSH_TTY 존재 · Linux 에서 DISPLAY · WAYLAND_DISPLAY 없음
+                    열지 않을 때도 authorize URL 은 stderr 출력. BROWSER 환경변수 존중
+redirect 수신       loopback callback 또는 stdin 에 붙여넣은 redirect URL 중 먼저 온 쪽. 둘 다 state 검증
+device flow         인가 서버 메타데이터에 device_authorization_endpoint 가 있을 때만 (MCP 사양 밖). --device 로 강제,
+                    브라우저를 열지 않는 환경이면 자동 선택
+API key 저장        login --with-token (stdin 한 줄)
+```
+
+미구현: logout = 인가 서버 `revocation_endpoint` (RFC 7009) 가 있으면 refresh token · access token 폐기 후 저장분 삭제. 고객 CLI `myapp logout`, mext CLI `mext logout --url <url>`.
 미구현: API key = 환경변수. 고객 CLI `<BIN>_TOKEN`, mext CLI `MEXT_TOKEN`.
-미구현: 토큰 저장 = OS 키체인, 서버 URL 별. 키체인을 쓸 수 없으면 `~/.config/<bin>/credentials.json` (권한 0600).
+미구현: 토큰 저장 = OS 키체인, 서버 URL 별. 키체인을 쓸 수 없거나 `<BIN>_NO_KEYRING` 이면 `~/.config/<bin>/credentials.json` (권한 0600).
 토큰 없음 · 401 = login 안내 오류.
 미구현: 원격 모드 help = 서버의 help 조회. 번들 형태는 오프라인일 때 manifest 사용.
-미구현: 고객 배포 CLI 형태 (둘 다 제공. 핸들러 코드 없음)
+미구현: 고객 배포 CLI 형태 (둘 다 제공. 핸들러 코드 없음). 런타임 코드는 하나, 번들 형태 = 범용 + 내장 manifest
 
 ```text
 번들     빌드 시 manifest (ID · 입력 스키마 · 설명) 포함. 오프라인에서도 help · 플래그 파싱
 범용     mext 범용 클라이언트 + 설정 (서버 URL · 실행 파일 이름). 스키마는 서버에서 조회해 ttlMs 동안 캐시
+```
+
+미구현: 고객 CLI 설정 = `mext.config.ts` 의 `cli`
+
+```ts
+cli: {
+  bin: "myapp",                          // 실행 파일 이름 · 환경변수 접두 (MYAPP_TOKEN) · 설정 폴더
+  url: "https://api.example.com/mcp",    // 서버 MCP 엔드포인트
+  packageName: "@example/myapp-cli",     // 선택. 기본 = bin
+  version: "1.2.0",                      // 선택. 기본 = 도입 프로젝트 package.json version
+  manifest: true,                        // 선택. true = 번들 (기본), false = 범용
+}
+```
+
+미구현: 고객 CLI 산출물 = `.mext/cli/` npm 패키지. `package.json` (name · version · bin · engines, dependencies 없음) + 번들된 실행 파일 하나 (mext 클라이언트 포함). 서버 코드 · MCP 서버 SDK · 핸들러 · 서버 환경변수 없음.
+미구현: 고객 CLI 명령 = `<bin> help` · `<bin> <ns> <cmd> [flags]` · `<bin> login` · `<bin> logout` · `<bin> mcp install` · `<bin> --version`.
+
+미구현: 스키마 drift (manifest 와 서버 불일치)
+
+```text
+manifestHash    명령어 ID · 입력 스키마 · 안전성 메타데이터의 정규화 JSON sha256. 빌드 manifest 에 포함
+서버            server/discover 결과와 모든 tools/call 결과의 _meta["dev.mext/manifestHash"] 로 현재 값 전달
+캐시            ${XDG_CACHE_HOME:-~/.cache}/<bin>/<서버 URL 해시>.json. tools/list · help 결과 + manifestHash + 클라이언트 버전.
+                수명 = tools/list 의 ttlMs. 클라이언트 버전이 바뀌면 무효
+일치            캐시 (없으면 내장 manifest) 로 help · 플래그 파싱. 네트워크 왕복은 tools/call 하나
+불일치          이번 결과는 그대로 사용, 캐시를 stale 로 표시해 다음 실행에서 서버 help 재조회
+로컬 파싱 실패   UNKNOWN_COMMAND · INVALID_ARGUMENT 를 내기 전 서버 help 1회 재조회 후 재시도
+오프라인        캐시 · 내장 manifest 로 help 만. 입력 검증은 항상 서버가 최종
+적용            고객 CLI · mext run --url (bin = mext)
 ```
 
 미구현: `<cli> help` · `<cli> <ns> --help` · `<cli> <ns> <cmd> --help` · `<cli> <ns> <cmd> [flags]`. `<cli>` = `myapp` · `mext run`
@@ -250,14 +298,14 @@ Origin         존재하고 허용 목록 밖이면 403
 stdio
 
 ```text
-실행           mext mcp --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
+실행           mext dev --stdio · mext start --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
 메시지         stdin · stdout 줄 단위 JSON-RPC. stdout 에는 MCP 메시지만, 그 외 출력은 stderr
 취소           notifications/cancelled → ctx.signal abort
 종료           stdin EOF 에서 바로 종료
 해당 없음      헤더 검증 · Origin · 바인딩 · Authorization
 ```
 
-미구현: 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry.
+미구현: 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry (§11).
 
 help 탐색. `command: "help"` + `args.target`.
 
@@ -294,12 +342,13 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 ```text
 01-minimal         명령어 1개. CLI (로컬 · 원격) 와 MCP (HTTP · stdio)
 02-namespaces      users/ · orders/ · _index.md · help 탐색
-03-auth-confirm    login · 원격 CLI (mext run --url · myapp) 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR)
+03-auth-confirm    login · 원격 CLI (mext run --url · myapp) 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR) · 고객 CLI 빌드
 04-long-running    ctx.progress · ctx.signal 취소
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
 모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.
+미구현: 예제별 `mext build` · `mext start` 결과 = `mext dev` 결과. 03 의 고객 CLI `--json` 결과 = `mext run --url` 결과.
 
 ## 9. 비목표
 
@@ -307,3 +356,54 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 - 여러 프로젝트 도구의 중앙 MCP 서버 통합
 - 임의 코드 실행 셸
 - Skill 자동 생성
+
+## 10. 생명주기 · 빌드 산출물
+
+Next.js 의 `next dev` · `next build` · `next start` 와 같은 3단계.
+
+미구현: 명령
+
+```text
+mext dev [--stdio]       개발. 런타임 스캔 + 파일 감시. HTTP 기본
+mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번에 출력, 성공 시 명령어 표 (ID · 안전성 · scopes)
+mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 · TypeScript 없음. .mext/ 없음 = "mext build 먼저" 오류
+```
+
+미구현: `mext dev`
+
+```text
+감시          commandsDir/** · mext.config.ts · instrumentation.ts (fs.watch recursive, debounce)
+재시작        변경 시 서버 자식 프로세스 교체. ESM 모듈 캐시 무효화 대신 프로세스 교체
+소켓          부모가 listen 소켓 유지. 재시작 중 연결 거부 없음
+잠금          .mext/dev/lock = { pid, url, startedAt }. 실행 중인 dev 가 있으면 두 번째 mext dev = 오류 (URL · PID 안내)
+stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
+```
+
+미구현: `.mext/` 레이아웃 (mext build)
+
+```text
+.mext/
+├── manifest.json        schemaVersion · mextVersion · buildId · manifestHash · namespaces · commands (+ 모듈 경로)
+├── server.js            운영 엔트리. node .mext/server.js [--stdio] = mext start. PORT · HOST 환경변수
+├── handler.js           export default { fetch(request) } (Web Request → Response). 다른 런타임 · 플랫폼 연결용
+├── config.js            mext.config.ts 번들
+├── instrumentation.js   instrumentation.ts 가 있을 때
+├── commands/**/*.js     명령어별 모듈. 실행 시 해당 모듈만 import
+├── chunks/              공유 코드
+└── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때, §5)
+```
+
+미구현: 도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고. 고객 CLI 만 의존성 전부 번들.
+미구현: help · tools/list · UNKNOWN_COMMAND 는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import.
+미구현: manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.
+
+## 11. 관측
+
+미구현: `instrumentation.ts` (프로젝트 루트, 선택). Next.js `instrumentation.ts` 와 같은 역할.
+
+```ts
+export function register() {}                 // 프로세스당 1회, 첫 명령어 실행 전 (dev · start · mext run · stdio)
+export function onCommandError(error, info) {} // 핸들러 오류. info = { command, transport, principal: { id, kind } }
+```
+
+미구현: span = `@opentelemetry/api` (선택 peer) 가 있으면 명령어 실행마다 `mext.command <id>`. 속성 `mext.command.id` · `mext.transport` (http · stdio · local) · `mext.principal.kind`. 인자 · 결과 · 토큰은 기록하지 않는다. 없으면 no-op. OpenTelemetry SDK 설정은 `register()` 에서 도입 프로젝트가 한다.
