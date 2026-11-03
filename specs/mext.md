@@ -314,7 +314,7 @@ mcp: {
   instructions: "…",                                        // initialize · server/discover 결과 instructions
   capabilities: { experimental: { "claude/channel": {} } }, // 서버 capabilities 에 병합 (experimental 만)
   onConnect: (conn) => () => {},                            // stdio 전용. 반환 함수 = 연결 종료 시 cleanup
-  stdioEra: "legacy",                                       // stdio 전용. 기본 "auto"
+  stdioEra: "legacy",                                       // stdio 전용. 기본 아래 stdioEra 줄
 }
 ```
 
@@ -329,9 +329,10 @@ conn.onNotification
                반환 = 해제 함수. 같은 method 재등록 = 교체. handler 예외 = stderr 보고
 종료           stdin EOF · close() = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
 HTTP           stateless 라 서버 발신 경로 없음. onConnect 무시
-stdioEra       auto = 2026-07-28 · 2025 모두 (SDK serveStdio 판별). legacy = 2025 만 (미구현)
+stdioEra       auto = 2026-07-28 · 2025 모두 (SDK serveStdio 판별). legacy = 2025 만
                legacy: server/discover = -32601 → 클라이언트가 initialize 로 재시도
-               Claude Code channel 은 2025 연결에서만 전달 (2026-07-28 연결 = 채널 알림 버림) → legacy 필요
+               Claude Code channel 은 2025 연결에서만 전달 (2026-07-28 연결 = 채널 알림 버림)
+               기본 = capabilities.experimental["claude/channel"] 선언 시 legacy, 그 외 auto
 ```
 
 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry (§11).

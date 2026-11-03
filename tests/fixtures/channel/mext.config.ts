@@ -6,6 +6,8 @@ export default defineConfig({
     name: "channel-fixture",
     instructions: "Events arrive as <channel> tags.",
     capabilities: { experimental: { "claude/channel": {} } },
+    // 기본 = legacy (claude/channel 선언). CHANNEL_ERA=auto = 2026-07-28 경로 테스트
+    stdioEra: process.env.CHANNEL_ERA as "auto" | "legacy" | undefined,
     onConnect: async (conn) => {
       process.stderr.write(`onConnect ${conn.era}\n`)
       // 권한 승인 relay: 요청 → 같은 request_id 로 allow 응답

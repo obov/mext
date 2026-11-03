@@ -30,8 +30,8 @@ class Child {
   readonly exited: Promise<number | null>
   private buffer = ""
 
-  constructor(cwd: string, args: string[]) {
-    this.proc = spawn(process.execPath, [bin, ...args], { cwd })
+  constructor(cwd: string, args: string[], env: Record<string, string> = {}) {
+    this.proc = spawn(process.execPath, [bin, ...args], { cwd, env: { ...process.env, ...env } })
     this.proc.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       this.buffer += chunk
       let i: number
@@ -100,10 +100,16 @@ async function clientNotifications(child: Child, meta?: Record<string, unknown>)
   assert.equal(child.messages().filter((m) => m.method === "notifications/test/seen").length, 1)
 }
 
-/** 2025 클라이언트 (Claude Code): initialize → 선언 확인 → initialized → 알림 → EOF 후 cleanup */
+/**
+ * Claude Code 순서: server/discover 시도 → -32601 (stdioEra legacy, claude/channel 선언 기본) →
+ * initialize → 선언 확인 → initialized → 알림 → EOF 후 cleanup
+ */
 async function legacySession(cwd: string, args: string[]): Promise<void> {
   const child = new Child(cwd, args)
   try {
+    child.send({ id: 0, method: "server/discover", params: { _meta: META } })
+    const discover = await child.response(0)
+    assert.equal((discover.error as { code?: number } | undefined)?.code, -32601, JSON.stringify(discover))
     child.send({ id: 1, method: "initialize", params: { protocolVersion: LEGACY, capabilities: {}, clientInfo: { name: "test", version: "0" } } })
     const init = await child.response(1)
     assert.equal(init.error, undefined, JSON.stringify(init))
@@ -130,12 +136,12 @@ async function legacySession(cwd: string, args: string[]): Promise<void> {
 }
 
 describe("mcp 설정: mext dev --stdio", () => {
-  test("2025 클라이언트: initialize 선언 · initialized 후 서버 발신 알림 · EOF 후 cleanup 완료 뒤 종료", async () => {
+  test("claude/channel 선언 = 2025 전용: discover -32601 · initialize 선언 · initialized 후 서버 발신 알림 · EOF 후 cleanup 완료 뒤 종료", async () => {
     await legacySession(fixture, ["dev", "--stdio"])
   })
 
-  test("2026-07-28 클라이언트: server/discover 선언 · 연결 직후 알림 · cleanup", async () => {
-    const child = new Child(fixture, ["dev", "--stdio"])
+  test("stdioEra auto · 2026-07-28 클라이언트: server/discover 선언 · 연결 직후 알림 · cleanup", async () => {
+    const child = new Child(fixture, ["dev", "--stdio"], { CHANNEL_ERA: "auto" })
     try {
       child.send({ id: 1, method: "server/discover", params: { _meta: META } })
       const discover = await child.response(1)
@@ -204,6 +210,7 @@ describe("mcp 설정 검증 (loadConfig)", () => {
     ["experimental 값", `{ mcp: { capabilities: { experimental: { "claude/channel": true } } } }`, /experimental\["claude\/channel"\] must be an object/],
     ["onConnect", `{ mcp: { onConnect: "x" } }`, /mcp.onConnect must be a function/],
     ["name", `{ mcp: { name: "" } }`, /mcp.name must be a non-empty string/],
+    ["stdioEra", `{ mcp: { stdioEra: "modern" } }`, /mcp.stdioEra must be "auto" or "legacy"/],
   ]
   for (const [name, config, error] of cases) {
     test(name, async () => {

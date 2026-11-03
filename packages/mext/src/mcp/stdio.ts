@@ -25,6 +25,12 @@ export interface McpStdioOptions {
    * conn.notify = 요청과 무관한 서버 발신 알림. 반환 함수 = 연결 종료 시 cleanup. 예외 = onerror
    */
   onConnect?: McpConnectHandler
+  /**
+   * auto = 2026-07-28 · 2025 모두 (SDK serveStdio 가 판별). legacy = 2025 만:
+   * server/discover = -32601 → 클라이언트가 initialize 로 재시도 (Claude Code channel 은 2025 연결에서만 전달).
+   * 기본 = capabilities.experimental["claude/channel"] 선언 시 legacy, 그 외 auto
+   */
+  era?: "auto" | "legacy"
   /** 연결 주체 (로컬 모드). 기본 localPrincipal() */
   principal?: Principal
   /** 기본 process.stdin */
@@ -94,15 +100,42 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     finishing = true
     void waitCleanups(settled, report).then(resolveClosed)
   }
-  const handle = serveStdio(factory, options.onerror ? { transport, onerror: options.onerror } : { transport })
-  // serveStdio 가 onclose 를 동기적으로 설정한 뒤 감싼다 (stdin 이벤트는 비동기)
-  const sdkOnClose = transport.onclose
-  transport.onclose = () => {
-    try {
-      sdkOnClose?.()
-    } finally {
-      finish()
+  const wrapClose = (): void => {
+    const sdkOnClose = transport.onclose
+    transport.onclose = () => {
+      try {
+        sdkOnClose?.()
+      } finally {
+        finish()
+      }
     }
+  }
+  let handle: { close(): Promise<void> }
+  const era = options.era ?? (options.capabilities?.experimental?.[CLAUDE_CHANNEL] !== undefined ? "legacy" : "auto")
+  if (era === "legacy") {
+    // serveStdio 는 server/discover 를 받으면 2026-07-28 로 고정한다 → 우회.
+    // SDK 기본 supportedProtocolVersions = 2025 버전만 → McpServer 생성자가 server/discover 를 등록하지 않는다
+    const ready = Promise.resolve(factory({ era: "legacy" } as Parameters<McpServerFactory>[0])).then(async (product) => {
+      const server = product as McpServer
+      server.server.onerror = report
+      await server.connect(transport)
+      wrapClose()
+      return server
+    })
+    ready.catch((error: unknown) => {
+      report(error)
+      finish()
+    })
+    handle = {
+      async close() {
+        const server = await ready.catch(() => undefined)
+        await server?.close()
+      },
+    }
+  } else {
+    handle = serveStdio(factory, options.onerror ? { transport, onerror: options.onerror } : { transport })
+    // serveStdio 가 onclose 를 동기적으로 설정한 뒤 감싼다 (stdin 이벤트는 비동기)
+    wrapClose()
   }
   return {
     closed,
@@ -113,6 +146,9 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     },
   }
 }
+
+/** Claude Code channel capability. 선언하면 stdio 기본 era = legacy */
+const CLAUDE_CHANNEL = "claude/channel"
 
 /** 연결 종료 후 onConnect cleanup 대기 상한 (ms). 넘으면 오류 보고 후 종료 진행 */
 export const CLEANUP_TIMEOUT_MS = 5_000

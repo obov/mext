@@ -40,6 +40,11 @@ export interface McpConfig {
    * 반환 함수 = 연결 종료 시 cleanup. HTTP 는 stateless 라 호출하지 않는다
    */
   onConnect?: McpConnectHandler
+  /**
+   * stdio 프로토콜. auto = 2026-07-28 · 2025 모두, legacy = 2025 만 (server/discover 거부).
+   * Claude Code channel 은 2025 연결에서만 알림을 전달. 기본 = experimental["claude/channel"] 선언 시 legacy, 그 외 auto
+   */
+  stdioEra?: "auto" | "legacy"
 }
 
 export interface McpCapabilities {
@@ -80,7 +85,7 @@ export interface CliConfig {
 export const CONFIG_FILE = "mext.config.ts"
 
 const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp"]
-const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "onConnect"]
+const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "onConnect", "stdioEra"]
 const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
 export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
@@ -121,8 +126,14 @@ export function mcpDeclarations(config: MextConfig): { name?: string; instructio
 }
 
 /** config.mcp 의 stdio 옵션 = 선언 + onConnect */
-export function mcpStdioDeclarations(config: MextConfig): ReturnType<typeof mcpDeclarations> & { onConnect?: McpConnectHandler } {
-  return { ...mcpDeclarations(config), ...(config.mcp?.onConnect ? { onConnect: config.mcp.onConnect } : {}) }
+export function mcpStdioDeclarations(
+  config: MextConfig,
+): ReturnType<typeof mcpDeclarations> & { onConnect?: McpConnectHandler; era?: "auto" | "legacy" } {
+  return {
+    ...mcpDeclarations(config),
+    ...(config.mcp?.onConnect ? { onConnect: config.mcp.onConnect } : {}),
+    ...(config.mcp?.stdioEra ? { era: config.mcp.stdioEra } : {}),
+  }
 }
 
 /** ctx.app: config.app() 또는 {} */
@@ -168,6 +179,7 @@ function validateMcp(value: unknown, fail: (message: string) => never): void {
   if (mcp.name !== undefined && (typeof mcp.name !== "string" || mcp.name.trim() === "")) fail("mcp.name must be a non-empty string")
   if (mcp.instructions !== undefined && typeof mcp.instructions !== "string") fail("mcp.instructions must be a string")
   if (mcp.onConnect !== undefined && typeof mcp.onConnect !== "function") fail("mcp.onConnect must be a function")
+  if (mcp.stdioEra !== undefined && mcp.stdioEra !== "auto" && mcp.stdioEra !== "legacy") fail('mcp.stdioEra must be "auto" or "legacy"')
   if (mcp.capabilities !== undefined) {
     if (!isPlainObject(mcp.capabilities)) fail("mcp.capabilities must be an object ({ experimental })")
     const caps = mcp.capabilities as Record<string, unknown>
