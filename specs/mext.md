@@ -6,7 +6,7 @@
 도입 프로젝트는 CLI 와 MCP 를 자신의 고객에게 제공한다. 고객의 CLI 와 MCP 클라이언트는 같은 서버 · 같은 auth 를 거친다.
 
 ```text
-commands/**/*.ts ─► Scanner / Manifest ─► Command Registry ─┬─► CLI Adapter   myapp users get --id usr_123
+commands/**/*.ts ─► Scanner / Manifest ─► Command Registry ─┬─► CLI Adapter   mext run · myapp users get --id usr_123
                                                             └─► MCP Adapter   POST /mcp (Streamable HTTP)
 skills/  (선택. Registry 와 무관)
 ```
@@ -20,6 +20,8 @@ Adapter         Registry 를 인터페이스로 노출 (CLI · MCP). 비즈니�
 Skill           에이전트용 작업 지침. 실행 어댑터 아님
 도입 프로젝트   mext 를 의존성으로 설치해 자신의 CLI · MCP 서버를 만드는 프로젝트
 고객            도입 프로젝트가 배포한 CLI · MCP 서버를 쓰는 사용자 · 에이전트
+mext CLI        운영자 (도입 프로젝트 개발자) 도구. 로컬 실행 · 서버 실행 · 빌드 · 배포된 앱 원격 테스트
+고객 CLI        도입 프로젝트가 고객에게 배포하는 CLI (예: myapp). 원격 실행만
 ```
 
 ## 2. 도입 흐름
@@ -27,13 +29,19 @@ Skill           에이전트용 작업 지침. 실행 어댑터 아님
 미구현: 도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다.
 
 ```bash
-# 도입 프로젝트
+# 운영자 (도입 프로젝트)
 npm install @obov/mext
-myapp mcp                        # MCP 서버. POST http://127.0.0.1:<port>/mcp
+npx mext run users get --id usr_123                         # 로컬 실행
+npx mext mcp                                                # MCP 서버. POST http://127.0.0.1:<port>/mcp
+npx mext mcp --stdio                                        # MCP 서버 (stdio)
+npx mext build                                              # manifest · 고객 CLI
+npx mext login --url https://staging.example.com/mcp        # 배포된 앱 토큰 발급
+npx mext run --url https://staging.example.com/mcp users get --id usr_123   # 배포된 앱 원격 테스트
 
 # 고객
 myapp login                      # 토큰 발급 · 저장
 myapp users get --id usr_123     # 원격 실행. 서버의 POST /mcp 호출
+myapp mcp install                # MCP 클라이언트 등록 명령 안내
 ```
 
 ```text
@@ -56,8 +64,8 @@ my-project/
 
 미구현: npm 패키지 = `@obov/mext`.
 미구현: 도입 프로젝트 실행 파일 이름 = 도입 프로젝트 `package.json` 의 `bin`.
-미결: 서버 실행 진입점 (`myapp mcp`) 과 고객 배포 CLI 의 분리 (같은 실행 파일 · 별도 실행 파일)
-미구현: `myapp mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
+미구현: 운영자 명령은 mext CLI, 고객 명령은 고객 CLI. 고객 CLI 에는 핸들러 · 서버 실행 · 로컬 실행이 없다.
+미구현: `myapp mcp install` · `mext mcp install` = MCP 클라이언트 (Claude Code 등) 등록 명령 안내 출력. 클라이언트 설정 파일은 쓰지 않는다.
 
 ## 3. 명령어 파일 규약
 
@@ -168,15 +176,19 @@ camelCase 키                  --kebab-case
 미구현: 실행 모드
 
 ```text
-원격 (기본)    서버 MCP 엔드포인트의 dispatcher 도구를 호출. 인증 · 권한 검사는 서버에서만
-               CLI 배포물에 핸들러 코드 · 서버 비밀 없음
-로컬           핸들러를 CLI 프로세스 안에서 실행. ctx.principal.kind = local. 개발 · 사내 도구용
+로컬     핸들러를 CLI 프로세스 안에서 실행. ctx.principal.kind = local. mext CLI 만
+원격     서버 MCP 엔드포인트의 dispatcher 도구를 호출. 인증 · 권한 검사는 서버에서만. 고객 CLI 는 원격만
 ```
 
-미구현: 로컬 모드 선택 = `--local` 플래그 또는 환경변수 `<BIN>_MODE=local`. 핸들러가 없는 배포물에서는 로컬 모드 오류.
-미구현: `myapp login` = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. API key 는 환경변수 `<BIN>_TOKEN`.
-미구현: 토큰 저장 = OS 키체인. 키체인을 쓸 수 없으면 `~/.config/<bin>/credentials.json` (권한 0600).
-미구현: 서버 URL 은 설정으로 지정. 토큰 없음 · 401 = login 안내 오류.
+```text
+mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 원격. mext mcp · mext build
+고객 CLI     원격만. 서버 URL 은 빌드 설정. 핸들러 코드 · 서버 비밀 없음
+```
+
+미구현: login = MCP authorization 사양의 OAuth (PKCE · loopback redirect) 로 토큰 발급. 고객 CLI `myapp login`, mext CLI `mext login --url <url>`.
+미구현: API key = 환경변수. 고객 CLI `<BIN>_TOKEN`, mext CLI `MEXT_TOKEN`.
+미구현: 토큰 저장 = OS 키체인, 서버 URL 별. 키체인을 쓸 수 없으면 `~/.config/<bin>/credentials.json` (권한 0600).
+미구현: 토큰 없음 · 401 = login 안내 오류.
 미구현: 원격 모드 help = 서버의 help 조회. 번들 형태는 오프라인일 때 manifest 사용.
 미구현: 고객 배포 CLI 형태 (둘 다 제공. 핸들러 코드 없음)
 
@@ -185,7 +197,7 @@ camelCase 키                  --kebab-case
 범용     mext 범용 클라이언트 + 설정 (서버 URL · 실행 파일 이름). 스키마는 서버에서 조회해 ttlMs 동안 캐시
 ```
 
-미구현: `myapp help` · `myapp <ns> --help` · `myapp <ns> <cmd> --help` · `myapp <ns> <cmd> [flags]`
+미구현: `<cli> help` · `<cli> <ns> --help` · `<cli> <ns> <cmd> --help` · `<cli> <ns> <cmd> [flags]`. `<cli>` = `myapp` · `mext run`
 미구현: 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
 
 미구현: CLI 파서 · help 생성은 자체 구현. 외부 CLI 프레임워크 의존 없음.
@@ -238,7 +250,7 @@ Origin         존재하고 허용 목록 밖이면 403
 미구현: stdio
 
 ```text
-실행           myapp mcp --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
+실행           mext mcp --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
 메시지         stdin · stdout 줄 단위 JSON-RPC. stdout 에는 MCP 메시지만, 그 외 출력은 stderr
 취소           notifications/cancelled → ctx.signal abort
 종료           stdin EOF 에서 바로 종료
@@ -282,7 +294,7 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 ```text
 01-minimal         명령어 1개. CLI (로컬 · 원격) 와 MCP (HTTP · stdio)
 02-namespaces      users/ · orders/ · _index.md · help 탐색
-03-auth-confirm    myapp login · 원격 CLI 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR)
+03-auth-confirm    login · 원격 CLI (mext run --url · myapp) 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR)
 04-long-running    ctx.progress · ctx.signal 취소
 ```
 
