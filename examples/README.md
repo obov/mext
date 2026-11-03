@@ -1,0 +1,50 @@
+# examples
+
+[English](README.en.md)
+
+예제 4개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
+
+## 준비 (저장소 루트, 1회)
+
+```bash
+npm install
+npm run build        # npx mext 가 쓰는 dist bin. 생략 시 npx mext … 대신 npm run mext -- …
+```
+
+Node >= 22.18.
+
+## 바로 실행
+
+```bash
+cd examples/01-minimal
+npx mext run greet Ada                          # message  Hello, Ada.
+
+cd ../02-namespaces
+npx mext run help
+npx mext run users list --json
+
+cd ../03-auth-confirm
+npx mext run whoami                             # 로컬 주체 (scopes *)
+npx mext run notes delete n1 --yes
+
+cd ../04-long-running
+npx mext run report --steps 3 --delay-ms 200    # stderr 진행률, Ctrl-C = 취소
+```
+
+## 서버로 실행 (원격 CLI · MCP)
+
+```bash
+npx mext dev                                    # 터미널 1: http://127.0.0.1:3100/mcp
+npx mext run --url http://127.0.0.1:3100/mcp greet Ada   # 터미널 2
+```
+
+운영 빌드: `npx mext build` → `npx mext start` (`.mext/` 산출물, git 제외).
+
+## 목록
+
+| 예제 | 내용 |
+| --- | --- |
+| [01-minimal](01-minimal/README.md) | 명령어 파일 1개 · 설정 없음 · CLI + MCP |
+| [02-namespaces](02-namespaces/README.md) | 폴더 = 네임스페이스 · 별칭 · 3단계 help |
+| [03-auth-confirm](03-auth-confirm/README.md) | auth · scopes · destructive 확인 · OAuth login · 고객 CLI (`npm run auth-server` 필요) |
+| [04-long-running](04-long-running/README.md) | progress · 취소 · instrumentation.ts |
