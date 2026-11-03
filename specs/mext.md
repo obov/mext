@@ -389,7 +389,8 @@ conn.onNotification
                conn.onNotification(method, (params) => …) = 클라이언트 발신 알림 수신
                (예: notifications/claude/channel/permission_request). SDK 가 처리하는 사양 알림은 대상 아님
                반환 = 해제 함수. 같은 method 재등록 = 교체. handler 예외 = stderr 보고
-종료           stdin EOF · close() = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
+종료           stdin EOF · close() · SIGINT · SIGTERM = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
+               대상 = mext dev --stdio · mext start --stdio · <bin> mcp serve
 HTTP           stateless 라 서버 발신 경로 없음. onConnect 무시
 stdioEra       auto = 2026-07-28 · 2025 모두 (SDK serveStdio 판별). legacy = 2025 만
                legacy: server/discover = -32601 → 클라이언트가 initialize 로 재시도
@@ -436,11 +437,13 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 02-namespaces      users/ · orders/ · _index.md · help 탐색
 03-auth-confirm    login · 원격 CLI (mext run --url · myapp) 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR) · 고객 CLI 빌드
 04-long-running    ctx.progress · ctx.signal 취소 · instrumentation.ts (register · onCommandError)
+05-local-bin       cli.local 로컬 bin (사용자 PC 파일 처리) · CommandError · cli.errors · <bin> mcp serve
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
 모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.
 예제별 `mext build` · `mext start` 결과 = `mext dev` 결과. 03 의 고객 CLI `--json` 결과 = `mext run --url` 결과.
+05 의 로컬 bin (`.mext/bin.js`) `--json` 결과 · 오류 출력 · exit code = `mext run` 결과.
 
 ## 9. 비목표
 
