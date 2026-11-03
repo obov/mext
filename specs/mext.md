@@ -306,7 +306,7 @@ stdio
 해당 없음      헤더 검증 · Origin · 바인딩 · Authorization
 ```
 
-서버 선언 · 서버 발신 알림. `mext.config.ts` 의 `mcp` (미구현: 전체)
+서버 선언 · 서버 발신 알림. `mext.config.ts` 의 `mcp`
 
 ```ts
 mcp: {
@@ -322,7 +322,7 @@ mcp: {
 onConnect      stdio 연결 하나에 1회. 2025 클라이언트 = notifications/initialized 후, 2026-07-28 = 연결 직후
 conn.notify    conn.notify(method, params) = 요청과 무관한 서버 발신 알림 (예: notifications/claude/channel)
                연결 종료 후 호출 = reject
-종료           stdin EOF · close() = cleanup 호출 (반환한 경우). onConnect · cleanup 예외 = stderr 보고, 연결 유지
+종료           stdin EOF · close() = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
 HTTP           stateless 라 서버 발신 경로 없음. onConnect 무시
 ```
 

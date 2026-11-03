@@ -10,6 +10,7 @@ import {
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server"
 import type { MextApp, ProgressUpdate } from "../command.ts"
+import type { McpCapabilities } from "../config.ts"
 import type { Instrumentation, Transport } from "../instrumentation.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
@@ -18,6 +19,8 @@ import { describeCommand, manifestHash } from "../manifest.ts"
 import { MANIFEST_HASH_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
+
+type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof McpServer>[1]>["capabilities"]>
 
 /** tools/list · server/discover 캐시 힌트. 도구 정의는 principal 과 무관하게 고정 → public */
 export const TOOLS_LIST_CACHE = { ttlMs: 300_000, cacheScope: "public" } as const
@@ -37,6 +40,10 @@ export interface McpCoreOptions {
   tools?: ToolExposure
   /** serverInfo.name. 기본 "mext" */
   name?: string
+  /** initialize · server/discover 결과 instructions */
+  instructions?: string
+  /** 서버 capabilities 에 병합 (experimental). tools capability 는 mext 가 고정 */
+  capabilities?: McpCapabilities
   /** serverInfo.version. 기본 mext 버전 */
   version?: string
   /**
@@ -72,10 +79,16 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
   const meta = { [MANIFEST_HASH_META_KEY]: options.manifestHash ?? registryManifestHash(options.registry) }
+  const experimental = options.capabilities?.experimental
+  const capabilities = {
+    ...(experimental && Object.keys(experimental).length > 0 ? { experimental: { ...experimental } } : {}),
+    tools: { listChanged: false },
+  } as ServerCapabilities
   return (requestContext) => {
     const principal = resolvePrincipal(options.principal, requestContext)
     const server = new McpServer(serverInfo, {
-      capabilities: { tools: { listChanged: false } },
+      capabilities,
+      ...(options.instructions !== undefined && options.instructions !== "" ? { instructions: options.instructions } : {}),
       cacheHints: { "tools/list": TOOLS_LIST_CACHE, "server/discover": TOOLS_LIST_CACHE },
     })
     withDiscoverMeta(server, meta)

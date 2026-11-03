@@ -5,7 +5,7 @@
  */
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { loadConfig, resolveCommandsDir } from "../config.ts"
+import { loadConfig, mcpDeclarations, resolveCommandsDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadRegistry } from "../scan.ts"
@@ -51,6 +51,7 @@ async function main(): Promise<void> {
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
+    ...mcpDeclarations(config),
     server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
     onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
   })

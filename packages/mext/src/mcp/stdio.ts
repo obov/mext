@@ -1,7 +1,9 @@
 import type { Readable } from "node:stream"
 import { Writable } from "node:stream"
+import type { McpServer, McpServerFactory } from "@modelcontextprotocol/server"
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio"
 import type { MextApp } from "../command.ts"
+import type { McpCapabilities, McpConnectHandler, McpConnection } from "../config.ts"
 import { localPrincipal, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
 import type { Instrumentation } from "../instrumentation.ts"
@@ -14,6 +16,15 @@ export interface McpStdioOptions {
   tools?: ToolExposure
   /** serverInfo.name. 기본 "mext" */
   name?: string
+  /** initialize · server/discover 결과 instructions */
+  instructions?: string
+  /** 서버 capabilities 에 병합 (experimental) */
+  capabilities?: McpCapabilities
+  /**
+   * 연결 하나에 1회 (2025 = notifications/initialized 후, 2026-07-28 = 연결 직후).
+   * conn.notify = 요청과 무관한 서버 발신 알림. 반환 함수 = 연결 종료 시 cleanup. 예외 = onerror
+   */
+  onConnect?: McpConnectHandler
   /** 연결 주체 (로컬 모드). 기본 localPrincipal() */
   principal?: Principal
   /** 기본 process.stdin */
@@ -47,23 +58,42 @@ export interface McpStdioServer {
  * 헤더 검증 · Origin · 바인딩 · Authorization 은 해당 없음. 주체 = 로컬 (kind local).
  */
 export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
-  const factory = createMcpServerFactory({
+  const core = createMcpServerFactory({
     registry: options.registry,
     principal: options.principal ?? localPrincipal(),
     ...(options.app ? { app: options.app } : {}),
     ...(options.tools ? { tools: options.tools } : {}),
     ...(options.name ? { name: options.name } : {}),
+    ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
     transport: "stdio",
   })
+  const onConnect = options.onConnect
+  const report = (error: unknown): void => options.onerror?.(error instanceof Error ? error : new Error(String(error)))
+  /** 인스턴스별 정리 완료 (onConnect settle + cleanup). closed 는 이것들을 기다린다 */
+  const settled = new Set<Promise<void>>()
+  const factory: McpServerFactory = onConnect
+    ? async (ctx) => {
+        const server = (await core(ctx)) as McpServer
+        settled.add(attachConnection(server, ctx.era, onConnect, report))
+        return server
+      }
+    : core
   const transport = new StdioServerTransport(options.stdin, options.stdout)
   let resolveClosed!: () => void
   const closed = new Promise<void>((resolve) => {
     resolveClosed = resolve
   })
+  let finishing = false
+  const finish = (): void => {
+    if (finishing) return
+    finishing = true
+    void waitCleanups(settled, report).then(resolveClosed)
+  }
   const handle = serveStdio(factory, options.onerror ? { transport, onerror: options.onerror } : { transport })
   // serveStdio 가 onclose 를 동기적으로 설정한 뒤 감싼다 (stdin 이벤트는 비동기)
   const sdkOnClose = transport.onclose
@@ -71,16 +101,89 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     try {
       sdkOnClose?.()
     } finally {
-      resolveClosed()
+      finish()
     }
   }
   return {
     closed,
     async close() {
       await handle.close()
-      resolveClosed()
+      finish()
+      await closed
     },
   }
+}
+
+/** 연결 종료 후 onConnect cleanup 대기 상한 (ms). 넘으면 오류 보고 후 종료 진행 */
+export const CLEANUP_TIMEOUT_MS = 5_000
+
+async function waitCleanups(settled: ReadonlySet<Promise<void>>, report: (error: unknown) => void): Promise<void> {
+  if (settled.size === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), CLEANUP_TIMEOUT_MS)
+    timer.unref?.()
+  })
+  const result = await Promise.race([Promise.all(settled), timeout])
+  clearTimeout(timer)
+  if (result === "timeout") report(new Error(`mcp.onConnect cleanup did not finish within ${CLEANUP_TIMEOUT_MS}ms`))
+}
+
+/**
+ * McpServer 인스턴스 하나 = stdio 연결 하나. onConnect 시점: 2025 = notifications/initialized
+ * (initialize 응답 전 알림은 클라이언트가 버릴 수 있음), 2026-07-28 = connect 직후 (handshake 없음).
+ * SDK 가 era 판별용 probe 인스턴스를 버리면 그 인스턴스의 onclose 로 cleanup 된다.
+ * 반환 = 인스턴스 종료 후 (onConnect settle · cleanup 완료) resolve. 시작 전 종료 = 바로 resolve
+ */
+function attachConnection(
+  server: McpServer,
+  era: McpConnection["era"],
+  onConnect: McpConnectHandler,
+  report: (error: unknown) => void,
+): Promise<void> {
+  const inner = server.server
+  let connected: Promise<unknown> | undefined
+  let resolveDone!: () => void
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve
+  })
+  let closed = false
+  const conn: McpConnection = {
+    era,
+    notify: (method, params) => inner.notification({ method, ...(params !== undefined ? { params } : {}) } as never),
+  }
+  const start = (): void => {
+    if (connected || closed) return
+    connected = Promise.resolve().then(() => onConnect(conn))
+    connected.catch(report)
+  }
+  const previousClose = inner.onclose
+  inner.onclose = () => {
+    previousClose?.()
+    if (closed) return
+    closed = true
+    if (!connected) return resolveDone()
+    connected
+      .then(async (cleanup) => {
+        if (typeof cleanup === "function") await cleanup()
+      }, () => {})
+      .catch(report)
+      .finally(resolveDone)
+  }
+  if (era === "legacy") {
+    const previousInit = inner.oninitialized
+    inner.oninitialized = () => {
+      previousInit?.()
+      start()
+    }
+  } else {
+    const connect = server.connect.bind(server)
+    server.connect = async (transport) => {
+      await connect(transport)
+      start()
+    }
+  }
+  return done
 }
 
 export interface StdoutRedirect {

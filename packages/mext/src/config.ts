@@ -23,7 +23,40 @@ export interface MextConfig {
   localPrincipal?: Principal | (() => Principal | Promise<Principal>)
   /** 고객 CLI (mext build → .mext/cli/). 없으면 고객 CLI 를 만들지 않는다 */
   cli?: CliConfig
+  /** MCP 서버 선언 (serverInfo.name · instructions · capabilities) · stdio 서버 발신 알림 (§6) */
+  mcp?: McpConfig
 }
+
+/** mext.config.ts 의 mcp (§6 서버 선언 · 서버 발신 알림) */
+export interface McpConfig {
+  /** serverInfo.name. 기본 "mext" */
+  name?: string
+  /** initialize · server/discover 결과 instructions */
+  instructions?: string
+  /** 서버 capabilities 에 병합. experimental 만 (예: { experimental: { "claude/channel": {} } }) */
+  capabilities?: McpCapabilities
+  /**
+   * stdio 전용. 연결 하나에 1회 (2025 = notifications/initialized 후, 2026-07-28 = 연결 직후).
+   * 반환 함수 = 연결 종료 시 cleanup. HTTP 는 stateless 라 호출하지 않는다
+   */
+  onConnect?: McpConnectHandler
+}
+
+export interface McpCapabilities {
+  experimental?: Record<string, object>
+}
+
+/** stdio 연결. notify = 요청과 무관한 서버 발신 알림 */
+export interface McpConnection {
+  /** 협상된 프로토콜 era */
+  readonly era: "legacy" | "modern"
+  /** 연결 종료 후 호출 = reject */
+  notify(method: string, params?: Record<string, unknown>): Promise<void>
+}
+
+export type McpConnectHandler = (
+  conn: McpConnection,
+) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
 
 /** mext.config.ts 의 cli (§5 고객 CLI 설정) */
 export interface CliConfig {
@@ -41,7 +74,8 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp"]
+const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "onConnect"]
 const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
 export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
@@ -69,6 +103,21 @@ export async function resolveLocalPrincipal(config: MextConfig): Promise<Princip
   const p = config.localPrincipal
   if (p === undefined) return localPrincipal()
   return typeof p === "function" ? await p() : p
+}
+
+/** config.mcp 의 서버 선언 (모든 transport). onConnect 는 stdio 만 따로 전달 */
+export function mcpDeclarations(config: MextConfig): { name?: string; instructions?: string; capabilities?: McpCapabilities } {
+  const mcp = config.mcp
+  return {
+    ...(mcp?.name !== undefined ? { name: mcp.name } : {}),
+    ...(mcp?.instructions !== undefined ? { instructions: mcp.instructions } : {}),
+    ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
+  }
+}
+
+/** config.mcp 의 stdio 옵션 = 선언 + onConnect */
+export function mcpStdioDeclarations(config: MextConfig): ReturnType<typeof mcpDeclarations> & { onConnect?: McpConnectHandler } {
+  return { ...mcpDeclarations(config), ...(config.mcp?.onConnect ? { onConnect: config.mcp.onConnect } : {}) }
 }
 
 /** ctx.app: config.app() 또는 {} */
@@ -102,7 +151,35 @@ function validateConfig(value: unknown): MextConfig {
     fail("localPrincipal must be a Principal ({ id, kind, scopes }) or a function")
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)
+  if (c.mcp !== undefined) validateMcp(c.mcp, fail)
   return c as MextConfig
+}
+
+function validateMcp(value: unknown, fail: (message: string) => never): void {
+  if (!isPlainObject(value)) fail("mcp must be an object")
+  const mcp = value as Record<string, unknown>
+  const unknown = Object.keys(mcp).filter((k) => !MCP_KEYS.includes(k))
+  if (unknown.length > 0) fail(`unknown mcp key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
+  if (mcp.name !== undefined && (typeof mcp.name !== "string" || mcp.name.trim() === "")) fail("mcp.name must be a non-empty string")
+  if (mcp.instructions !== undefined && typeof mcp.instructions !== "string") fail("mcp.instructions must be a string")
+  if (mcp.onConnect !== undefined && typeof mcp.onConnect !== "function") fail("mcp.onConnect must be a function")
+  if (mcp.capabilities !== undefined) {
+    if (!isPlainObject(mcp.capabilities)) fail("mcp.capabilities must be an object ({ experimental })")
+    const caps = mcp.capabilities as Record<string, unknown>
+    const other = Object.keys(caps).filter((k) => k !== "experimental")
+    if (other.length > 0) fail(`mcp.capabilities supports only experimental (got ${other.join(", ")})`)
+    const exp = caps.experimental
+    if (exp !== undefined) {
+      if (!isPlainObject(exp)) fail("mcp.capabilities.experimental must be an object")
+      for (const [key, v] of Object.entries(exp as Record<string, unknown>)) {
+        if (!isPlainObject(v)) fail(`mcp.capabilities.experimental["${key}"] must be an object`)
+      }
+    }
+  }
+}
+
+function isPlainObject(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function validateCli(value: unknown, fail: (message: string) => never): void {

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net"
 import { basename, dirname, extname, relative, resolve } from "node:path"
 import { Writable } from "node:stream"
 import { fileURLToPath } from "node:url"
-import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
+import { CONFIG_FILE, loadConfig, mcpStdioDeclarations, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "../mcp/constants.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { redirectStdout, serveMcpStdio } from "../mcp/stdio.ts"
@@ -99,6 +99,7 @@ async function stdio(io: CliIo): Promise<number> {
       principal,
       ...(config.app ? { app: config.app } : {}),
       ...(config.tools ? { tools: config.tools } : {}),
+      ...mcpStdioDeclarations(config),
       stdin: io.stdin,
       stdout: wire,
       onerror: (error) => io.stderr.write(`mcp: ${error.message}\n`),

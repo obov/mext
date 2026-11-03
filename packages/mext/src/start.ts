@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { COMMAND, isCommand, type Command } from "./command.ts"
-import { resolveLocalPrincipal, type MextConfig } from "./config.ts"
+import { mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, type MextConfig } from "./config.ts"
 import { loadInstrumentation, type Instrumentation } from "./instrumentation.ts"
 import { MANIFEST_SCHEMA_VERSION, type BuildManifest, type BuildManifestCommand } from "./manifest.ts"
 import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
@@ -75,6 +75,7 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
         principal: await resolveLocalPrincipal(build.config),
         ...(build.config.app ? { app: build.config.app } : {}),
         ...(build.config.tools ? { tools: build.config.tools } : {}),
+        ...mcpStdioDeclarations(build.config),
         stdout: redirect!.wire,
         onerror,
       })
@@ -239,6 +240,7 @@ function httpOptions(build: LoadedBuild, onerror: (error: Error) => void): McpHt
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
+    ...mcpDeclarations(config),
     server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
     onerror,
   }
