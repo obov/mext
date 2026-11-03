@@ -1,5 +1,7 @@
 # mext — 파일 기반 CLI + MCP 프레임워크
 
+이름: mext = MCP + Next (Next.js 식 파일 기반 라우팅).
+
 도입 프로젝트가 `commands/` 에 명령어 파일을 작성하면, 같은 명령어가 CLI 와 MCP 서버 (Streamable HTTP) 로 함께 노출된다.
 
 ```text
@@ -23,7 +25,7 @@ Skill           에이전트용 작업 지침. 실행 어댑터 아님
 미구현: 도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다. 실행 파일은 하나.
 
 ```bash
-npm install mext                 # 패키지 이름 미결
+npm install mext                 # npm 패키지 이름 미결
 myapp users get --id usr_123     # CLI
 myapp mcp                        # MCP 서버. POST http://127.0.0.1:<port>/mcp
 ```
@@ -39,7 +41,8 @@ my-project/
 └── package.json
 ```
 
-미결: 패키지 이름 · 도입 프로젝트 실행 파일 이름의 결정 방식 (`package.json` bin · config)
+미결: npm 패키지 이름 (`mext` 는 npm 에 다른 패키지가 있음)
+미결: 도입 프로젝트 실행 파일 이름의 결정 방식 (`package.json` bin · config)
 미결: `mext.config.ts` 항목
 미결: MCP 클라이언트 등록 지원 범위 (등록 명령 안내 출력 · 클라이언트 설정 파일 기록)
 
@@ -107,7 +110,7 @@ PERMISSION_DENIED   필요한 scopes
 미구현: `myapp help` · `myapp <ns> --help` · `myapp <ns> <cmd> --help` · `myapp <ns> <cmd> [flags]`
 미구현: 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
 
-미결: CLI 엔진 (Incur · Gunshi · 자체 구현)
+미구현: CLI 파서 · help 생성은 자체 구현. 외부 CLI 프레임워크 의존 없음.
 미결: exit code ↔ 오류 코드 매핑
 
 ## 6. MCP 어댑터
@@ -151,9 +154,17 @@ help users.get      설명 · 입력 스키마 · 예시 · 오류 · 권한
 
 help 를 거치지 않은 유효한 호출도 실행한다. 검증은 서버가 독립적으로 수행한다.
 
-미구현: 노출 방식이 dispatcher 일 때 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
+미구현: 도구 노출 방식
 
-미결: 도구 노출 방식 기본값 (단일 `execute` · `query` + `mutate` · 명령어별 개별 도구)
+```text
+execute (기본)     도구 1개. 모든 명령어 · help
+split              query (readOnly 명령어 · help, readOnlyHint: true) + mutate (그 외, destructiveHint: true)
+                   readOnly 아닌 명령어를 query 로 호출하면 PERMISSION_DENIED
+```
+
+미구현: 노출 방식은 `mext.config.ts` 에서 고른다.
+미구현: dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
+
 미결: help 호출 형식 (`execute` 의 command 값 · 별도 도구)
 미결: 2025-11-25 이하 클라이언트 호환 (initialize 폴백) 지원 여부
 미결: stdio transport 지원 여부
