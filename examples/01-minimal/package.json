@@ -1,0 +1,20 @@
+{
+  "name": "mext-example-01-minimal",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "mext": "mext",
+    "start": "mext mcp",
+    "stdio": "mext mcp --stdio",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "typescript": "^7.0.2"
+  }
+}

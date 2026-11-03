@@ -70,8 +70,8 @@ npm 패키지 = `@obov/mext` (`packages/mext`).
 ## 3. 명령어 파일 규약
 
 `commands/` 아래 폴더 = 네임스페이스, `.ts` 파일 = 명령어.
-미구현: 명령어 ID 표준 형식 = 점 구분 경로. `commands/users/get.ts` → `users.get`. CLI 는 공백 구분 (`users get`), MCP 는 ID 그대로.
-미구현: `_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
+명령어 ID 표준 형식 = 점 구분 경로. `commands/users/get.ts` → `users.get`. CLI 는 공백 구분 (`users get`), MCP 는 ID 그대로.
+`_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
 미구현: 개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
 
 파일 규칙
@@ -114,10 +114,10 @@ positional             선택. CLI positional 인자로 받을 input 키 순서 
 aliases                선택. 별칭
 ```
 
-미구현: 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
-미구현: 핸들러 반환값은 어댑터 공통. 표시 형식만 어댑터가 정한다.
+문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
+핸들러 반환값은 어댑터 공통. 표시 형식만 어댑터가 정한다.
 
-미구현: `ctx` 항목
+`ctx` 항목
 
 ```text
 ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에서 추출 (CLI 원격 실행 · MCP 동일). CLI 로컬 실행 · MCP stdio = kind local
@@ -135,7 +135,7 @@ UNAUTHENTICATED     토큰 없음 · 잘못된 토큰. CLI 는 login 안내
 PERMISSION_DENIED   필요한 scopes · 보유 scopes
 ```
 
-미구현: `ctx.principal` 형식
+`ctx.principal` 형식
 
 ```ts
 interface Principal {
@@ -289,7 +289,7 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 
 ## 8. examples
 
-미구현: `examples/<NN>-<name>/` = 독립 workspace 패키지. 도입 프로젝트와 같은 방식으로 mext 를 의존성으로 사용한다.
+`examples/<NN>-<name>/` = 독립 workspace 패키지. 도입 프로젝트와 같은 방식으로 mext 를 의존성으로 사용한다.
 
 ```text
 01-minimal         명령어 1개. CLI (로컬 · 원격) 와 MCP (HTTP · stdio)
@@ -298,8 +298,8 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 04-long-running    ctx.progress · ctx.signal 취소
 ```
 
-미구현: 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
-미구현: 모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.
+예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
+모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.
 
 ## 9. 비목표
 
