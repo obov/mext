@@ -247,7 +247,7 @@ Origin         존재하고 허용 목록 밖이면 403
 확인           requiresConfirmation 명령어는 InputRequiredResult (elicitation) 응답 후 재시도에서만 실행
 ```
 
-미구현: stdio
+stdio
 
 ```text
 실행           mext mcp --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
@@ -277,7 +277,7 @@ split              query (readOnly 명령어 · help, readOnlyHint: true) + muta
                    readOnly 아닌 명령어를 query 로 호출하면 PERMISSION_DENIED
 ```
 
-미구현: 노출 방식은 `mext.config.ts` 에서 고른다.
+노출 방식은 `mext.config.ts` 에서 고른다.
 dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
 
 2025-11-25 이하 클라이언트 요청은 SDK `isLegacyRequest` 로 판별해 stateless 로 응답한다.

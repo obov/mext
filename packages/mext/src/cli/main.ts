@@ -3,6 +3,7 @@ import { closest } from "../suggest.ts"
 import { table } from "./help.ts"
 import { resolveIo, type CliIo } from "./io.ts"
 import { EXIT } from "./output.ts"
+import { mcpCommand } from "./mcp.ts"
 import { runCommand } from "./run.ts"
 
 /** mext 의 하위 명령 (run · 이후 mcp · login · build) */
@@ -20,6 +21,11 @@ export interface CliSubcommand {
  */
 export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "run", summary: "Run a command locally (mext run help)", run: runCommand },
+  {
+    name: "mcp",
+    summary: "MCP server: Streamable HTTP (mext mcp), stdio (mext mcp --stdio), client setup (mext mcp install)",
+    run: mcpCommand,
+  },
 ]
 
 /**

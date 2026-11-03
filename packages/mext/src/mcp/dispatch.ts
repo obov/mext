@@ -45,8 +45,8 @@ export interface ToolCallResult {
   isError?: true
 }
 
-/** 핸들러 예외 (MextError 외) 의 결과 code */
-export const EXECUTION_FAILED = "EXECUTION_FAILED"
+/** 핸들러 예외 (MextError 외) 의 결과 code. CLI --json 과 같음 */
+export const EXECUTION_ERROR = "EXECUTION_ERROR"
 
 /** 도구 설명에 나열할 명령어 수 상한. 넘으면 help 안내만 */
 const DESCRIPTION_COMMAND_LIMIT = 50
@@ -136,11 +136,11 @@ export async function callDispatcher(
   }
 }
 
-/** 오류 → isError 결과. MextError = toJSON, 그 외 = EXECUTION_FAILED */
+/** 오류 → isError 결과. MextError = toJSON, 그 외 = EXECUTION_ERROR */
 export function errorResult(error: unknown): ToolCallResult {
   const body = isMextError(error)
     ? error.toJSON()
-    : { code: EXECUTION_FAILED, message: error instanceof Error ? error.message : String(error) }
+    : { code: EXECUTION_ERROR, message: error instanceof Error ? error.message : String(error) }
   return {
     content: [{ type: "text", text: `${body.code}: ${body.message}\n${stringify(body)}` }],
     structuredContent: { error: body },

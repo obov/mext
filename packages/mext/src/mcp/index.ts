@@ -4,7 +4,7 @@ export {
   dispatcherInputSchema,
   dispatcherTools,
   errorResult,
-  EXECUTION_FAILED,
+  EXECUTION_ERROR,
   findDispatcherTool,
 } from "./dispatch.ts"
 export type {
@@ -32,3 +32,5 @@ export { createMcpHttpHandler, MAX_BODY_BYTES, originAllowed, startMcpHttpServer
 export type { McpAuthRequest, McpHttpListener, McpHttpOptions, McpHttpServer } from "./http.ts"
 export { mcpInstallText } from "./install.ts"
 export type { McpInstallOptions } from "./install.ts"
+export { redirectStdout, serveMcpStdio } from "./stdio.ts"
+export type { McpStdioOptions, McpStdioServer, StdoutRedirect } from "./stdio.ts"
