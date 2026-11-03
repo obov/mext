@@ -52,6 +52,11 @@ export interface McpConnection {
   readonly era: "legacy" | "modern"
   /** 연결 종료 후 호출 = reject */
   notify(method: string, params?: Record<string, unknown>): Promise<void>
+  /**
+   * 클라이언트 발신 알림 수신 (예: notifications/claude/channel/permission_request).
+   * SDK 가 처리하는 사양 알림 (initialized · cancelled 등) 은 대상 아님. 같은 method 재등록 = 교체. 반환 = 해제
+   */
+  onNotification(method: string, handler: (params: Record<string, unknown>) => void | Promise<void>): () => void
 }
 
 export type McpConnectHandler = (

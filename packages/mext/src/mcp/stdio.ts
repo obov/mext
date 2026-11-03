@@ -148,9 +148,27 @@ function attachConnection(
     resolveDone = resolve
   })
   let closed = false
+  const handlers = new Map<string, (params: Record<string, unknown>) => void | Promise<void>>()
+  // SDK 가 등록하지 않은 method 만 fallback 으로 온다 (사양 알림은 SDK handler · era 필터가 먼저)
+  inner.fallbackNotificationHandler = async (notification) => {
+    const handler = handlers.get(notification.method)
+    if (!handler) return
+    const params = (notification.params ?? {}) as Record<string, unknown>
+    try {
+      await handler(params)
+    } catch (error) {
+      report(error)
+    }
+  }
   const conn: McpConnection = {
     era,
     notify: (method, params) => inner.notification({ method, ...(params !== undefined ? { params } : {}) } as never),
+    onNotification(method, handler) {
+      handlers.set(method, handler)
+      return () => {
+        if (handlers.get(method) === handler) handlers.delete(method)
+      }
+    },
   }
   const start = (): void => {
     if (connected || closed) return

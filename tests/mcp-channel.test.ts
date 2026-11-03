@@ -82,6 +82,24 @@ class Child {
   }
 }
 
+/** 클라이언트 발신 알림 → onNotification: permission_request 응답 · 해제 후 미수신 */
+async function clientNotifications(child: Child, meta?: Record<string, unknown>): Promise<void> {
+  const params = (p: Record<string, unknown>) => (meta ? { ...p, _meta: meta } : p)
+  child.send({
+    method: "notifications/claude/channel/permission_request",
+    params: params({ request_id: "abcde", tool_name: "Bash", description: "list files", input_preview: "{}" }),
+  })
+  const verdict = await child.until(() => child.messages().find((m) => m.method === "notifications/claude/channel/permission"), "permission verdict")
+  assert.equal(verdict.params!.request_id, "abcde")
+  assert.equal(verdict.params!.behavior, "allow")
+  child.send({ method: "notifications/test/once", params: params({}) })
+  child.send({ method: "notifications/test/once", params: params({}) })
+  child.send({ id: 90, method: "tools/call", params: params({ name: "execute", arguments: { command: "ping" } }) })
+  await child.response(90)
+  await new Promise((r) => setTimeout(r, 100))
+  assert.equal(child.messages().filter((m) => m.method === "notifications/test/seen").length, 1)
+}
+
 /** 2025 클라이언트 (Claude Code): initialize → 선언 확인 → initialized → 알림 → EOF 후 cleanup */
 async function legacySession(cwd: string, args: string[]): Promise<void> {
   const child = new Child(cwd, args)
@@ -102,6 +120,7 @@ async function legacySession(cwd: string, args: string[]): Promise<void> {
     child.send({ id: 2, method: "tools/call", params: { name: "execute", arguments: { command: "ping" } } })
     const call = await child.response(2)
     assert.deepEqual(call.result!.structuredContent, { pong: true })
+    await clientNotifications(child)
     assert.equal(await child.end(), 0, child.stderr)
     assert.equal(child.stderr.match(/onConnect legacy/g)?.length, 1, child.stderr)
     assert.match(child.stderr, /cleanup done/)
@@ -128,6 +147,7 @@ describe("mcp 설정: mext dev --stdio", () => {
       assert.deepEqual(note.params!.meta, { era: "modern" })
       child.send({ id: 2, method: "tools/call", params: { name: "execute", arguments: { command: "ping" }, _meta: META } })
       assert.deepEqual((await child.response(2)).result!.structuredContent, { pong: true })
+      await clientNotifications(child, META)
       assert.equal(await child.end(), 0, child.stderr)
       assert.equal(child.stderr.match(/onConnect modern/g)?.length, 1, child.stderr)
       assert.match(child.stderr, /cleanup done/)
