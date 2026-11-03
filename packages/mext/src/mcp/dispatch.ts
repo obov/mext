@@ -1,4 +1,4 @@
-import { isMextError, MextError } from "../errors.ts"
+import { isDeclaredError, MextError } from "../errors.ts"
 import { invoke, type InvokeOptions } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { formatHelp, help, HELP_COMMAND } from "./help.ts"
@@ -216,9 +216,9 @@ function invalidRequestState(tool: DispatcherTool, command: string): MextError<"
   )
 }
 
-/** 오류 → isError 결과. MextError = toJSON, 그 외 = EXECUTION_ERROR */
+/** 오류 → isError 결과. MextError · CommandError = toJSON, 그 외 = EXECUTION_ERROR (message 만) */
 export function errorResult(error: unknown): ToolCallResult {
-  const body = isMextError(error)
+  const body: Record<string, unknown> & { code: string; message: string } = isDeclaredError(error)
     ? error.toJSON()
     : { code: EXECUTION_ERROR, message: error instanceof Error ? error.message : String(error) }
   return {

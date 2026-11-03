@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { isMextError } from "./errors.ts"
+import { isDeclaredError } from "./errors.ts"
 import type { Principal } from "./principal.ts"
 
 /**
@@ -173,7 +173,7 @@ export interface ObserveOptions {
 /**
  * 명령어 실행 1회를 `mext.command <id>` span 으로 감싼다 (otel 있을 때만, 없으면 fn 그대로).
  * 속성 = mext.command.id · mext.transport · mext.principal.kind. 인자 · 결과 · 토큰은 기록하지 않는다.
- * 실패: status ERROR + mext.error.code. 핸들러 예외만 recordException (MextError 메시지는 입력 일부를 담을 수 있어 제외).
+ * 실패: status ERROR + mext.error.code. 핸들러 예외만 recordException (MextError · CommandError 메시지는 입력 일부를 담을 수 있어 제외).
  * 취소 (signal abort · MRTR 대기) = status 없음.
  */
 export function observeCommand<T>(
@@ -196,7 +196,7 @@ export function observeCommand<T>(
       return await fn()
     } catch (error) {
       if (!signal()?.aborted) {
-        if (isMextError(error)) {
+        if (isDeclaredError(error)) {
           span.setAttribute("mext.error.code", error.code)
           span.setStatus({ code: otel.SpanStatusCode.ERROR, message: error.code })
         } else {
@@ -213,7 +213,7 @@ export function observeCommand<T>(
 }
 
 /**
- * 핸들러 예외 → onCommandError (await). MextError · 취소 · MRTR 대기는 보고하지 않는다.
+ * 핸들러 예외 → onCommandError (await). MextError · CommandError · 취소 · MRTR 대기는 보고하지 않는다.
  * onCommandError 자체의 예외 = onerror (기본 stderr), 호출자에게 전파하지 않는다.
  */
 export async function reportCommandError(
@@ -223,7 +223,7 @@ export async function reportCommandError(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const hook = options.instrumentation?.onCommandError
-  if (!hook || isMextError(error) || signal?.aborted) return
+  if (!hook || isDeclaredError(error) || signal?.aborted) return
   const info: CommandErrorInfo = {
     command,
     transport: options.transport ?? "local",

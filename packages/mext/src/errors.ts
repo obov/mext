@@ -123,3 +123,56 @@ export function inputDeclined(command: string, kind: "confirm" | "input"): MextE
     kind === "confirm" ? `${command} was not confirmed and did not run.` : `${command} requested input, but it was declined.`
   return new MextError("INPUT_DECLINED", message, { command, kind })
 }
+
+/** mext 가 쓰는 오류 code. CommandError 로 만들 수 없다 */
+export const RESERVED_ERROR_CODES: readonly string[] = [
+  "UNKNOWN_COMMAND",
+  "INVALID_ARGUMENT",
+  "UNAUTHENTICATED",
+  "PERMISSION_DENIED",
+  "INPUT_UNAVAILABLE",
+  "INPUT_DECLINED",
+  "EXECUTION_ERROR",
+  "EXECUTION_FAILED",
+  "INTERRUPTED",
+  "BUILD_ERROR",
+  "REMOTE_ERROR",
+]
+
+const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/
+
+/**
+ * 핸들러 정의 오류 (§4). 응답 본문 = { code, message, ...details } (MCP structuredContent.error · CLI --json).
+ * code = 대문자 스네이크, mext 예약 code 불가 (TypeError). onCommandError 에 보고하지 않는다 (의도된 오류)
+ */
+export class CommandError extends Error {
+  readonly code: string
+  readonly details: Record<string, unknown>
+
+  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+    if (typeof code !== "string" || !ERROR_CODE.test(code)) {
+      throw new TypeError(`CommandError code must be UPPER_SNAKE_CASE (got ${JSON.stringify(code)})`)
+    }
+    if (RESERVED_ERROR_CODES.includes(code)) throw new TypeError(`CommandError code "${code}" is reserved by mext`)
+    if (typeof details !== "object" || details === null || Array.isArray(details)) {
+      throw new TypeError("CommandError details must be an object")
+    }
+    super(message)
+    this.name = "CommandError"
+    this.code = code
+    this.details = details
+  }
+
+  toJSON(): { code: string; message: string } & Record<string, unknown> {
+    return { ...this.details, code: this.code, message: this.message }
+  }
+}
+
+export function isCommandError(error: unknown): error is CommandError {
+  return error instanceof CommandError
+}
+
+/** 응답 본문으로 그대로 보내는 오류 (MextError · CommandError) */
+export function isDeclaredError(error: unknown): error is MextError | CommandError {
+  return error instanceof MextError || error instanceof CommandError
+}

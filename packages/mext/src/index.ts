@@ -15,7 +15,16 @@ export type {
 } from "./command.ts"
 export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
 export type { Principal } from "./principal.ts"
-export { inputDeclined, isMextError, MextBuildError, MextError, unauthenticated } from "./errors.ts"
+export {
+  CommandError,
+  inputDeclined,
+  isCommandError,
+  isMextError,
+  MextBuildError,
+  MextError,
+  RESERVED_ERROR_CODES,
+  unauthenticated,
+} from "./errors.ts"
 export type { ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
 export { authorize, confirmationMessage, createContext, findCommand, invoke, parseInput } from "./invoke.ts"
 export type { AskHandler, AskHandlerRequest, InvokeOptions, InvokeResult } from "./invoke.ts"

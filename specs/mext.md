@@ -142,7 +142,7 @@ UNAUTHENTICATED     토큰 없음 · 잘못된 토큰. CLI 는 login 안내
 PERMISSION_DENIED   필요한 scopes · 보유 scopes
 ```
 
-핸들러 정의 오류 = `CommandError` (미구현: 전체)
+핸들러 정의 오류 = `CommandError`
 
 ```ts
 import { CommandError } from "@obov/mext"
