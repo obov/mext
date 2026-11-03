@@ -4,6 +4,7 @@ import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/s
 import type { MextApp } from "../command.ts"
 import { localPrincipal, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
+import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, type McpCoreOptions } from "./server.ts"
 
@@ -28,6 +29,8 @@ export interface McpStdioOptions {
   requestStateKey?: McpCoreOptions["requestStateKey"]
   /** 주기 progress 간격 (ms). 0 = 끔 */
   progressInterval?: number
+  /** loadInstrumentation 결과 (onCommandError · span, transport = "stdio") */
+  instrumentation?: Instrumentation
 }
 
 export interface McpStdioServer {
@@ -50,6 +53,8 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.name ? { name: options.name } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
+    ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
+    transport: "stdio",
   })
   const transport = new StdioServerTransport(options.stdin, options.stdout)
   let resolveClosed!: () => void

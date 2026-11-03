@@ -19,6 +19,20 @@ export { inputDeclined, isMextError, MextBuildError, MextError, unauthenticated 
 export type { ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
 export { authorize, confirmationMessage, createContext, findCommand, invoke, parseInput } from "./invoke.ts"
 export type { AskHandler, AskHandlerRequest, InvokeOptions, InvokeResult } from "./invoke.ts"
+export {
+  findInstrumentation,
+  INSTRUMENTATION_FILE,
+  loadInstrumentation,
+  loadProjectInstrumentation,
+} from "./instrumentation.ts"
+export type {
+  CommandErrorInfo,
+  Instrumentation,
+  InstrumentationModule,
+  LoadInstrumentationOptions,
+  OtelApi,
+  Transport,
+} from "./instrumentation.ts"
 export { createRegistry, resolveCommand } from "./registry.ts"
 export type {
   JsonSchema,

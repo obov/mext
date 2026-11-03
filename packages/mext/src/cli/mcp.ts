@@ -1,5 +1,6 @@
 import { Writable } from "node:stream"
 import { loadConfig, resolveCommandsDir, resolveLocalPrincipal, type MextConfig } from "../config.ts"
+import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "../mcp/constants.ts"
 import { startMcpHttpServer } from "../mcp/http.ts"
 import { mcpInstallText } from "../mcp/install.ts"
@@ -90,10 +91,12 @@ export function parseMcpArgs(argv: readonly string[]): McpArgs | string {
 async function http(args: McpArgs, io: CliIo): Promise<number> {
   let server: Awaited<ReturnType<typeof startMcpHttpServer>>
   try {
+    const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
     const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
     server = await startMcpHttpServer({
       registry,
+      instrumentation,
       ...(config.app ? { app: config.app } : {}),
       ...(config.auth ? { auth: config.auth } : {}),
       ...(config.tools ? { tools: config.tools } : {}),
@@ -126,11 +129,13 @@ async function stdio(io: CliIo): Promise<number> {
   const redirect = io.stdout === process.stdout ? redirectStdout() : undefined
   const wire = redirect?.wire ?? writerStream(io.stdout)
   try {
+    const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
     const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
     const principal = await resolveLocalPrincipal(config)
     const server = serveMcpStdio({
       registry,
+      instrumentation,
       principal,
       ...(config.app ? { app: config.app } : {}),
       ...(config.tools ? { tools: config.tools } : {}),

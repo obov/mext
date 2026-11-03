@@ -305,7 +305,7 @@ stdio
 해당 없음      헤더 검증 · Origin · 바인딩 · Authorization
 ```
 
-미구현: 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry (§11).
+사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry (§11).
 
 help 탐색. `command: "help"` + `args.target`.
 
@@ -399,11 +399,13 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 
 ## 11. 관측
 
-미구현: `instrumentation.ts` (프로젝트 루트, 선택). Next.js `instrumentation.ts` 와 같은 역할.
+`instrumentation.ts` (프로젝트 루트, 선택). Next.js `instrumentation.ts` 와 같은 역할.
 
 ```ts
 export function register() {}                 // 프로세스당 1회, 첫 명령어 실행 전 (dev · start · mext run · stdio)
 export function onCommandError(error, info) {} // 핸들러 오류. info = { command, transport, principal: { id, kind } }
 ```
 
-미구현: span = `@opentelemetry/api` (선택 peer) 가 있으면 명령어 실행마다 `mext.command <id>`. 속성 `mext.command.id` · `mext.transport` (http · stdio · local) · `mext.principal.kind`. 인자 · 결과 · 토큰은 기록하지 않는다. 없으면 no-op. OpenTelemetry SDK 설정은 `register()` 에서 도입 프로젝트가 한다.
+register 는 설정 · 명령어 모듈 import 전에 await. 핸들러 오류 = 핸들러가 던진 MextError 외 예외 (응답 `EXECUTION_ERROR`). 검증 · 권한 등 MextError · 취소 · MRTR 입력 대기는 보고하지 않는다. onCommandError 는 응답 전에 await, 그 자체의 예외는 stderr 출력만 (응답 불변).
+span = `@opentelemetry/api` (선택 peer) 가 있으면 명령어 실행마다 `mext.command <id>`. 속성 `mext.command.id` · `mext.transport` (http · stdio · local) · `mext.principal.kind`. 인자 · 결과 · 토큰은 기록하지 않는다. 없으면 no-op. OpenTelemetry SDK 설정은 `register()` 에서 도입 프로젝트가 한다.
+실패 span = status ERROR + `mext.error.code` (MextError code · `EXECUTION_ERROR`). exception 이벤트는 핸들러 오류만. MCP `params._meta` 의 `traceparent` · `tracestate` = 부모 trace context (등록된 propagator 로 해석).

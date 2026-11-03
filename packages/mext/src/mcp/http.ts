@@ -6,6 +6,7 @@ import { isMextError, type MextError } from "../errors.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
+import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "./server.ts"
 
@@ -45,6 +46,8 @@ export interface McpHttpOptions {
   requestStateKey?: McpCoreOptions["requestStateKey"]
   /** 주기 progress 간격 (ms). McpCoreOptions.progressInterval */
   progressInterval?: number
+  /** loadInstrumentation 결과 (onCommandError · span, transport = "http") */
+  instrumentation?: Instrumentation
   /**
    * OAuth 보호 자원 메타데이터 (RFC 9728). 지정하면 GET /.well-known/oauth-protected-resource/mcp ·
    * /.well-known/oauth-protected-resource 응답, 401 의 WWW-Authenticate 에 resource_metadata.
@@ -82,6 +85,8 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
     ...(options.name ? { name: options.name } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
+    ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
+    transport: "http",
   })
   const onerror = options.onerror
   const report = (error: unknown) => {

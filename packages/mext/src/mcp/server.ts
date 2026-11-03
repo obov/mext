@@ -10,6 +10,7 @@ import {
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server"
 import type { MextApp, ProgressUpdate } from "../command.ts"
+import type { Instrumentation, Transport } from "../instrumentation.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
@@ -47,6 +48,10 @@ export interface McpCoreOptions {
   requestStateKey?: string | Uint8Array
   /** 주기 progress 간격 (ms). 기본 PROGRESS_INTERVAL_MS, 0 = 끔 */
   progressInterval?: number
+  /** loadInstrumentation 결과 (onCommandError · span) */
+  instrumentation?: Instrumentation
+  /** onCommandError · span 의 transport. HTTP · stdio 어댑터가 지정 */
+  transport?: Transport
 }
 
 /**
@@ -100,6 +105,8 @@ async function runTool(
       app,
       tools,
       input: { ...inputRound(ctx), signer },
+      ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier(ctx) } : {}),
+      ...(options.transport ? { transport: options.transport } : {}),
     })
     return result as CallToolResult | InputRequiredResult
   } finally {
@@ -117,6 +124,17 @@ function inputRound(ctx: ServerContext): InputRound {
     ...(ctx.mcpReq.inputResponses ? { inputResponses: ctx.mcpReq.inputResponses } : {}),
     ...(typeof state === "string" ? { requestState: state } : {}),
   }
+}
+
+/** D6: params._meta 의 W3C trace context (traceparent · tracestate · baggage). 등록된 propagator 가 해석 */
+function traceCarrier(ctx: ServerContext): Record<string, string> | undefined {
+  const meta = ctx.mcpReq._meta as Record<string, unknown> | undefined
+  let carrier: Record<string, string> | undefined
+  for (const key of ["traceparent", "tracestate", "baggage"]) {
+    const value = meta?.[key]
+    if (typeof value === "string") (carrier ??= {})[key] = value
+  }
+  return carrier
 }
 
 /** elicitation.form 선언 또는 mode 없는 elicitation: {} (SDK 와 같은 해석). 2025 레거시 요청 = envelope 없음 → false */

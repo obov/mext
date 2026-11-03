@@ -2,6 +2,7 @@ import * as z from "zod"
 import type { Ask, AskRequest, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
 import { parentNamespace } from "./ids.ts"
+import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { hasScope, type Principal } from "./principal.ts"
 import { resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
 import { closest } from "./suggest.ts"
@@ -24,6 +25,12 @@ export interface InvokeOptions {
   app?: MextApp
   /** readOnly 명령어만 허용 (split 의 query 도구). 그 외 = PERMISSION_DENIED */
   readOnly?: boolean
+  /** loadInstrumentation 결과. onCommandError · mext.command span. 기본 = 없음 */
+  instrumentation?: Instrumentation
+  /** 실행 어댑터 (onCommandError · span 속성). 기본 "local" */
+  transport?: Transport
+  /** W3C trace context carrier (MCP params._meta 의 traceparent · tracestate). span 의 부모 */
+  traceContext?: Record<string, unknown>
 }
 
 export interface InvokeResult {
@@ -35,7 +42,8 @@ export interface InvokeResult {
 /**
  * 어댑터 공통 실행기: ID 해석 (별칭 포함) → 권한 → Zod safeParse 1회 → 확인 (requiresConfirmation) → execute.
  * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · INPUT_UNAVAILABLE · INPUT_DECLINED).
- * 핸들러 예외는 그대로 전파.
+ * 핸들러 예외는 그대로 전파 (instrumentation 있으면 onCommandError 보고 후).
+ * instrumentation.otel 있으면 findCommand 뒤 전체를 `mext.command <id>` span 으로 감싼다.
  */
 export async function invoke(
   registry: Registry,
@@ -44,18 +52,25 @@ export async function invoke(
   options: InvokeOptions,
 ): Promise<InvokeResult> {
   const entry = findCommand(registry, id)
-  authorize(entry, options.principal, { readOnly: options.readOnly })
-  const input = await parseInput(entry, rawInput)
-  const ctx = createContext(entry, options)
-  ctx.signal.throwIfAborted()
-  if (entry.command.requiresConfirmation) {
-    // 확인은 ctx.ask 경유 (CLI = 프롬프트 · --yes, MCP = MRTR). ask 미주입 = INPUT_UNAVAILABLE
-    const confirmed = await ctx.ask({ kind: "confirm", message: confirmationMessage(entry, input) })
-    if (!confirmed) throw inputDeclined(entry.id, "confirm")
+  return observeCommand(entry.id, options, () => options.signal, async () => {
+    authorize(entry, options.principal, { readOnly: options.readOnly })
+    const input = await parseInput(entry, rawInput)
+    const ctx = createContext(entry, options)
     ctx.signal.throwIfAborted()
-  }
-  const value = await entry.command.execute(input, ctx)
-  return { command: entry.id, value }
+    if (entry.command.requiresConfirmation) {
+      // 확인은 ctx.ask 경유 (CLI = 프롬프트 · --yes, MCP = MRTR). ask 미주입 = INPUT_UNAVAILABLE
+      const confirmed = await ctx.ask({ kind: "confirm", message: confirmationMessage(entry, input) })
+      if (!confirmed) throw inputDeclined(entry.id, "confirm")
+      ctx.signal.throwIfAborted()
+    }
+    try {
+      const value = await entry.command.execute(input, ctx)
+      return { command: entry.id, value }
+    } catch (error) {
+      await reportCommandError(error, entry.id, options, ctx.signal)
+      throw error
+    }
+  })
 }
 
 /** ID · 별칭 → 명령어. 없으면 UNKNOWN_COMMAND (suggested · usage) */

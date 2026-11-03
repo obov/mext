@@ -2,6 +2,7 @@ import type { ProgressUpdate } from "../command.ts"
 import { createApp, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
 import { MextError } from "../errors.ts"
 import { isSegment } from "../ids.ts"
+import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { authorize, findCommand, invoke, type AskHandler } from "../invoke.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import { help } from "../mcp/help.ts"
@@ -42,6 +43,8 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
 
   const lines = createLineReader(io)
   try {
+    // instrumentation.ts register() = 설정 · 명령어 모듈 import 전 (프로세스당 1회)
+    const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
     const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
     assertCliConvertible(registry)
@@ -98,6 +101,8 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
         progress: (update) => io.stderr.write(formatProgress(update)),
         ask: askHandler(io, lines, yes, controller.signal),
         app,
+        instrumentation,
+        transport: "local",
       })
       if (controller.signal.aborted) throw new CliInterrupted()
       io.stdout.write(json ? formatJson(result.value) : formatResult(result.value))
