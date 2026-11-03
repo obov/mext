@@ -115,6 +115,14 @@ describe("로컬 bin 실행 (node .mext/bin.js)", () => {
     assert.match(unknown.stderr, /Did you mean: lb files count/)
   })
 
+  test("CLI 필드 = mext run 과 같은 Zod 분석 (intersection = JSON 문자열)", async () => {
+    const r = await lb(["merge", "--opts", '{"a":"x","b":"y"}'])
+    assert.equal(r.code, 0, r.stderr)
+    assert.equal(r.stdout, "x+y\n")
+    const dotted = await lb(["merge", "--opts.a", "x", "--opts.b", "y"])
+    assert.equal(dotted.code, 2, dotted.stderr)
+  })
+
   test("CommandError + cli.errors (cli-errors.js) = exit 3 · details", async () => {
     const r = await lb(["submit", "--tasks", "a", "--tasks", "b:1"])
     assert.equal(r.code, 3, r.stderr)

@@ -1,6 +1,5 @@
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { cliSpecFromJsonSchema, defineCliSpec } from "./cli/args.ts"
 import { table } from "./cli/help.ts"
 import { resolveIo, type CliIo } from "./cli/io.ts"
 import { EXIT, type CliErrorFormatter } from "./cli/output.ts"
@@ -53,7 +52,7 @@ export async function mainLocalBin(dir: string | URL, options: LocalBinOptions):
   process.stdout.write("", () => process.stderr.write("", () => process.exit(code)))
 }
 
-/** .mext/ → 로컬 실행 코어 입력. CLI 필드 = manifest 입력 스키마 (JSON Schema) 분석 (고객 CLI 와 같음) */
+/** .mext/ → 로컬 실행 코어 입력. CLI 필드 = 번들된 명령어의 Zod 입력 분석 (mext run 과 같음) */
 function buildSource(dir: string | URL, options: LocalBinOptions): LocalRunSource {
   return {
     prog: options.bin,
@@ -61,9 +60,6 @@ function buildSource(dir: string | URL, options: LocalBinOptions): LocalRunSourc
     async load(setFormatter) {
       const build = await loadBuild(dir)
       if (options.errors !== undefined) setFormatter(await loadFormatter(dir, options.errors))
-      for (const entry of build.registry.commands.values()) {
-        defineCliSpec(entry, cliSpecFromJsonSchema(entry.inputSchema, entry.command.positional))
-      }
       return { instrumentation: build.instrumentation, config: build.config, registry: build.registry }
     },
   }

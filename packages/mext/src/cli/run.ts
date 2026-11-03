@@ -5,9 +5,9 @@ import { loadProjectInstrumentation, type Instrumentation } from "../instrumenta
 import { authorize, findCommand, invoke, type AskHandler } from "../invoke.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import { help } from "../mcp/help.ts"
-import { resolveCommand, type RegisteredCommand, type Registry } from "../registry.ts"
+import { loadCommand, resolveCommand, type RegisteredCommand, type Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
-import { analyzeInput, assertCliConvertible, coerceValue, parseArgs } from "./args.ts"
+import { analyzeInput, assertCliConvertible, coerceValue, defineCliSpec, parseArgs } from "./args.ts"
 import { cliPath, renderHelp } from "./help.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
 import {
@@ -103,6 +103,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
       const targetTokens = rest.slice(1).filter((t) => !t.startsWith("-"))
       const { id, consumed } = resolvePath(registry, targetTokens)
       if (consumed < targetTokens.length) throw unknownAt(registry, id, targetTokens.slice(consumed))
+      await prepareCliSpec(resolveCommand(registry, id))
       return printHelp(registry, id, io, prog, json, config.tools, source.footer)
     }
 
@@ -117,6 +118,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
       throw unknownAt(registry, id, rest.slice(consumed))
     }
 
+    await prepareCliSpec(entry)
     const help = lead.help || beforeDashDash.includes("--help") || beforeDashDash.includes("-h")
     if (help) return printHelp(registry, id, io, prog, json, config.tools, source.footer)
 
@@ -166,6 +168,16 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
   } finally {
     lines.close()
   }
+}
+
+/**
+ * lazy Registry (로컬 bin 의 .mext/) 명령어 = 모듈 로드 후 Zod 입력 분석으로 CLI 필드 지정 (mext run 과 같은 파서).
+ * 대상 명령어 하나만 로드. eager Registry (mext run) = 그대로
+ */
+async function prepareCliSpec(entry: RegisteredCommand | undefined): Promise<void> {
+  if (!entry?.load) return
+  const command = await loadCommand(entry)
+  defineCliSpec(entry, analyzeInput(command.input, entry.inputSchema, entry.command.positional).spec)
 }
 
 /** 앞쪽 경로 토큰 → 가장 긴 네임스페이스 · 명령어 (별칭 포함) ID */
