@@ -2,6 +2,15 @@ import { isMextError, MextError } from "../errors.ts"
 import { invoke, type InvokeOptions } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { formatHelp, help, HELP_COMMAND } from "./help.ts"
+import {
+  createAskSession,
+  hasPending,
+  inputRequiredResult,
+  type InputRequiredResult,
+  type InputRound,
+  type RequestStateBinding,
+  type RequestStateSigner,
+} from "./mrtr.ts"
 
 /**
  * MCP 어댑터의 transport 무관 부분: dispatcher 도구 정의 · tools/call 실행 · help · 오류 → 결과 변환.
@@ -101,18 +110,27 @@ export function findDispatcherTool(tools: readonly DispatcherTool[], name: strin
 export interface DispatchOptions extends Omit<InvokeOptions, "readOnly"> {
   /** help 의 tool 표시용. dispatcherTools 결과 */
   tools?: readonly DispatcherTool[]
+  /**
+   * MRTR (MCP 2026-07-28). 지정하면 ctx.ask = InputRequiredResult 반환 · 재시도의 inputResponses 로 resolve
+   * (ask 옵션 무시). requiresConfirmation 확인도 이 경로
+   */
+  input?: InputRound & { signer: RequestStateSigner }
 }
+
+/** tools/call 결과: 완료 (CallToolResult 형태) 또는 입력 요청 (InputRequiredResult) */
+export type DispatchResult = ToolCallResult | InputRequiredResult
 
 /**
  * dispatcher 도구 호출: { command, args } → help 또는 invoke.
  * MextError · 핸들러 예외는 isError 결과로 (throw 하지 않음). 인증 (UNAUTHENTICATED → 401) 은 transport 몫.
+ * options.input 이 있으면 ctx.ask 가 InputRequiredResult 를 돌려준다 (mrtr.ts).
  */
 export async function callDispatcher(
   registry: Registry,
   tool: DispatcherTool,
   rawArguments: unknown,
   options: DispatchOptions,
-): Promise<ToolCallResult> {
+): Promise<DispatchResult> {
   try {
     const { command, args } = parseDispatcherArguments(tool, rawArguments)
     if (command === HELP_COMMAND) {
@@ -128,12 +146,74 @@ export async function callDispatcher(
       const value = help(registry, target, toolFor ? { toolFor } : {})
       return { content: [{ type: "text", text: formatHelp(value, tool.name) }], structuredContent: value }
     }
-    const result = await invoke(registry, command, args, { ...options, readOnly: tool.readOnly })
+    const { input, tools: _tools, ...invokeOptions } = options
+    const result = input
+      ? await invokeRound(registry, tool, command, args, invokeOptions, input)
+      : await invoke(registry, command, args, { ...invokeOptions, readOnly: tool.readOnly })
+    if ("resultType" in result) return result
     const value = result.value === undefined ? null : result.value
     return { content: [{ type: "text", text: stringify(value) }], structuredContent: value }
   } catch (error) {
     return errorResult(error)
   }
+}
+
+/**
+ * MRTR 한 라운드: requestState 검증 → ask 세션으로 invoke. 답 없는 ask 가 있으면 (핸들러가 오류를 삼켜도)
+ * 결과를 버리고 InputRequiredResult. elicitation 미선언 클라이언트 = ask 미주입 (INPUT_UNAVAILABLE)
+ */
+async function invokeRound(
+  registry: Registry,
+  tool: DispatcherTool,
+  command: string,
+  args: unknown,
+  options: Omit<InvokeOptions, "readOnly">,
+  input: NonNullable<DispatchOptions["input"]>,
+): Promise<{ command: string; value: unknown } | InputRequiredResult> {
+  const { ask: _ask, ...rest } = options
+  if (!input.elicitation) return invoke(registry, command, args, { ...rest, readOnly: tool.readOnly })
+  const binding: RequestStateBinding = {
+    principal: `${options.principal.kind}:${options.principal.id}`,
+    tool: tool.name,
+    command,
+    args: args ?? {},
+  }
+  let answers: Record<string, unknown> = { ...input.inputResponses }
+  if (input.requestState !== undefined) {
+    const prior = input.signer.verify(input.requestState, binding)
+    if (!prior) throw invalidRequestState(tool, command)
+    answers = { ...answers, ...prior }
+  }
+  const session = createAskSession(answers)
+  const signal = options.signal ? AbortSignal.any([options.signal, session.signal]) : session.signal
+  try {
+    const result = await invoke(registry, command, args, { ...rest, signal, ask: session.ask, readOnly: tool.readOnly })
+    return hasPending(session) ? inputRequiredResult(session, input.signer, binding) : result
+  } catch (error) {
+    if (hasPending(session)) return inputRequiredResult(session, input.signer, binding)
+    throw error
+  }
+}
+
+/** 서명 · 만료 · 바인딩 검증 실패한 requestState. 처음부터 다시 호출하도록 안내 */
+function invalidRequestState(tool: DispatcherTool, command: string): MextError<"INVALID_ARGUMENT"> {
+  return new MextError(
+    "INVALID_ARGUMENT",
+    `Invalid arguments for ${command}: requestState is invalid or expired. Call ${tool.name} again without requestState and inputResponses.`,
+    {
+      command,
+      missing_fields: [],
+      issues: [
+        {
+          path: "requestState",
+          code: "invalid_request_state",
+          message: "requestState failed verification (tampered, expired, or for a different call or server key)",
+        },
+      ],
+      expected_schema: tool.inputSchema,
+      examples: [],
+    },
+  )
 }
 
 /** 오류 → isError 결과. MextError = toJSON, 그 외 = EXECUTION_ERROR */

@@ -1,21 +1,29 @@
 import {
+  CLIENT_CAPABILITIES_META_KEY,
   McpServer,
   type AuthInfo,
   type CallToolResult,
+  type InputRequiredResult,
   type McpRequestContext,
   type McpServerFactory,
   type ServerContext,
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server"
 import type { MextApp, ProgressUpdate } from "../command.ts"
-import type { AskHandler } from "../invoke.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
+import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
 
 /** tools/list · server/discover 캐시 힌트. 도구 정의는 principal 과 무관하게 고정 → public */
 export const TOOLS_LIST_CACHE = { ttlMs: 300_000, cacheScope: "public" } as const
+
+/**
+ * progressToken 있는 요청의 주기 progress 간격 (ms). 마지막 알림 후 이 시간 동안 알림이 없으면 보낸다.
+ * TS SDK 클라이언트 기본 타임아웃 60초 · 프록시 유휴 타임아웃 (보통 60초) 보다 충분히 짧게
+ */
+export const PROGRESS_INTERVAL_MS = 15_000
 
 export interface McpCoreOptions {
   registry: Registry
@@ -33,9 +41,12 @@ export interface McpCoreOptions {
    */
   principal?: Principal | ((ctx: McpRequestContext) => Principal)
   /**
-   * ctx.ask 구현 주입 지점 (8단계 MRTR). 기본 = 미주입 → ctx.ask 호출 시 INPUT_UNAVAILABLE
+   * MRTR requestState 서명 키 (HMAC-SHA256, 32바이트 이상). requestState 는 2번째 이후 ctx.ask 에서만 쓴다.
+   * 기본 = 프로세스별 임의 키. 여러 인스턴스 · 재시작을 넘는 재시도에는 공유 키를 지정한다
    */
-  ask?: (call: { ctx: ServerContext; principal: Principal }) => AskHandler | undefined
+  requestStateKey?: string | Uint8Array
+  /** 주기 progress 간격 (ms). 기본 PROGRESS_INTERVAL_MS, 0 = 끔 */
+  progressInterval?: number
 }
 
 /**
@@ -46,6 +57,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
   const tools = dispatcherTools(options.registry, options.tools ?? "execute")
   const getApp = memoizeApp(options.app)
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
+  const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
   return (requestContext) => {
     const principal = resolvePrincipal(options.principal, requestContext)
     const server = new McpServer(serverInfo, {
@@ -61,7 +73,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
           inputSchema: passthroughSchema(tool.inputSchema),
           annotations: tool.annotations,
         },
-        (args, ctx) => runTool(options, tools, tool, args, ctx, principal, getApp),
+        (args, ctx) => runTool(options, tools, tool, args, ctx, principal, getApp, signer),
       )
     }
     return server
@@ -76,34 +88,84 @@ async function runTool(
   ctx: ServerContext,
   principal: Principal,
   getApp: () => Promise<MextApp>,
-): Promise<CallToolResult> {
-  const app = await getApp()
-  const ask = options.ask?.({ ctx, principal })
-  const result = await callDispatcher(options.registry, tool, args, {
-    principal,
-    signal: ctx.mcpReq.signal,
-    progress: progressReporter(ctx),
-    app,
-    tools,
-    ...(ask ? { ask } : {}),
-  })
-  return result as CallToolResult
+  signer: RequestStateSigner,
+): Promise<CallToolResult | InputRequiredResult> {
+  const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
+  try {
+    const app = await getApp()
+    const result = await callDispatcher(options.registry, tool, args, {
+      principal,
+      signal: ctx.mcpReq.signal,
+      ...(progress ? { progress: progress.report } : {}),
+      app,
+      tools,
+      input: { ...inputRound(ctx), signer },
+    })
+    return result as CallToolResult | InputRequiredResult
+  } finally {
+    progress?.stop()
+  }
+}
+
+/** 요청의 MRTR 입력: elicitation (form) 선언 · inputResponses · requestState (SDK 가 params 에서 분리) */
+function inputRound(ctx: ServerContext): InputRound {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined
+  const capabilities = envelope?.[CLIENT_CAPABILITIES_META_KEY] as { elicitation?: unknown } | undefined
+  const state = ctx.mcpReq.requestState()
+  return {
+    elicitation: declaresFormElicitation(capabilities?.elicitation),
+    ...(ctx.mcpReq.inputResponses ? { inputResponses: ctx.mcpReq.inputResponses } : {}),
+    ...(typeof state === "string" ? { requestState: state } : {}),
+  }
+}
+
+/** elicitation.form 선언 또는 mode 없는 elicitation: {} (SDK 와 같은 해석). 2025 레거시 요청 = envelope 없음 → false */
+function declaresFormElicitation(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false
+  const modes = value as { form?: unknown; url?: unknown }
+  return modes.form !== undefined || modes.url === undefined
 }
 
 /**
- * ctx.progress → notifications/progress. 요청에 progressToken 이 있을 때만 (없으면 무시).
+ * ctx.progress → notifications/progress. 요청에 progressToken 이 있을 때만 (없으면 undefined = 무시).
  * HTTP 는 progressToken 이 있는 요청을 SSE 로 응답하므로 알림이 스트림으로 간다.
+ * 주기 progress: 마지막 알림 후 intervalMs 동안 알림이 없으면 마지막 total · message 를 다시 보낸다 (keepalive).
+ * progress 값은 항상 증가 (사양 MUST): 증가하지 않는 값 · keepalive 는 직전 값에 아주 작은 값을 더한다.
  */
-function progressReporter(ctx: ServerContext): ((update: ProgressUpdate) => void) | undefined {
+function progressReporter(
+  ctx: ServerContext,
+  intervalMs: number,
+): { report: (update: ProgressUpdate) => void; stop: () => void } | undefined {
   const token = ctx.mcpReq._meta?.progressToken
   if (token === undefined) return undefined
-  return (update) => {
-    if (ctx.mcpReq.signal.aborted) return
-    const params: Record<string, unknown> = { progressToken: token, progress: update.progress }
-    if (update.total !== undefined) params.total = update.total
-    if (update.message !== undefined) params.message = update.message
-    void ctx.mcpReq.notify({ method: "notifications/progress", params }).catch(() => {})
+  let last: ProgressUpdate | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  const schedule = () => {
+    if (timer !== undefined) clearTimeout(timer)
+    if (intervalMs > 0 && !stopped) timer = setTimeout(() => report({ ...(last ?? { progress: 0 }) }), intervalMs)
   }
+  const report = (update: ProgressUpdate) => {
+    if (stopped || ctx.mcpReq.signal.aborted) return
+    const progress = last === undefined || update.progress > last.progress ? update.progress : increase(last.progress)
+    last = { progress, ...(update.total !== undefined ? { total: update.total } : {}), ...(update.message !== undefined ? { message: update.message } : {}) }
+    const params: Record<string, unknown> = { progressToken: token, ...last }
+    void ctx.mcpReq.notify({ method: "notifications/progress", params }).catch(() => {})
+    schedule()
+  }
+  schedule()
+  return {
+    report,
+    stop() {
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+    },
+  }
+}
+
+/** 직전 값보다 큰 가장 가까운 값 (표시에는 드러나지 않는 크기) */
+function increase(value: number): number {
+  return value + Math.max(Math.abs(value), 1) * 1e-9
 }
 
 /* principal 은 SDK 의 pass-through authInfo 로 transport → factory 에 전달 */

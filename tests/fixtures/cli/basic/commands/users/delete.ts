@@ -8,8 +8,7 @@ export default defineCommand({
   requiresConfirmation: true,
   scopes: ["users:write"],
   positional: ["id"],
-  async execute({ id }, ctx) {
-    const ok = await ctx.ask({ kind: "confirm", message: `Delete ${id}?` })
-    return ok ? { deleted: id } : { deleted: null }
+  async execute({ id }) {
+    return { deleted: id }
   },
 })

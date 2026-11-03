@@ -238,7 +238,7 @@ discover       server/discover 구현
 목록           tools/list 에 ttlMs · cacheScope, 정렬 순서 고정
 ```
 
-미구현: 보안
+보안
 
 ```text
 Origin         존재하고 허용 목록 밖이면 403
@@ -281,7 +281,7 @@ split              query (readOnly 명령어 · help, readOnlyHint: true) + muta
 dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
 
 2025-11-25 이하 클라이언트 요청은 SDK `isLegacyRequest` 로 판별해 stateless 로 응답한다.
-미구현: tasks 확장 미사용. 오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
+tasks 확장 미사용. 오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
 
 ## 7. Skill
 

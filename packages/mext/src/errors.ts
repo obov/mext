@@ -39,6 +39,7 @@ export type MextErrorCode =
   | "UNAUTHENTICATED"
   | "PERMISSION_DENIED"
   | "INPUT_UNAVAILABLE"
+  | "INPUT_DECLINED"
 
 export interface ArgumentIssue {
   /** 점 구분 경로. "" = 입력 전체 */
@@ -78,6 +79,11 @@ export interface MextErrorDetails {
   INPUT_UNAVAILABLE: {
     command: string
   }
+  /** ctx.ask 거절 · 취소. confirm = requiresConfirmation 확인 거절 (실행 안 함), input = 입력 요청 거절 */
+  INPUT_DECLINED: {
+    command: string
+    kind: "confirm" | "input"
+  }
 }
 
 /** 구조화 오류. 어댑터는 code 로 분기하고 toJSON() 을 응답 본문으로 쓴다 */
@@ -105,4 +111,11 @@ export function isMextError<C extends MextErrorCode>(error: unknown, code?: C): 
 export function unauthenticated(reason: MextErrorDetails["UNAUTHENTICATED"]["reason"]): MextError<"UNAUTHENTICATED"> {
   const message = reason === "missing_token" ? "Authentication required." : "Invalid authentication token."
   return new MextError("UNAUTHENTICATED", message, { reason })
+}
+
+/** ctx.ask 거절. AskHandler 가 input 요청 거절 · 취소에 던진다. invoke 는 requiresConfirmation 확인 거절에 던진다 */
+export function inputDeclined(command: string, kind: "confirm" | "input"): MextError<"INPUT_DECLINED"> {
+  const message =
+    kind === "confirm" ? `${command} was not confirmed and did not run.` : `${command} requested input, but it was declined.`
+  return new MextError("INPUT_DECLINED", message, { command, kind })
 }

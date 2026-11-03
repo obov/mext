@@ -156,9 +156,11 @@ test("--yes = 확인 요청 승인 (명령어 앞 · 뒤 모두)", async () => {
 test("TTY: confirm 프롬프트 (stderr) · 입력 요청은 스키마 모양으로 변환", async () => {
   const yes = await mext(["run", "users", "delete", "u1", "--json"], { isTTY: true, input: "y\n" })
   assert.deepEqual(json(yes.stdout), { deleted: "u1" })
-  assert.equal(yes.stderr, "Delete u1? [y/N] ")
+  assert.equal(yes.stderr, 'Run users.delete with {"id":"u1"}? This command is destructive. [y/N] ')
   const no = await mext(["run", "users", "delete", "u1", "--json"], { isTTY: true, input: "\n" })
-  assert.deepEqual(json(no.stdout), { deleted: null })
+  assert.equal(no.code, 1)
+  assert.equal(no.stdout, "")
+  assert.match(no.stderr, /"code": ?"INPUT_DECLINED"/)
   const ask = await mext(["run", "jobs", "run", "ask", "--json"], { isTTY: true, input: "Ada\n36\n" })
   assert.equal(ask.code, 0)
   assert.deepEqual(json(ask.stdout), { name: "Ada", age: 36 })

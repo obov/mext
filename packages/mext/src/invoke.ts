@@ -1,6 +1,6 @@
 import * as z from "zod"
 import type { Ask, AskRequest, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
-import { MextError, type ArgumentIssue } from "./errors.ts"
+import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
 import { parentNamespace } from "./ids.ts"
 import { hasScope, type Principal } from "./principal.ts"
 import { resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
@@ -33,8 +33,9 @@ export interface InvokeResult {
 }
 
 /**
- * 어댑터 공통 실행기: ID 해석 (별칭 포함) → 권한 → Zod safeParse 1회 → execute.
- * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT). 핸들러 예외는 그대로 전파.
+ * 어댑터 공통 실행기: ID 해석 (별칭 포함) → 권한 → Zod safeParse 1회 → 확인 (requiresConfirmation) → execute.
+ * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · INPUT_UNAVAILABLE · INPUT_DECLINED).
+ * 핸들러 예외는 그대로 전파.
  */
 export async function invoke(
   registry: Registry,
@@ -47,6 +48,12 @@ export async function invoke(
   const input = await parseInput(entry, rawInput)
   const ctx = createContext(entry, options)
   ctx.signal.throwIfAborted()
+  if (entry.command.requiresConfirmation) {
+    // 확인은 ctx.ask 경유 (CLI = 프롬프트 · --yes, MCP = MRTR). ask 미주입 = INPUT_UNAVAILABLE
+    const confirmed = await ctx.ask({ kind: "confirm", message: confirmationMessage(entry, input) })
+    if (!confirmed) throw inputDeclined(entry.id, "confirm")
+    ctx.signal.throwIfAborted()
+  }
   const value = await entry.command.execute(input, ctx)
   return { command: entry.id, value }
 }
@@ -129,6 +136,17 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions):
     ask: ask as Ask,
     app: options.app ?? ({} as MextApp),
   }
+}
+
+/** requiresConfirmation 확인 문구. 검증된 입력을 포함 (무엇을 승인하는지) */
+export function confirmationMessage(entry: RegisteredCommand, input: unknown): string {
+  let args: string
+  try {
+    args = JSON.stringify(input) ?? "{}"
+  } catch {
+    args = "{}"
+  }
+  return `Run ${entry.id} with ${args}?${entry.command.destructive ? " This command is destructive." : ""}`
 }
 
 function invalidArgument(

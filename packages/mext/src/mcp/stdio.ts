@@ -24,8 +24,10 @@ export interface McpStdioOptions {
   stdout?: Writable
   /** 응답에 영향 없는 오류 보고 (SDK 내부 오류 · 깨진 메시지) */
   onerror?: (error: Error) => void
-  /** ctx.ask 주입 지점 (8단계) */
-  ask?: McpCoreOptions["ask"]
+  /** MRTR requestState 서명 키 (createMcpServerFactory 와 같음) */
+  requestStateKey?: McpCoreOptions["requestStateKey"]
+  /** 주기 progress 간격 (ms). 0 = 끔 */
+  progressInterval?: number
 }
 
 export interface McpStdioServer {
@@ -46,7 +48,8 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.app ? { app: options.app } : {}),
     ...(options.tools ? { tools: options.tools } : {}),
     ...(options.name ? { name: options.name } : {}),
-    ...(options.ask ? { ask: options.ask } : {}),
+    ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
+    ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
   })
   const transport = new StdioServerTransport(options.stdin, options.stdout)
   let resolveClosed!: () => void

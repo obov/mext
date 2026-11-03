@@ -115,7 +115,7 @@ function commandHelp(entry: RegisteredCommand, options: HelpOptions): CommandHel
   const c = entry.command
   const errors = ["INVALID_ARGUMENT"]
   if (!c.readOnly || c.scopes.length > 0) errors.push("UNAUTHENTICATED", "PERMISSION_DENIED")
-  if (c.requiresConfirmation) errors.push("INPUT_UNAVAILABLE")
+  if (c.requiresConfirmation) errors.push("INPUT_UNAVAILABLE", "INPUT_DECLINED")
   const out: CommandHelp = { kind: "command", ...meta, errors }
   const tool = options.toolFor?.(entry)
   if (tool !== undefined) out.tool = tool

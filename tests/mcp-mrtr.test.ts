@@ -1,0 +1,325 @@
+import { after, before, describe, test } from "node:test"
+import assert from "node:assert/strict"
+import { join } from "node:path"
+import {
+  createRequestStateSigner,
+  invoke,
+  isMextError,
+  loadRegistry,
+  startMcpHttpServer,
+  unauthenticated,
+  type McpHttpServer,
+  type Principal,
+  type Registry,
+} from "@obov/mext"
+import { state } from "./fixtures/mrtr/state.ts"
+
+const VERSION = "2026-07-28"
+const commandsDir = join(import.meta.dirname, "fixtures/mrtr/commands")
+
+let registry: Registry
+before(async () => {
+  registry = await loadRegistry(commandsDir)
+})
+
+const TOKENS: Record<string, Principal> = {
+  admin: { id: "user_admin", kind: "token", scopes: ["*"] },
+  other: { id: "user_other", kind: "token", scopes: ["*"] },
+}
+
+function bearerAuth({ authorization }: { authorization: string | undefined }): Principal {
+  const principal = TOKENS[(authorization ?? "").replace(/^Bearer\s+/i, "")]
+  if (!principal) throw unauthenticated(authorization ? "invalid_token" : "missing_token")
+  return principal
+}
+
+interface CallOptions {
+  token?: string
+  /** 요청 _meta 의 clientCapabilities. 기본 = elicitation 선언 */
+  capabilities?: Record<string, unknown>
+  progressToken?: string
+  inputResponses?: Record<string, unknown>
+  requestState?: string
+  signal?: AbortSignal
+}
+
+let nextId = 1
+
+/** 2026-07-28 tools/call (execute). 재시도 = 같은 arguments + inputResponses · requestState, 새 id */
+function post(url: string, args: { command: string; args?: Record<string, unknown> }, options: CallOptions = {}) {
+  const meta: Record<string, unknown> = {
+    "io.modelcontextprotocol/protocolVersion": VERSION,
+    "io.modelcontextprotocol/clientCapabilities": options.capabilities ?? { elicitation: {} },
+  }
+  if (options.progressToken !== undefined) meta.progressToken = options.progressToken
+  const params: Record<string, unknown> = { name: "execute", arguments: args, _meta: meta }
+  if (options.inputResponses) params.inputResponses = options.inputResponses
+  if (options.requestState !== undefined) params.requestState = options.requestState
+  return fetch(url, {
+    method: "POST",
+    ...(options.signal ? { signal: options.signal } : {}),
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": VERSION,
+      "Mcp-Method": "tools/call",
+      "Mcp-Name": "execute",
+      "Mcp-Param-Command": args.command,
+      Authorization: `Bearer ${options.token ?? "admin"}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params }),
+  })
+}
+
+interface Result {
+  resultType?: string
+  inputRequests?: Record<string, { method: string; params: { mode: string; message: string; requestedSchema: any } }>
+  requestState?: string
+  structuredContent?: any
+  isError?: boolean
+}
+
+async function call(url: string, args: { command: string; args?: Record<string, unknown> }, options: CallOptions = {}) {
+  const res = await post(url, args, options)
+  assert.equal(res.status, 200, await res.clone().text())
+  const body = (await readRpc(res)) as { result?: Result; error?: unknown }
+  assert.ok(body.result, JSON.stringify(body))
+  return body.result
+}
+
+function errorOf(result: Result): { code: string; [key: string]: unknown } {
+  assert.equal(result.isError, true, JSON.stringify(result))
+  return result.structuredContent.error
+}
+
+const ACCEPT = { action: "accept", content: { confirm: true } }
+
+describe("MRTR (ctx.ask · requiresConfirmation)", () => {
+  let server: McpHttpServer
+  before(async () => {
+    server = await startMcpHttpServer({ registry, auth: bearerAuth, server: { port: 0 } })
+  })
+  after(() => server.close())
+
+  test("requiresConfirmation: 첫 호출 input_required → inputResponses 재시도에서만 실행", async () => {
+    const args = { command: "users.delete", args: { id: "u1" } }
+    const first = await call(server.url, args)
+    assert.equal(first.resultType, "input_required")
+    assert.equal(first.requestState, undefined)
+    const request = first.inputRequests?.["ask-0"]
+    assert.equal(request?.method, "elicitation/create")
+    assert.equal(request?.params.mode, "form")
+    assert.match(request?.params.message ?? "", /users\.delete.*"id":"u1".*destructive/)
+    assert.deepEqual(request?.params.requestedSchema.required, ["confirm"])
+    assert.deepEqual(state.deleted, [])
+
+    const retry = await call(server.url, args, { inputResponses: { "ask-0": ACCEPT } })
+    assert.equal(retry.resultType, "complete")
+    assert.deepEqual(retry.structuredContent, { deleted: "u1" })
+    assert.deepEqual(state.deleted, ["u1"])
+  })
+
+  test("확인 거절 · 취소 · confirm false = INPUT_DECLINED, 실행 안 함", async () => {
+    const before = state.deleted.length
+    const responses = [{ action: "decline" }, { action: "cancel" }, { action: "accept", content: { confirm: false } }]
+    for (const response of responses) {
+      const result = await call(server.url, { command: "users.delete", args: { id: "u2" } }, { inputResponses: { "ask-0": response } })
+      const error = errorOf(result)
+      assert.equal(error.code, "INPUT_DECLINED", JSON.stringify(response))
+      assert.equal(error.kind, "confirm")
+    }
+    assert.equal(state.deleted.length, before)
+  })
+
+  test("형식이 맞지 않는 응답 = 다시 input_required", async () => {
+    const result = await call(server.url, { command: "users.delete", args: { id: "u3" } }, {
+      inputResponses: { "ask-0": { confirm: true } },
+    })
+    assert.equal(result.resultType, "input_required")
+    assert.ok(result.inputRequests?.["ask-0"])
+  })
+
+  test("elicitation 미선언 클라이언트 = INPUT_UNAVAILABLE, 실행 안 함", async () => {
+    const before = state.deleted.length
+    const result = await call(server.url, { command: "users.delete", args: { id: "u4" } }, {
+      capabilities: {},
+      inputResponses: { "ask-0": ACCEPT },
+    })
+    assert.equal(errorOf(result).code, "INPUT_UNAVAILABLE")
+    assert.equal(state.deleted.length, before)
+  })
+
+  test("ctx.ask input → confirm 왕복: 두 번째 라운드는 서명된 requestState 로 이전 답을 넘긴다", async () => {
+    const args = { command: "users.invite", args: { team: "core" } }
+    const first = await call(server.url, args)
+    assert.equal(first.resultType, "input_required")
+    const input = first.inputRequests?.["ask-0"]
+    assert.equal(input?.params.message, "Email to invite to core?")
+    assert.equal(input?.params.requestedSchema.type, "object")
+    assert.equal(input?.params.requestedSchema.properties.email.type, "string")
+    assert.equal(input?.params.requestedSchema.$schema, undefined)
+
+    const second = await call(server.url, args, {
+      inputResponses: { "ask-0": { action: "accept", content: { email: "ada@example.com" } } },
+    })
+    assert.equal(second.resultType, "input_required")
+    assert.deepEqual(Object.keys(second.inputRequests ?? {}), ["ask-1"])
+    assert.equal(second.inputRequests?.["ask-1"]?.params.message, "Send invite to ada@example.com?")
+    assert.equal(typeof second.requestState, "string")
+    assert.deepEqual(state.invited, [])
+
+    const done = await call(server.url, args, { inputResponses: { "ask-1": ACCEPT }, requestState: second.requestState! })
+    assert.deepEqual(done.structuredContent, { invited: "ada@example.com", team: "core" })
+    assert.deepEqual(state.invited, ["ada@example.com"])
+
+    // requestState 는 다른 주체 · 다른 args · 변조에서 거부
+    const state2 = second.requestState!
+    const tampered = state2.slice(0, -2) + (state2.endsWith("A") ? "BB" : "AA")
+    const rejects: [typeof args, CallOptions][] = [
+      [args, { token: "other", requestState: state2, inputResponses: { "ask-1": ACCEPT } }],
+      [{ command: "users.invite", args: { team: "ops" } }, { requestState: state2, inputResponses: { "ask-1": ACCEPT } }],
+      [args, { requestState: tampered, inputResponses: { "ask-1": ACCEPT } }],
+    ]
+    for (const [a, options] of rejects) {
+      const error = errorOf(await call(server.url, a, options))
+      assert.equal(error.code, "INVALID_ARGUMENT")
+      assert.equal((error.issues as { path: string }[])[0]?.path, "requestState")
+    }
+    assert.equal(state.invited.length, 1)
+  })
+
+  test("input 거절 = INPUT_DECLINED (input) · 스키마에 맞지 않는 답 = INVALID_ARGUMENT", async () => {
+    const args = { command: "users.invite", args: { team: "core" } }
+    const declined = errorOf(await call(server.url, args, { inputResponses: { "ask-0": { action: "decline" } } }))
+    assert.equal(declined.code, "INPUT_DECLINED")
+    assert.equal(declined.kind, "input")
+    const invalid = errorOf(
+      await call(server.url, args, { inputResponses: { "ask-0": { action: "accept", content: { email: "nope" } } } }),
+    )
+    assert.equal(invalid.code, "INVALID_ARGUMENT")
+  })
+
+  test("SSE 스트림 종료 = ctx.signal aborted", async () => {
+    const before = { ...state }
+    const controller = new AbortController()
+    const res = await post(server.url, { command: "jobs.wait", args: { ms: 10_000, report: true } }, {
+      progressToken: "p-abort",
+      signal: controller.signal,
+    })
+    assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/)
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ""
+    while (!text.includes("notifications/progress")) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value, { stream: true })
+    }
+    assert.equal(state.started, before.started + 1)
+    controller.abort()
+    await reader.cancel().catch(() => {})
+    await waitFor(() => state.aborted === before.aborted + 1)
+  })
+})
+
+describe("주기 progress", () => {
+  let server: McpHttpServer
+  before(async () => {
+    server = await startMcpHttpServer({ registry, auth: bearerAuth, progressInterval: 40, server: { port: 0 } })
+  })
+  after(() => server.close())
+
+  test("핸들러 보고 없이도 간격마다 notifications/progress · 값은 증가", async () => {
+    const res = await post(server.url, { command: "jobs.wait", args: { ms: 300 } }, { progressToken: "p-keep" })
+    const messages = sseMessages(await res.text())
+    const progress = messages.filter((m) => m.method === "notifications/progress").map((m) => m.params)
+    assert.ok(progress.length >= 3, `progress notifications: ${progress.length}`)
+    for (const p of progress) assert.equal(p.progressToken, "p-keep")
+    assertIncreasing(progress.map((p) => p.progress))
+    const response = messages.find((m) => m.id !== undefined)
+    assert.deepEqual(response?.result?.structuredContent, { waited: true })
+  })
+
+  test("핸들러 progress 이후 keepalive 는 마지막 total · message 를 유지하고 값을 올린다", async () => {
+    const res = await post(server.url, { command: "jobs.wait", args: { ms: 200, report: true } }, { progressToken: "p-report" })
+    const progress = sseMessages(await res.text())
+      .filter((m) => m.method === "notifications/progress")
+      .map((m) => m.params)
+    assert.ok(progress.length >= 2, `progress notifications: ${progress.length}`)
+    assert.deepEqual(progress[0], { progressToken: "p-report", progress: 1, total: 2, message: "started" })
+    for (const p of progress.slice(1)) {
+      assert.equal(p.total, 2)
+      assert.equal(p.message, "started")
+      assert.ok(p.progress > 1 && p.progress < 1.001)
+    }
+    assertIncreasing(progress.map((p) => p.progress))
+  })
+
+  test("progressToken 없는 요청 = JSON 응답, 알림 없음", async () => {
+    const res = await post(server.url, { command: "jobs.wait", args: { ms: 100 } })
+    assert.match(res.headers.get("content-type") ?? "", /application\/json/)
+    const body = (await res.json()) as { result: Result }
+    assert.deepEqual(body.result.structuredContent, { waited: true })
+  })
+})
+
+test("invoke: requiresConfirmation 은 ctx.ask confirm 경유 (CLI 와 공통). 거절 = INPUT_DECLINED · ask 없음 = INPUT_UNAVAILABLE", async () => {
+  const principal = TOKENS.admin!
+  const asked: string[] = []
+  const before = state.deleted.length
+  await assert.rejects(
+    invoke(registry, "users.delete", { id: "c1" }, { principal, ask: async (r) => (asked.push(r.kind), false) }),
+    (e) => isMextError(e, "INPUT_DECLINED") && e.details.kind === "confirm",
+  )
+  await assert.rejects(invoke(registry, "users.delete", { id: "c1" }, { principal }), (e) => isMextError(e, "INPUT_UNAVAILABLE"))
+  // 입력 검증이 확인보다 먼저
+  await assert.rejects(
+    invoke(registry, "users.delete", {}, { principal, ask: async () => true }),
+    (e) => isMextError(e, "INVALID_ARGUMENT"),
+  )
+  assert.equal(state.deleted.length, before)
+  const ok = await invoke(registry, "users.delete", { id: "c1" }, { principal, ask: async (r) => (asked.push(r.kind), true) })
+  assert.deepEqual(ok.value, { deleted: "c1" })
+  assert.deepEqual(asked, ["confirm", "confirm"])
+})
+
+test("requestState signer: 만료 · 바인딩 불일치 = 거부", () => {
+  let now = 1_000
+  const signer = createRequestStateSigner({ key: "k".repeat(32), ttlMs: 100, now: () => now })
+  const binding = { principal: "token:u", tool: "execute", command: "users.invite", args: { team: "a" } }
+  const token = signer.mint({ "ask-0": { action: "accept" } }, binding)
+  assert.deepEqual(signer.verify(token, { ...binding, args: { team: "a" } }), { "ask-0": { action: "accept" } })
+  assert.equal(signer.verify(token, { ...binding, tool: "mutate" }), undefined)
+  assert.equal(createRequestStateSigner({ key: "x".repeat(32) }).verify(token, binding), undefined)
+  now += 101
+  assert.equal(signer.verify(token, binding), undefined)
+  assert.throws(() => createRequestStateSigner({ key: "short" }), RangeError)
+})
+
+/** JSON 또는 SSE 응답에서 JSON-RPC 응답 메시지 */
+async function readRpc(res: Response): Promise<{ result?: unknown; error?: unknown }> {
+  const text = await res.text()
+  if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return JSON.parse(text)
+  const message = sseMessages(text).find((m) => m.id !== undefined)
+  if (!message) throw new Error(`no JSON-RPC response in SSE: ${text}`)
+  return message
+}
+
+function sseMessages(text: string): any[] {
+  return text
+    .split("\n")
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => JSON.parse(line.slice(5)))
+}
+
+function assertIncreasing(values: number[]): void {
+  for (let i = 1; i < values.length; i++) assert.ok(values[i]! > values[i - 1]!, `not increasing: ${values.join(", ")}`)
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now()
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) assert.fail("timed out")
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}

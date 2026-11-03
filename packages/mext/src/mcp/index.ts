@@ -12,6 +12,7 @@ export type {
   DispatcherTool,
   DispatcherToolName,
   DispatchOptions,
+  DispatchResult,
   TextContent,
   ToolCallResult,
   ToolExposure,
@@ -26,7 +27,13 @@ export type {
   NamespaceHelp,
   RootHelp,
 } from "./help.ts"
-export { createMcpServerFactory, principalAuthInfo, principalFromAuthInfo, TOOLS_LIST_CACHE } from "./server.ts"
+export {
+  createMcpServerFactory,
+  principalAuthInfo,
+  principalFromAuthInfo,
+  PROGRESS_INTERVAL_MS,
+  TOOLS_LIST_CACHE,
+} from "./server.ts"
 export type { McpCoreOptions } from "./server.ts"
 export { createMcpHttpHandler, MAX_BODY_BYTES, originAllowed, startMcpHttpServer } from "./http.ts"
 export type { McpAuthRequest, McpHttpListener, McpHttpOptions, McpHttpServer } from "./http.ts"
@@ -34,3 +41,20 @@ export { mcpInstallText } from "./install.ts"
 export type { McpInstallOptions } from "./install.ts"
 export { redirectStdout, serveMcpStdio } from "./stdio.ts"
 export type { McpStdioOptions, McpStdioServer, StdoutRedirect } from "./stdio.ts"
+export {
+  ASK_KEY_PREFIX,
+  CONFIRM_REQUESTED_SCHEMA,
+  createAskSession,
+  createRequestStateSigner,
+  InputRequiredSignal,
+  REQUEST_STATE_TTL_MS,
+} from "./mrtr.ts"
+export type {
+  AskSession,
+  ElicitationRequest,
+  InputRequiredResult,
+  InputRound,
+  RequestStateBinding,
+  RequestStateSigner,
+  RequestStateSignerOptions,
+} from "./mrtr.ts"

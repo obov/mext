@@ -41,8 +41,10 @@ export interface McpHttpOptions {
   name?: string
   /** 응답에 영향 없는 오류 보고 (auth 예외 · SDK 내부 오류) */
   onerror?: (error: Error) => void
-  /** ctx.ask 주입 지점 (8단계) */
-  ask?: McpCoreOptions["ask"]
+  /** MRTR requestState 서명 키. McpCoreOptions.requestStateKey */
+  requestStateKey?: McpCoreOptions["requestStateKey"]
+  /** 주기 progress 간격 (ms). McpCoreOptions.progressInterval */
+  progressInterval?: number
 }
 
 export type McpHttpListener = ((req: IncomingMessage, res: ServerResponse) => void) & {
@@ -61,7 +63,8 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
     ...(options.app ? { app: options.app } : {}),
     ...(options.tools ? { tools: options.tools } : {}),
     ...(options.name ? { name: options.name } : {}),
-    ...(options.ask ? { ask: options.ask } : {}),
+    ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
+    ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
   })
   const onerror = options.onerror
   const report = (error: unknown) => {
