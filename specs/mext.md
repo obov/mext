@@ -101,8 +101,8 @@ examples               선택. help · 오류 응답에 사용
 미구현: `ctx` 항목
 
 ```text
-ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에서 추출 (CLI 원격 실행 · MCP 동일). CLI 로컬 실행 = kind local
-ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (CLI 는 SIGINT 에서 스트림을 닫는다), CLI 로컬 = SIGINT
+ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에서 추출 (CLI 원격 실행 · MCP 동일). CLI 로컬 실행 · MCP stdio = kind local
+ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (CLI 는 SIGINT 에서 스트림을 닫는다), CLI 로컬 = SIGINT, MCP stdio = notifications/cancelled
 ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
 ```
@@ -144,7 +144,14 @@ PERMISSION_DENIED   필요한 scopes
 
 ## 6. MCP 어댑터
 
-기준: MCP 사양 2026-07-28. 기본 transport = Streamable HTTP.
+기준: MCP 사양 2026-07-28.
+
+```text
+Streamable HTTP    서비스 · 원격 실행. 고객 CLI 와 MCP 클라이언트가 공유
+stdio              로컬에서 바로 실행해 보는 용도. 서버 배포 · auth 없음
+```
+
+미구현: Registry 실행 · help · 노출 방식은 transport 에 의존하지 않는다. transport 는 메시지 송수신 · 취소 신호 · principal 생성만 담당한다.
 
 미구현: 서버 구현은 `@modelcontextprotocol/server` (TypeScript SDK v2) 를 사용한다.
 
@@ -169,6 +176,16 @@ Origin         존재하고 허용 목록 밖이면 403
 바인딩         기본 127.0.0.1
 권한           readOnly · destructive · scopes 를 서버가 검사. 클라이언트 표시 (annotations) 에 의존하지 않는다
 확인           requiresConfirmation 명령어는 InputRequiredResult (elicitation) 응답 후 재시도에서만 실행
+```
+
+미구현: stdio
+
+```text
+실행           myapp mcp --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
+메시지         stdin · stdout 줄 단위 JSON-RPC. stdout 에는 MCP 메시지만, 그 외 출력은 stderr
+취소           notifications/cancelled → ctx.signal abort
+종료           stdin EOF 에서 바로 종료
+해당 없음      헤더 검증 · Origin · 바인딩 · Authorization
 ```
 
 미구현: 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry.
@@ -196,7 +213,6 @@ split              query (readOnly 명령어 · help, readOnlyHint: true) + muta
 
 미결: help 호출 형식 (`execute` 의 command 값 · 별도 도구)
 미결: 2025-11-25 이하 클라이언트 호환 (initialize 폴백) 지원 여부
-미결: stdio transport 지원 여부
 미결: 오래 걸리는 명령어의 tasks 확장 (`io.modelcontextprotocol/tasks`) 채택 여부
 
 ## 7. Skill
@@ -208,7 +224,7 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 미구현: `examples/<NN>-<name>/` = 독립 workspace 패키지. 도입 프로젝트와 같은 방식으로 mext 를 의존성으로 사용한다.
 
 ```text
-01-minimal         명령어 1개. CLI (로컬 · 원격) 와 MCP (HTTP)
+01-minimal         명령어 1개. CLI (로컬 · 원격) 와 MCP (HTTP · stdio)
 02-namespaces      users/ · orders/ · _index.md · help 탐색
 03-auth-confirm    myapp login · 원격 CLI 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR)
 04-long-running    ctx.progress · ctx.signal 취소
