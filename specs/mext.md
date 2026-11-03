@@ -1,0 +1,185 @@
+# mext — 파일 기반 CLI + MCP 프레임워크
+
+도입 프로젝트가 `commands/` 에 명령어 파일을 작성하면, 같은 명령어가 CLI 와 MCP 서버 (Streamable HTTP) 로 함께 노출된다.
+
+```text
+commands/**/*.ts ─► Scanner / Manifest ─► Command Registry ─┬─► CLI Adapter   myapp users get --id usr_123
+                                                            └─► MCP Adapter   POST /mcp (Streamable HTTP)
+skills/  (선택. Registry 와 무관)
+```
+
+## 1. 용어
+
+```text
+Command         실행 계약. 입력 스키마 · 핸들러 · 설명 · 안전성 메타데이터
+Registry        스캔된 Command 의 집합. 어댑터의 유일한 입력
+Adapter         Registry 를 인터페이스로 노출 (CLI · MCP). 비즈니스 로직 없음
+Skill           에이전트용 작업 지침. 실행 어댑터 아님
+도입 프로젝트   mext 를 의존성으로 설치해 자신의 CLI · MCP 서버를 만드는 프로젝트
+```
+
+## 2. 도입 흐름
+
+미구현: 도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다. 실행 파일은 하나.
+
+```bash
+npm install mext                 # 패키지 이름 미결
+myapp users get --id usr_123     # CLI
+myapp mcp                        # MCP 서버. POST http://127.0.0.1:<port>/mcp
+```
+
+```text
+my-project/
+├── commands/
+│   └── users/
+│       ├── _index.md            # 네임스페이스 설명 (선택)
+│       └── get.ts
+├── skills/                      # 선택. Command 와 별개
+├── mext.config.ts
+└── package.json
+```
+
+미결: 패키지 이름 · 도입 프로젝트 실행 파일 이름의 결정 방식 (`package.json` bin · config)
+미결: `mext.config.ts` 항목
+미결: MCP 클라이언트 등록 지원 범위 (등록 명령 안내 출력 · 클라이언트 설정 파일 기록)
+
+## 3. 명령어 파일 규약
+
+미구현: `commands/` 아래 폴더 = 네임스페이스, `.ts` 파일 = 명령어.
+미구현: 명령어 ID 표준 형식 = 점 구분 경로. `commands/users/get.ts` → `users.get`. CLI 는 공백 구분 (`users get`), MCP 는 ID 그대로.
+미구현: `_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
+미구현: 개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
+
+미결: `index.ts` · 동적 인자 · private 파일 · 별칭 규칙
+
+## 4. Command 계약
+
+```ts
+// commands/users/get.ts
+import { z } from "zod"
+import { defineCommand } from "mext"
+
+export default defineCommand({
+  description: "Get a user by ID",
+  input: z.object({ id: z.string() }),
+  readOnly: true,
+  examples: [{ id: "usr_123" }],
+  async execute({ id }, ctx) {
+    return ctx.app.db.users.findById(id)
+  },
+})
+```
+
+```text
+description            필수. help · MCP 설명의 원본
+input                  필수. Zod 스키마. 검증 · CLI 플래그 · help · MCP inputSchema (JSON Schema 2020-12) 의 원본
+output                 선택. MCP outputSchema 의 원본
+readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
+examples               선택. help · 오류 응답에 사용
+```
+
+미구현: 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
+미구현: 핸들러 반환값은 어댑터 공통. 표시 형식만 어댑터가 정한다.
+
+미구현: `ctx` 항목
+
+```text
+ctx.principal    요청 주체. CLI = 로컬 자격증명, MCP = 요청마다 Authorization 헤더에서 추출
+ctx.signal       AbortSignal. CLI = SIGINT, MCP = SSE 응답 스트림 종료
+ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
+ctx.ask()        확인 · 추가 입력 요청. CLI = 대화형 프롬프트, MCP = InputRequiredResult (MRTR)
+```
+
+미구현: 구조화 오류
+
+```text
+UNKNOWN_COMMAND     요청 ID · suggested (유사 ID) · usage
+INVALID_ARGUMENT    missing_fields · expected_schema · examples
+PERMISSION_DENIED   필요한 scopes
+```
+
+미결: Zod 스키마 → CLI 플래그 매핑 범위 (중첩 객체 · 배열 · union · boolean 부정형 · positional 인자)
+미결: `ctx.principal` 형식 (CLI · MCP 공통 표현)
+미결: TTY 없는 CLI 실행에서 `ctx.ask()` 처리 (`--yes` · 즉시 오류)
+
+## 5. CLI 어댑터
+
+미구현: `myapp help` · `myapp <ns> --help` · `myapp <ns> <cmd> --help` · `myapp <ns> <cmd> [flags]`
+미구현: 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
+
+미결: CLI 엔진 (Incur · Gunshi · 자체 구현)
+미결: exit code ↔ 오류 코드 매핑
+
+## 6. MCP 어댑터
+
+기준: MCP 사양 2026-07-28. 기본 transport = Streamable HTTP.
+
+미구현: 서버 구현은 `@modelcontextprotocol/server` (TypeScript SDK v2) 를 사용한다.
+
+미구현: transport
+
+```text
+엔드포인트     POST /mcp 하나. GET · DELETE = 405
+상태           stateless. initialize · 세션 없음. Mcp-Session-Id · Last-Event-ID 는 무시
+버전           요청 _meta 의 io.modelcontextprotocol/protocolVersion 으로 요청별 처리
+               미지원 버전 = 400 + UnsupportedProtocolVersionError
+discover       server/discover 구현
+헤더 검증      MCP-Protocol-Version · Mcp-Method · Mcp-Name 누락 · 본문 불일치 = 400 + -32020 HeaderMismatch
+응답           진행률 없는 요청 = application/json, 진행률 있는 요청 = text/event-stream (X-Accel-Buffering: no)
+취소           SSE 응답 스트림 종료 = 취소. ctx.signal abort, 이후 메시지 전송 없음
+목록           tools/list 에 ttlMs · cacheScope, 정렬 순서 고정
+```
+
+미구현: 보안
+
+```text
+Origin         존재하고 허용 목록 밖이면 403
+바인딩         기본 127.0.0.1
+권한           readOnly · destructive · scopes 를 서버가 검사. 클라이언트 표시 (annotations) 에 의존하지 않는다
+확인           requiresConfirmation 명령어는 InputRequiredResult (elicitation) 응답 후 재시도에서만 실행
+```
+
+미구현: 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry.
+
+미구현: help 탐색
+
+```text
+help                네임스페이스 목록
+help users          users 의 명령어 목록
+help users.get      설명 · 입력 스키마 · 예시 · 오류 · 권한
+```
+
+help 를 거치지 않은 유효한 호출도 실행한다. 검증은 서버가 독립적으로 수행한다.
+
+미구현: 노출 방식이 dispatcher 일 때 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
+
+미결: 도구 노출 방식 기본값 (단일 `execute` · `query` + `mutate` · 명령어별 개별 도구)
+미결: help 호출 형식 (`execute` 의 command 값 · 별도 도구)
+미결: 2025-11-25 이하 클라이언트 호환 (initialize 폴백) 지원 여부
+미결: stdio transport 지원 여부
+미결: 오래 걸리는 명령어의 tasks 확장 (`io.modelcontextprotocol/tasks`) 채택 여부
+
+## 7. Skill
+
+Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 를 참조만 한다. CLI · MCP 는 Skill 없이 동작한다.
+
+## 8. examples
+
+미구현: `examples/<NN>-<name>/` = 독립 workspace 패키지. 도입 프로젝트와 같은 방식으로 mext 를 의존성으로 사용한다.
+
+```text
+01-minimal         명령어 1개. CLI 와 MCP (HTTP) 동시 실행
+02-namespaces      users/ · orders/ · _index.md · help 탐색
+03-auth-confirm    Bearer 토큰 → ctx.principal · scopes 검사 · destructive 명령어 확인 (MRTR)
+04-long-running    ctx.progress · ctx.signal 취소
+```
+
+미구현: 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
+미구현: 모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.
+
+## 9. 비목표
+
+- 일회성 MCP 서버 스캐폴딩
+- 여러 프로젝트 도구의 중앙 MCP 서버 통합
+- 임의 코드 실행 셸
+- Skill 자동 생성
