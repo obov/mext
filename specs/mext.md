@@ -153,7 +153,7 @@ HTTP · CLI 원격    mext.config.ts 의 auth 함수가 요청마다 Authorizati
 로컬 · stdio       { id: "local:<OS 사용자>", kind: "local", scopes: ["*"] }. mext.config.ts 로 변경 가능
 ```
 
-미구현: CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
+CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
 
 ```text
 z.string · z.number           --name <v>
@@ -169,7 +169,7 @@ camelCase 키                  --kebab-case
 모르는 플래그                 항상 오류
 ```
 
-미구현: TTY 없는 CLI 에서 `ctx.ask()` = 즉시 오류. `--yes` 가 있으면 확인 요청을 승인으로 처리.
+TTY 없는 CLI 에서 `ctx.ask()` = 즉시 오류. `--yes` 가 있으면 확인 요청을 승인으로 처리.
 
 ## 5. CLI 어댑터
 
@@ -198,10 +198,10 @@ mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 
 ```
 
 미구현: `<cli> help` · `<cli> <ns> --help` · `<cli> <ns> <cmd> --help` · `<cli> <ns> <cmd> [flags]`. `<cli>` = `myapp` · `mext run`
-미구현: 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
+출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
 
-미구현: CLI 파서 · help 생성은 자체 구현. 외부 CLI 프레임워크 의존 없음.
-미구현: exit code
+CLI 파서 · help 생성은 자체 구현. 외부 CLI 프레임워크 의존 없음.
+exit code
 
 ```text
 0     성공

@@ -1,0 +1,77 @@
+import { readFileSync } from "node:fs"
+import { closest } from "../suggest.ts"
+import { table } from "./help.ts"
+import { resolveIo, type CliIo } from "./io.ts"
+import { EXIT } from "./output.ts"
+import { runCommand } from "./run.ts"
+
+/** mext 의 하위 명령 (run · 이후 mcp · login · build) */
+export interface CliSubcommand {
+  name: string
+  /** mext help 한 줄 설명 */
+  summary: string
+  /** 하위 명령 이름 뒤의 argv. 반환 = exit code */
+  run(argv: readonly string[], io: CliIo): Promise<number>
+}
+
+/**
+ * 하위 명령 표. 이후 단계가 항목을 추가한다 (mcp · mcp --stdio · mcp install · login · build · run --url).
+ * 순서 = help 표시 순서.
+ */
+export const SUBCOMMANDS: CliSubcommand[] = [
+  { name: "run", summary: "Run a command locally (mext run help)", run: runCommand },
+]
+
+/**
+ * mext CLI 진입점. argv = 실행 파일 뒤 인자 (process.argv.slice(2)). 반환 = exit code.
+ * io 는 테스트용 주입 (stdin · stdout · stderr · isTTY · env · cwd · signal), 생략 = process.
+ */
+export async function runCli(argv: readonly string[], io: Partial<CliIo> = {}): Promise<number> {
+  const resolved = resolveIo(io)
+  const subcommands = SUBCOMMANDS
+  const [first, ...rest] = argv
+  if (first === undefined) {
+    resolved.stderr.write(rootHelp(subcommands))
+    return EXIT.usage
+  }
+  if (first === "help" || first === "--help" || first === "-h") {
+    resolved.stdout.write(rootHelp(subcommands))
+    return EXIT.ok
+  }
+  if (first === "--version" || first === "-v") {
+    resolved.stdout.write(`${packageVersion()}\n`)
+    return EXIT.ok
+  }
+  const sub = subcommands.find((s) => s.name === first)
+  if (!sub) {
+    const suggested = closest(first, subcommands.map((s): [string, string] => [s.name, s.name]))
+    const hint = suggested.length > 0 ? ` Did you mean "mext ${suggested[0]}"?` : ""
+    resolved.stderr.write(`error: unknown command "${first}".${hint}\nRun "mext help" for available commands.\n`)
+    return EXIT.usage
+  }
+  return sub.run(rest, resolved)
+}
+
+function rootHelp(subcommands: readonly CliSubcommand[]): string {
+  const lines = [
+    "mext — file-based commands as a CLI and an MCP server",
+    "",
+    "Usage:",
+    "  mext <command> [args]",
+    "",
+    "Commands:",
+    ...table(subcommands.map((s) => [s.name, s.summary])).map((l) => `  ${l}`),
+    "",
+    "Flags:",
+    ...table([
+      ["-h, --help", "Show help"],
+      ["-v, --version", "Print the version"],
+    ]).map((l) => `  ${l}`),
+  ]
+  return `${lines.join("\n")}\n`
+}
+
+function packageVersion(): string {
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: string }
+  return pkg.version ?? "0.0.0"
+}

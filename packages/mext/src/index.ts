@@ -34,3 +34,21 @@ export type { ScannedFile, ScanResult } from "./scan.ts"
 export { buildManifest, describeCommand, generateManifest, MANIFEST_SCHEMA_VERSION } from "./manifest.ts"
 export type { Manifest, ManifestCommand, ManifestNamespace } from "./manifest.ts"
 export * from "./mcp/index.ts"
+export { CONFIG_FILE, createApp, defineConfig, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "./config.ts"
+export type { MextConfig } from "./config.ts"
+export { runCli, SUBCOMMANDS } from "./cli/main.ts"
+export type { CliSubcommand } from "./cli/main.ts"
+export type { CliIo, CliWriter } from "./cli/io.ts"
+export { analyzeInput, assertCliConvertible, cliBuildIssues, cliSpec, parseArgs, RESERVED_FLAGS, toKebab } from "./cli/args.ts"
+export type { CliField, CliSpec, FieldKind, ParseArgsOptions, ParsedArgs, Primitive, ScalarKind } from "./cli/args.ts"
+export {
+  cliPath,
+  formatInvocation,
+  helpData,
+  renderCommandHelp,
+  renderHelp,
+  renderNamespaceHelp,
+  resolveHelpTarget,
+} from "./cli/help.ts"
+export type { HelpCommandEntry, HelpData, HelpNamespaceEntry, HelpOptions, HelpTarget } from "./cli/help.ts"
+export { errorJson, exitCodeOf, formatError, formatJson, formatResult } from "./cli/output.ts"

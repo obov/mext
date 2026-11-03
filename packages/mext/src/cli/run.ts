@@ -1,0 +1,210 @@
+import type { ProgressUpdate } from "../command.ts"
+import { createApp, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
+import { MextError } from "../errors.ts"
+import { isSegment } from "../ids.ts"
+import { authorize, findCommand, invoke, type AskHandler } from "../invoke.ts"
+import { resolveCommand, type Registry } from "../registry.ts"
+import { loadRegistry } from "../scan.ts"
+import { analyzeInput, assertCliConvertible, coerceValue, parseArgs } from "./args.ts"
+import { cliPath, helpData, renderHelp } from "./help.ts"
+import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
+import { CliInterrupted, EXIT, errorJson, exitCodeOf, formatError, formatJson, formatResult } from "./output.ts"
+
+export const RUN_PROG = "mext run"
+
+/**
+ * mext run <ns> <cmd> [flags] — 로컬 실행 (ctx.principal.kind = local, mext.config.ts 의 localPrincipal 로 변경 가능).
+ * mext run help [target] · mext run [<ns> [<cmd>]] --help · --json · --yes.
+ */
+export async function runCommand(argv: readonly string[], io: CliIo): Promise<number> {
+  const prog = RUN_PROG
+  const lead = { json: false, yes: false, help: false }
+  let i = 0
+  for (; i < argv.length; i++) {
+    const tok = argv[i]!
+    if (!tok.startsWith("-") || tok === "-") break
+    if (tok === "--json") lead.json = true
+    else if (tok === "--yes") lead.yes = true
+    else if (tok === "--help" || tok === "-h") lead.help = true
+    else {
+      return report(usageError(`unknown flag ${tok} before the command`), io, prog, argv.includes("--json"))
+    }
+  }
+  const rest = argv.slice(i)
+  const beforeDashDash = rest.indexOf("--") < 0 ? rest : rest.slice(0, rest.indexOf("--"))
+  const json = lead.json || beforeDashDash.includes("--json")
+
+  const lines = createLineReader(io)
+  try {
+    const config = await loadConfig(io.cwd)
+    const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
+    assertCliConvertible(registry)
+
+    // mext run help [target...]
+    if (rest[0] === "help") {
+      const targetTokens = rest.slice(1).filter((t) => !t.startsWith("-"))
+      const { id, consumed } = resolvePath(registry, targetTokens)
+      if (consumed < targetTokens.length) throw unknownAt(registry, id, targetTokens.slice(consumed))
+      return printHelp(registry, id, io, prog, json)
+    }
+
+    const { id, consumed } = resolvePath(registry, rest)
+    const entry = id === "" ? undefined : resolveCommand(registry, id)
+    const next = rest[consumed]
+    const acceptsPositional = entry !== undefined && entry.command.positional.length > 0
+    if (registry.namespaces.has(id) && next !== undefined && !next.startsWith("-") && !acceptsPositional) {
+      throw unknownAt(registry, id, rest.slice(consumed))
+    }
+    if (entry === undefined && next !== undefined && !next.startsWith("-")) {
+      throw unknownAt(registry, id, rest.slice(consumed))
+    }
+
+    const help = lead.help || beforeDashDash.includes("--help") || beforeDashDash.includes("-h")
+    if (help) return printHelp(registry, id, io, prog, json)
+
+    if (!entry) {
+      // 네임스페이스 (루트 포함) 만 지정 = 명령어 없음
+      const error = new MextError(
+        "UNKNOWN_COMMAND",
+        id === "" ? "No command given." : `"${cliPath(id)}" is a namespace. Specify a command.`,
+        { command: id, suggested: [], usage: id === "" ? "help" : `help ${id}` },
+      )
+      if (json) return report(error, io, prog, true)
+      io.stderr.write(formatError(error, prog))
+      io.stderr.write(`\n${renderHelp(registry, id, { prog })}`)
+      return EXIT.usage
+    }
+
+    const principal = await resolveLocalPrincipal(config)
+    authorize(entry, principal) // 권한 → 입력 검증 순서 (invoke 와 같음)
+    const parsed = await parseArgs(entry, rest.slice(consumed), { readStdin: () => readAll(io.stdin) })
+    const yes = lead.yes || parsed.yes
+    const app = await createApp(config)
+
+    const controller = new AbortController()
+    const onAbort = (): void => controller.abort(io.signal?.reason)
+    if (io.signal?.aborted) onAbort()
+    io.signal?.addEventListener("abort", onAbort, { once: true })
+    try {
+      const result = await invoke(registry, entry.id, parsed.input, {
+        principal,
+        signal: controller.signal,
+        progress: (update) => io.stderr.write(formatProgress(update)),
+        ask: askHandler(io, lines, yes, controller.signal),
+        app,
+      })
+      if (controller.signal.aborted) throw new CliInterrupted()
+      io.stdout.write(json ? formatJson(result.value) : formatResult(result.value))
+      return EXIT.ok
+    } catch (error) {
+      if (controller.signal.aborted) throw new CliInterrupted()
+      throw error
+    } finally {
+      io.signal?.removeEventListener("abort", onAbort)
+    }
+  } catch (error) {
+    return report(error, io, prog, json)
+  } finally {
+    lines.close()
+  }
+}
+
+/** 앞쪽 경로 토큰 → 가장 긴 네임스페이스 · 명령어 (별칭 포함) ID */
+export function resolvePath(registry: Registry, tokens: readonly string[]): { id: string; consumed: number } {
+  let id = ""
+  let consumed = 0
+  for (const tok of tokens) {
+    if (!isSegment(tok)) break
+    const candidate = id === "" ? tok : `${id}.${tok}`
+    if (!registry.namespaces.has(candidate) && !resolveCommand(registry, candidate)) break
+    id = candidate
+    consumed++
+  }
+  return { id, consumed }
+}
+
+/** 해석되지 않은 경로 토큰 → UNKNOWN_COMMAND (suggested · usage) */
+function unknownAt(registry: Registry, id: string, tail: readonly string[]): MextError {
+  const segs: string[] = []
+  for (const t of tail) {
+    if (t.startsWith("-") || (segs.length > 0 && !isSegment(t))) break
+    segs.push(t)
+    if (!isSegment(t)) break
+  }
+  const unknown = [id, ...segs].filter((s) => s !== "").join(".")
+  try {
+    findCommand(registry, unknown)
+  } catch (error) {
+    if (error instanceof MextError) return error
+    throw error
+  }
+  return new MextError("UNKNOWN_COMMAND", `Unknown command "${unknown}".`, { command: unknown, suggested: [], usage: "help" })
+}
+
+function printHelp(registry: Registry, id: string, io: CliIo, prog: string, json: boolean): number {
+  io.stdout.write(json ? formatJson(helpData(registry, id)) : renderHelp(registry, id, { prog }))
+  return EXIT.ok
+}
+
+function report(error: unknown, io: CliIo, prog: string, json: boolean): number {
+  io.stderr.write(json ? formatJson(errorJson(error)) : formatError(error, prog))
+  return exitCodeOf(error)
+}
+
+function usageError(message: string): MextError<"INVALID_ARGUMENT"> {
+  return new MextError("INVALID_ARGUMENT", message, {
+    command: "",
+    missing_fields: [],
+    issues: [{ path: "", code: "unknown_flag", message }],
+    expected_schema: {},
+    examples: [],
+  })
+}
+
+/** ctx.progress → stderr 한 줄 */
+export function formatProgress(update: ProgressUpdate): string {
+  const head = update.total !== undefined ? `[${update.progress}/${update.total}]` : `[${update.progress}]`
+  return `${update.message ? `${head} ${update.message}` : head}\n`
+}
+
+/**
+ * ctx.ask. --yes = confirm 승인. TTY 없음 = 즉시 INPUT_UNAVAILABLE.
+ * TTY = stderr 프롬프트 + stdin 한 줄 (confirm = y/yes, input = 필드별 입력을 스키마 모양으로 변환)
+ */
+function askHandler(io: CliIo, lines: LineReader, yes: boolean, signal: AbortSignal): AskHandler {
+  return async (request) => {
+    if (request.kind === "confirm" && yes) return true
+    if (!io.isTTY) {
+      const hint = request.kind === "confirm" ? " Pass --yes to approve." : " Run it in an interactive terminal."
+      throw new MextError(
+        "INPUT_UNAVAILABLE",
+        `${request.command} asked "${request.message}", but stdin is not a terminal.${hint}`,
+        { command: request.command },
+      )
+    }
+    if (request.kind === "confirm") {
+      const answer = await lines.question(`${request.message} [y/N] `, signal)
+      if (signal.aborted) throw new CliInterrupted()
+      return /^y(es)?$/i.test((answer ?? "").trim())
+    }
+    io.stderr.write(`${request.message}\n`)
+    const { spec } = analyzeInput(request.schema, request.requestedSchema)
+    const out: Record<string, unknown> = {}
+    for (const f of spec.fields) {
+      const answer = await lines.question(`  ${f.key}${f.required ? "" : " (optional)"}: `, signal)
+      if (signal.aborted) throw new CliInterrupted()
+      if (answer === undefined || answer === "") continue
+      if (f.kind.type === "array") {
+        const kind = f.kind
+        out[f.key] = answer.split(",").map((s) => {
+          const r = coerceValue(kind, s.trim())
+          return r.ok ? r.value : s
+        })
+        continue
+      }
+      const r = coerceValue(f.kind, answer)
+      out[f.key] = r.ok ? r.value : answer
+    }
+    return out
+  }
+}
