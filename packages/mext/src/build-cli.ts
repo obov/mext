@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { RolldownModule, RolldownOutputItem } from "./build.ts"
 import { clientManifest } from "./client/manifest.ts"
@@ -86,10 +86,17 @@ export async function buildCustomerCli(options: BuildCustomerCliOptions): Promis
     manifestHash: manifest.manifestHash,
     ...(bundled ? { manifest: clientManifest(manifest) } : {}),
   }
+  const errorsFile = cli.errors === undefined ? undefined : resolve(options.cwd, cli.errors)
+  if (errorsFile !== undefined && !existsSync(errorsFile)) {
+    throw new MextBuildError([{ code: "INVALID_CONFIG", message: `cli.errors file not found: ${cli.errors}` }])
+  }
   const entry = [
     `import { main } from ${JSON.stringify(RUNTIME_ENTRY)}`,
+    ...(errorsFile !== undefined ? [`import formatError from ${JSON.stringify(errorsFile)}`] : []),
     "",
-    `await main(${JSON.stringify(config)})`,
+    errorsFile !== undefined
+      ? `await main(${JSON.stringify(config)}, { formatError })`
+      : `await main(${JSON.stringify(config)})`,
     "",
   ].join("\n")
 

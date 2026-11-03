@@ -261,7 +261,7 @@ exit code
 130   SIGINT
 ```
 
-오류 출력 · exit code 커스텀 = `cli.errors` (미구현: 전체)
+오류 출력 · exit code 커스텀 = `cli.errors`
 
 ```ts
 cli: { bin: "myapp", url: "…", errors: "./cli-errors.ts" }   // 도입 프로젝트 루트 기준 모듈 경로
@@ -351,7 +351,7 @@ onConnect      stdio 연결 하나에 1회. 2025 클라이언트 = notifications
 conn.notify    conn.notify(method, params) = 요청과 무관한 서버 발신 알림 (예: notifications/claude/channel)
                연결 종료 후 호출 = reject
 conn.onNotification
-               conn.onNotification(method, (params) => …) = 클라이언트 발신 알림 수신 (미구현)
+               conn.onNotification(method, (params) => …) = 클라이언트 발신 알림 수신
                (예: notifications/claude/channel/permission_request). SDK 가 처리하는 사양 알림은 대상 아님
                반환 = 해제 함수. 같은 method 재등록 = 교체. handler 예외 = stderr 보고
 종료           stdin EOF · close() = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지

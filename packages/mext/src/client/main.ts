@@ -2,7 +2,7 @@ import { table } from "../cli/help.ts"
 import { resolveIo, type CliIo } from "../cli/io.ts"
 import { loginCommand } from "../cli/login.ts"
 import { logoutCommand } from "../cli/logout.ts"
-import { EXIT, formatJson } from "../cli/output.ts"
+import { EXIT, formatJson, type CliErrorFormatter } from "../cli/output.ts"
 import { mcpInstallText } from "../mcp/install.ts"
 import { envPrefix } from "../remote/credentials.ts"
 import type { ClientManifest } from "./manifest.ts"
@@ -30,10 +30,17 @@ export interface CustomerCliConfig {
   manifest?: ClientManifest
 }
 
+/** bin.js 에 번들되는 코드 (설정과 달리 JSON 이 아님) */
+export interface CustomerCliHooks {
+  /** cli.errors 모듈의 default export */
+  formatError?: CliErrorFormatter
+}
+
 export async function runCustomerCli(
   config: CustomerCliConfig,
   argv: readonly string[],
   partialIo: Partial<CliIo> = {},
+  hooks: CustomerCliHooks = {},
 ): Promise<number> {
   const io = resolveIo(partialIo)
   const { bin } = config
@@ -79,6 +86,7 @@ export async function runCustomerCli(
       version: config.version,
       ...(config.manifest ? { manifest: config.manifest, manifestHash: config.manifestHash } : {}),
       rootHelpFooter: builtinHelp(config, url),
+      ...(hooks.formatError ? { formatError: hooks.formatError } : {}),
     },
     argv,
     io,
@@ -86,13 +94,13 @@ export async function runCustomerCli(
 }
 
 /** 프로세스 진입점 (bin.js). 첫 SIGINT = 진행 중 요청 abort (exit 130), 두 번째 = 즉시 종료 */
-export async function main(config: CustomerCliConfig): Promise<void> {
+export async function main(config: CustomerCliConfig, hooks: CustomerCliHooks = {}): Promise<void> {
   const controller = new AbortController()
   process.on("SIGINT", () => {
     if (controller.signal.aborted) process.exit(130)
     controller.abort()
   })
-  const code = await runCustomerCli(config, process.argv.slice(2), { signal: controller.signal })
+  const code = await runCustomerCli(config, process.argv.slice(2), { signal: controller.signal }, hooks)
   process.stdout.write("", () => process.stderr.write("", () => process.exit(code)))
 }
 

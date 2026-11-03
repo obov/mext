@@ -1,4 +1,4 @@
-import { createApp, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
+import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
 import { MextError } from "../errors.ts"
 import { isSegment } from "../ids.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
@@ -10,7 +10,18 @@ import { loadRegistry } from "../scan.ts"
 import { analyzeInput, assertCliConvertible, coerceValue, parseArgs } from "./args.ts"
 import { cliPath, renderHelp } from "./help.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
-import { CliInterrupted, EXIT, errorJson, exitCodeOf, formatError, formatJson, formatProgress, formatResult } from "./output.ts"
+import {
+  CliInterrupted,
+  emitError,
+  EXIT,
+  errorJson,
+  exitCodeOf,
+  formatError,
+  formatJson,
+  formatProgress,
+  formatResult,
+  type CliErrorFormatter,
+} from "./output.ts"
 import { remoteTarget, runRemoteCommand } from "./remote.ts"
 
 export const RUN_PROG = "mext run"
@@ -41,10 +52,12 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
   const json = lead.json || beforeDashDash.includes("--json")
 
   const lines = createLineReader(io)
+  let formatter: CliErrorFormatter | undefined
   try {
     // instrumentation.ts register() = 설정 · 명령어 모듈 import 전 (프로세스당 1회)
     const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
+    formatter = await loadCliErrorFormatter(io.cwd, config)
     const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
     assertCliConvertible(registry)
 
@@ -77,10 +90,9 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
         id === "" ? "No command given." : `"${cliPath(id)}" is a namespace. Specify a command.`,
         { command: id, suggested: [], usage: id === "" ? "help" : `help ${id}` },
       )
-      if (json) return report(error, io, prog, true)
-      io.stderr.write(formatError(error, prog))
-      io.stderr.write(`\n${renderHelp(registry, id, { prog })}`)
-      return EXIT.usage
+      if (json) return report(error, io, prog, true, formatter)
+      const text = `${formatError(error, prog)}\n${renderHelp(registry, id, { prog })}`
+      return emitError(io, { body: errorJson(error), text, exitCode: EXIT.usage, json: false }, formatter)
     }
 
     const principal = await resolveLocalPrincipal(config)
@@ -113,7 +125,7 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
       io.signal?.removeEventListener("abort", onAbort)
     }
   } catch (error) {
-    return report(error, io, prog, json)
+    return report(error, io, prog, json, formatter)
   } finally {
     lines.close()
   }
@@ -158,9 +170,8 @@ function printHelp(registry: Registry, id: string, io: CliIo, prog: string, json
   return EXIT.ok
 }
 
-function report(error: unknown, io: CliIo, prog: string, json: boolean): number {
-  io.stderr.write(json ? formatJson(errorJson(error)) : formatError(error, prog))
-  return exitCodeOf(error)
+function report(error: unknown, io: CliIo, prog: string, json: boolean, formatter?: CliErrorFormatter): number {
+  return emitError(io, { body: errorJson(error), text: formatError(error, prog), exitCode: exitCodeOf(error), json }, formatter)
 }
 
 function usageError(message: string): MextError<"INVALID_ARGUMENT"> {

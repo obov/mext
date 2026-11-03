@@ -24,6 +24,7 @@ import { cliPath, renderHelp } from "../cli/help.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "../cli/io.ts"
 import {
   CliInterrupted,
+  emitError,
   EXIT,
   errorJson,
   exitCodeOf,
@@ -31,6 +32,7 @@ import {
   formatJson,
   formatProgress,
   formatResult,
+  type CliErrorFormatter,
 } from "../cli/output.ts"
 import { MANIFEST_HASH_META_KEY } from "../mcp/constants.ts"
 import { VERSION } from "../version.ts"
@@ -67,6 +69,8 @@ export interface RemoteRunOptions {
   manifestHash?: string
   /** 사람용 루트 help 뒤에 붙일 텍스트 (고객 CLI 의 login · logout · mcp install 목록) */
   rootHelpFooter?: string
+  /** 오류 출력 · exit code 커스텀 (cli.errors). 없음 = mext 기본 */
+  formatError?: CliErrorFormatter
 }
 
 /** help 출처. 서버 (tools/list → dispatcher help 호출) · 내장 manifest · 스키마 캐시 (client/cache.ts Schema) */
@@ -78,7 +82,13 @@ export interface HelpSource {
 export async function runRemote(options: RemoteRunOptions, argv: readonly string[], io: CliIo): Promise<number> {
   const { url, prog } = options
   const tokenEnv = `${envPrefix(options.bin)}_TOKEN`
-  const ctx: ReportContext = { login: options.login, tokenEnv, auth: undefined, footer: options.rootHelpFooter }
+  const ctx: ReportContext = {
+    login: options.login,
+    tokenEnv,
+    auth: undefined,
+    footer: options.rootHelpFooter,
+    formatter: options.formatError,
+  }
   const lead = { json: false, yes: false, help: false }
   let i = 0
   for (; i < argv.length; i++) {
@@ -157,9 +167,8 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
         { command: id, suggested: [], usage: id === "" ? "help" : `help ${id}` },
       )
       if (json) return report(error, io, prog, true, ctx)
-      io.stderr.write(formatError(error, prog))
-      io.stderr.write(`\n${helpText(help, prog, ctx)}`)
-      return EXIT.usage
+      const text = `${formatError(error, prog)}\n${helpText(help, prog, ctx)}`
+      return emitError(io, { body: errorBody(error), text, exitCode: EXIT.usage, json: false }, ctx.formatter)
     }
 
     const { command, entry } = planned
@@ -520,6 +529,7 @@ interface ReportContext {
   auth: AuthSource
   /** 루트 help footer */
   footer?: string | undefined
+  formatter?: CliErrorFormatter | undefined
 }
 
 /** isError 결과 → MextError (code 가 mext 구조화 오류면) 또는 RemoteExecutionError */
@@ -562,16 +572,12 @@ function unauthenticatedFrom(error: RemoteUnauthorizedError, ctx: ReportContext)
 function report(error: unknown, io: CliIo, prog: string, json: boolean, ctx: ReportContext): number {
   let e = error
   if (e instanceof RemoteUnauthorizedError) e = unauthenticatedFrom(e, ctx)
-  if (json) {
-    io.stderr.write(formatJson(errorBody(e)))
-    return exitCodeOf(e)
-  }
-  io.stderr.write(formatError(e, prog))
+  let text = formatError(e, prog)
   if (e instanceof MextError && e.code === "PERMISSION_DENIED" && ctx.auth === "none") {
     const reason = (e.details as MextErrorDetails["PERMISSION_DENIED"]).reason
-    if (reason === "anonymous") io.stderr.write(`Run "${ctx.login}" to log in.\n`)
+    if (reason === "anonymous") text += `Run "${ctx.login}" to log in.\n`
   }
-  return exitCodeOf(e)
+  return emitError(io, { body: errorBody(e), text, exitCode: exitCodeOf(e), json }, ctx.formatter)
 }
 
 function errorBody(error: unknown): Record<string, unknown> {

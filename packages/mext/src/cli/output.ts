@@ -154,3 +154,97 @@ export function formatProgress(update: ProgressUpdate): string {
   const head = update.total !== undefined ? `[${update.progress}/${update.total}]` : `[${update.progress}]`
   return `${update.message ? `${head} ${update.message}` : head}\n`
 }
+
+/* ---------------------------------------------------------------- 오류 출력 커스텀 (cli.errors, spec §5) */
+
+/** cli.errors formatter 입력: 오류 하나 + mext 기본 출력 */
+export interface CliErrorInfo {
+  /** MextErrorCode · EXECUTION_ERROR · INTERRUPTED · REMOTE_ERROR · 서버 핸들러 오류 code 등 (= body.code) */
+  code: string
+  message: string
+  /** 오류 상세 (MextError.details · 서버 오류 본문의 code · message 외 필드) */
+  details: Record<string, unknown>
+  /** INVALID_ARGUMENT issues 의 "경로: 메시지" (경로 없으면 메시지). 그 외 [] */
+  reasons: string[]
+  /** mext 기본 --json 오류 본문 */
+  body: Record<string, unknown>
+  /** mext 기본 사람용 텍스트 (끝 줄바꿈 포함) */
+  text: string
+  /** mext 기본 exit code (0 · 1 · 2 · 77 · 130) */
+  exitCode: number
+  /** --json 지정 여부 */
+  json: boolean
+}
+
+/** formatter 출력. 지정한 필드만 기본값 대체 (stderr 기본 = json ? body JSON : text, stdout 기본 = 없음) */
+export interface CliErrorOutput {
+  exitCode?: number
+  stderr?: string
+  stdout?: string
+}
+
+/** cli.errors 모듈의 default export. undefined 반환 = mext 기본 */
+export type CliErrorFormatter = (error: CliErrorInfo) => CliErrorOutput | undefined | void
+
+export interface CliErrorWriter {
+  stdout: { write(chunk: string): unknown }
+  stderr: { write(chunk: string): unknown }
+}
+
+/**
+ * 오류 출력 (기본 = json ? body : text) + formatter 적용 → exit code.
+ * formatter 예외 · 잘못된 exitCode = 기본값 + stderr 경고 1줄
+ */
+export function emitError(
+  io: CliErrorWriter,
+  error: { body: Record<string, unknown>; text: string; exitCode: number; json: boolean },
+  formatter: CliErrorFormatter | undefined,
+): number {
+  const fallback = error.json ? formatJson(error.body) : error.text
+  if (!formatter) {
+    io.stderr.write(fallback)
+    return error.exitCode
+  }
+  const { code, message, ...rest } = error.body
+  const details = isRecord(rest.details) ? rest.details : rest
+  const info: CliErrorInfo = {
+    code: typeof code === "string" ? code : "EXECUTION_ERROR",
+    message: typeof message === "string" ? message : String(message ?? ""),
+    details,
+    reasons: reasonsOf(details),
+    body: error.body,
+    text: error.text,
+    exitCode: error.exitCode,
+    json: error.json,
+  }
+  let out: CliErrorOutput | undefined | void
+  try {
+    out = formatter(info)
+  } catch (e) {
+    io.stderr.write(fallback)
+    io.stderr.write(`warning: cli.errors formatter failed: ${e instanceof Error ? e.message : String(e)}\n`)
+    return error.exitCode
+  }
+  if (out === undefined || out === null) {
+    io.stderr.write(fallback)
+    return error.exitCode
+  }
+  if (out.stdout !== undefined) io.stdout.write(out.stdout)
+  io.stderr.write(out.stderr ?? fallback)
+  if (out.exitCode === undefined) return error.exitCode
+  if (!Number.isInteger(out.exitCode) || out.exitCode < 0 || out.exitCode > 255) {
+    io.stderr.write(`warning: cli.errors formatter returned an invalid exitCode (${String(out.exitCode)})\n`)
+    return error.exitCode
+  }
+  return out.exitCode
+}
+
+/** INVALID_ARGUMENT details.issues → "경로: 메시지" */
+function reasonsOf(details: Record<string, unknown>): string[] {
+  const issues = details.issues
+  if (!Array.isArray(issues)) return []
+  return issues.flatMap((i) => {
+    if (!isRecord(i) || typeof i.message !== "string") return []
+    return [typeof i.path === "string" && i.path !== "" ? `${i.path}: ${i.message}` : i.message]
+  })
+}

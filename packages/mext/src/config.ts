@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import type { CliErrorFormatter } from "./cli/output.ts"
 import type { MextApp } from "./command.ts"
 import { isSegment } from "./ids.ts"
 import type { OAuthResourceOptions } from "./mcp/http.ts"
@@ -80,13 +81,18 @@ export interface CliConfig {
   version?: string
   /** true = 번들 형태 (내장 manifest, 기본), false = 범용 형태 (help · 스키마를 서버에서 조회) */
   manifest?: boolean
+  /**
+   * 오류 출력 · exit code 커스텀 모듈 (도입 프로젝트 루트 기준 경로). default export = CliErrorFormatter.
+   * 고객 CLI bin.js 에 번들, mext run (로컬) 이 import. @obov/mext 는 타입만 import (값 import = 번들 포함)
+   */
+  errors?: string
 }
 
 export const CONFIG_FILE = "mext.config.ts"
 
 const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp"]
 const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "onConnect", "stdioEra"]
-const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest"]
+const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest", "errors"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
 export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
 
@@ -134,6 +140,21 @@ export function mcpStdioDeclarations(
     ...(config.mcp?.onConnect ? { onConnect: config.mcp.onConnect } : {}),
     ...(config.mcp?.stdioEra ? { era: config.mcp.stdioEra } : {}),
   }
+}
+
+/** cli.errors 절대 경로 (없으면 undefined) */
+export function resolveCliErrorsPath(cwd: string, config: MextConfig): string | undefined {
+  return config.cli?.errors === undefined ? undefined : resolve(cwd, config.cli.errors)
+}
+
+/** cli.errors 모듈의 default export (함수). 파일 없음 · default 가 함수 아님 = TypeError */
+export async function loadCliErrorFormatter(cwd: string, config: MextConfig): Promise<CliErrorFormatter | undefined> {
+  const file = resolveCliErrorsPath(cwd, config)
+  if (file === undefined) return undefined
+  if (!existsSync(file)) throw new TypeError(`${CONFIG_FILE}: cli.errors file not found: ${config.cli!.errors}`)
+  const mod = (await import(pathToFileURL(file).href)) as { default?: unknown }
+  if (typeof mod.default !== "function") throw new TypeError(`${config.cli!.errors}: default export must be a function (CliErrorFormatter)`)
+  return mod.default as CliErrorFormatter
 }
 
 /** ctx.app: config.app() 또는 {} */
@@ -213,6 +234,9 @@ function validateCli(value: unknown, fail: (message: string) => never): void {
     fail("cli.version must be a non-empty string")
   }
   if (cli.manifest !== undefined && typeof cli.manifest !== "boolean") fail("cli.manifest must be a boolean")
+  if (cli.errors !== undefined && (typeof cli.errors !== "string" || cli.errors.trim() === "")) {
+    fail('cli.errors must be a module path (e.g. "./cli-errors.ts")')
+  }
 }
 
 /** npm 패키지 이름 (소문자 · scope 선택) */

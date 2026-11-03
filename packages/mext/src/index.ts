@@ -78,6 +78,7 @@ export {
 } from "./cli/help.ts"
 export type { HelpOptions, HelpTarget } from "./cli/help.ts"
 export { errorJson, exitCodeOf, formatError, formatJson, formatResult } from "./cli/output.ts"
+export type { CliErrorFormatter, CliErrorInfo, CliErrorOutput } from "./cli/output.ts"
 export { loginCommand, resolveServerUrl } from "./cli/login.ts"
 export type { AuthCommandOptions } from "./cli/login.ts"
 export { logoutCommand } from "./cli/logout.ts"
