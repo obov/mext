@@ -1,0 +1,454 @@
+import { after, before, describe, test } from "node:test"
+import assert from "node:assert/strict"
+import { join } from "node:path"
+import {
+  loadRegistry,
+  mcpInstallText,
+  startMcpHttpServer,
+  unauthenticated,
+  type McpHttpOptions,
+  type McpHttpServer,
+  type Principal,
+  type Registry,
+} from "@obov/mext"
+import { state as waitState } from "./fixtures/mcp/commands/jobs/wait.ts"
+
+const VERSION = "2026-07-28"
+const commandsDir = join(import.meta.dirname, "fixtures/mcp/commands")
+
+let registry: Registry
+before(async () => {
+  registry = await loadRegistry(commandsDir)
+})
+
+interface RpcOptions {
+  /** 헤더 덮어쓰기. undefined 값 = 헤더 제거 */
+  headers?: Record<string, string | undefined>
+  meta?: Record<string, unknown>
+  version?: string
+  id?: number
+}
+
+/** 2026-07-28 요청: _meta envelope + MCP-Protocol-Version · Mcp-Method · Mcp-Name · Mcp-Param-Command 헤더 */
+function rpc(url: string, method: string, params: Record<string, unknown> = {}, options: RpcOptions = {}) {
+  const version = options.version ?? VERSION
+  const body = {
+    jsonrpc: "2.0",
+    id: options.id ?? 1,
+    method,
+    params: {
+      ...params,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        ...options.meta,
+      },
+    },
+  }
+  const headers: Record<string, string | undefined> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    "MCP-Protocol-Version": version,
+    "Mcp-Method": method,
+  }
+  if (method === "tools/call") {
+    headers["Mcp-Name"] = String(params.name)
+    const command = (params.arguments as { command?: unknown } | undefined)?.command
+    if (typeof command === "string") headers["Mcp-Param-Command"] = command
+  }
+  Object.assign(headers, options.headers)
+  return fetch(url, {
+    method: "POST",
+    headers: Object.fromEntries(Object.entries(headers).filter((e): e is [string, string] => e[1] !== undefined)),
+    body: JSON.stringify(body),
+  })
+}
+
+async function call(url: string, tool: string, args: Record<string, unknown>, options: RpcOptions = {}) {
+  const res = await rpc(url, "tools/call", { name: tool, arguments: args }, options)
+  assert.equal(res.status, 200, await res.clone().text())
+  assert.match(res.headers.get("content-type") ?? "", /application\/json/)
+  const body = (await res.json()) as { result: CallResult }
+  return body.result
+}
+
+interface CallResult {
+  content: { type: string; text: string }[]
+  structuredContent?: unknown
+  isError?: boolean
+}
+
+function errorCode(result: CallResult): unknown {
+  assert.equal(result.isError, true, JSON.stringify(result))
+  return (result.structuredContent as { error: { code: string } }).error.code
+}
+
+async function withServer(options: Partial<McpHttpOptions>, run: (server: McpHttpServer) => Promise<void>) {
+  const server = await startMcpHttpServer({ registry, ...options, server: { port: 0, ...options.server } })
+  try {
+    await run(server)
+  } finally {
+    await server.close()
+  }
+}
+
+const TOKENS: Record<string, Principal> = {
+  admin: { id: "user_admin", kind: "token", scopes: ["*"] },
+  reader: { id: "user_reader", kind: "token", scopes: [] },
+}
+
+function bearerAuth({ authorization }: { authorization: string | undefined }): Principal {
+  if (authorization === undefined) throw unauthenticated("missing_token")
+  const principal = TOKENS[authorization.replace(/^Bearer\s+/i, "")]
+  if (!principal) throw unauthenticated("invalid_token")
+  return principal
+}
+
+describe("MCP Streamable HTTP", () => {
+  let server: McpHttpServer
+  before(async () => {
+    server = await startMcpHttpServer({ registry, auth: bearerAuth, server: { port: 0 } })
+  })
+  after(() => server.close())
+  const admin = { headers: { Authorization: "Bearer admin" } }
+
+  test("기본 바인딩 127.0.0.1 · 경로 /mcp", () => {
+    assert.equal(server.host, "127.0.0.1")
+    assert.match(server.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+  })
+
+  test("tools/call 성공: structuredContent = 핸들러 반환값 + text", async () => {
+    const result = await call(server.url, "execute", { command: "users.get", args: { id: "usr_1" } }, admin)
+    assert.equal(result.isError, undefined)
+    assert.deepEqual(result.structuredContent, { id: "usr_1", name: "Ada" })
+    assert.deepEqual(JSON.parse(result.content[0]!.text), { id: "usr_1", name: "Ada" })
+  })
+
+  test("principal 은 auth 결과 · 별칭 호출", async () => {
+    const renamed = await call(server.url, "execute", { command: "users.rename", args: { id: "u", name: "B" } }, admin)
+    assert.deepEqual(renamed.structuredContent, { id: "u", name: "B", by: "user_admin" })
+    const alias = await call(server.url, "execute", { command: "users.fetch", args: { id: "u" } }, admin)
+    assert.deepEqual(alias.structuredContent, { id: "u", name: "Ada" })
+  })
+
+  test("헤더 불일치 · 누락 = 400 -32020", async () => {
+    const cases: RpcOptions[] = [
+      { headers: { "Mcp-Method": "tools/list" } },
+      { headers: { "Mcp-Name": "query" } },
+      { headers: { "Mcp-Param-Command": "users.rename" } },
+      { headers: { "MCP-Protocol-Version": undefined } },
+      { headers: { "Mcp-Method": undefined } },
+      { headers: { "Mcp-Name": undefined } },
+      { headers: { "Mcp-Param-Command": undefined } },
+    ]
+    for (const options of cases) {
+      const res = await rpc(server.url, "tools/call", { name: "execute", arguments: { command: "users.get", args: { id: "u" } } }, {
+        headers: { ...admin.headers, ...options.headers },
+      })
+      assert.equal(res.status, 400, JSON.stringify(options))
+      const body = (await res.json()) as { error: { code: number } }
+      assert.equal(body.error.code, -32020, JSON.stringify(options))
+    }
+  })
+
+  test("GET · DELETE = 405 (Allow: POST)", async () => {
+    for (const method of ["GET", "DELETE"]) {
+      const res = await fetch(server.url, { method, headers: { Accept: "text/event-stream", "Mcp-Session-Id": "s1" } })
+      assert.equal(res.status, 405, method)
+      assert.equal(res.headers.get("allow"), "POST")
+      await res.body?.cancel()
+    }
+  })
+
+  test("허용 목록 밖 Origin = 403 · loopback Origin 과 Origin 없음은 통과", async () => {
+    const bad = await rpc(server.url, "tools/list", {}, { headers: { Origin: "https://evil.example" } })
+    assert.equal(bad.status, 403)
+    await bad.body?.cancel()
+    for (const origin of ["http://localhost:5173", "http://127.0.0.1:8080", undefined]) {
+      const res = await rpc(server.url, "tools/list", {}, { headers: { ...admin.headers, Origin: origin } })
+      assert.equal(res.status, 200, String(origin))
+      await res.body?.cancel()
+    }
+  })
+
+  test("미지원 버전 = 400 UnsupportedProtocolVersionError", async () => {
+    const res = await rpc(server.url, "tools/list", {}, { ...admin, version: "2099-01-01" })
+    assert.equal(res.status, 400)
+    const body = (await res.json()) as { error: { code: number; data: { supported: string[]; requested: string } } }
+    assert.equal(body.error.code, -32022)
+    assert.deepEqual(body.error.data.supported, [VERSION])
+    assert.equal(body.error.data.requested, "2099-01-01")
+  })
+
+  test("server/discover", async () => {
+    const res = await rpc(server.url, "server/discover", {}, admin)
+    assert.equal(res.status, 200)
+    const { result } = (await res.json()) as {
+      result: { supportedVersions: string[]; capabilities: { tools?: unknown }; ttlMs: number }
+    }
+    assert.ok(result.supportedVersions.includes(VERSION))
+    assert.ok(result.capabilities.tools)
+    assert.equal(typeof result.ttlMs, "number")
+  })
+
+  test("tools/list: execute 1개 · x-mcp-header · ttlMs · cacheScope · 최악값 annotations", async () => {
+    const res = await rpc(server.url, "tools/list", {}, admin)
+    const { result } = (await res.json()) as {
+      result: {
+        tools: { name: string; inputSchema: { properties: Record<string, Record<string, unknown>> }; annotations: Record<string, unknown> }[]
+        ttlMs: number
+        cacheScope: string
+      }
+    }
+    assert.deepEqual(
+      result.tools.map((t) => t.name),
+      ["execute"],
+    )
+    const tool = result.tools[0]!
+    assert.equal(tool.inputSchema.properties.command!["x-mcp-header"], "Command")
+    assert.equal(tool.annotations.readOnlyHint, false)
+    assert.equal(tool.annotations.destructiveHint, true)
+    assert.equal(result.ttlMs, 300_000)
+    assert.equal(result.cacheScope, "public")
+  })
+
+  test("help 3단계", async () => {
+    const root = await call(server.url, "execute", { command: "help" }, admin)
+    const rootValue = root.structuredContent as { kind: string; namespaces: { id: string }[]; commands: { id: string }[] }
+    assert.equal(rootValue.kind, "root")
+    assert.deepEqual(
+      rootValue.namespaces.map((n) => n.id),
+      ["jobs", "users"],
+    )
+    assert.deepEqual(
+      rootValue.commands.map((c) => c.id),
+      ["ping"],
+    )
+    assert.match(root.content[0]!.text, /users\s+User management/)
+
+    const ns = await call(server.url, "execute", { command: "help", args: { target: "users" } }, admin)
+    const nsValue = ns.structuredContent as { kind: string; commands: { id: string }[] }
+    assert.equal(nsValue.kind, "namespace")
+    assert.deepEqual(
+      nsValue.commands.map((c) => c.id),
+      ["users.delete", "users.get", "users.rename"],
+    )
+
+    const cmd = await call(server.url, "execute", { command: "help", args: { target: "users.fetch" } }, admin)
+    const cmdValue = cmd.structuredContent as Record<string, unknown>
+    assert.equal(cmdValue.kind, "command")
+    assert.equal(cmdValue.id, "users.get")
+    assert.equal(cmdValue.readOnly, true)
+    assert.deepEqual(cmdValue.examples, [{ id: "usr_123" }])
+    assert.ok(cmdValue.inputSchema)
+    assert.ok(Array.isArray(cmdValue.errors))
+
+    const unknown = await call(server.url, "execute", { command: "help", args: { target: "users.gte" } }, admin)
+    assert.equal(errorCode(unknown), "UNKNOWN_COMMAND")
+  })
+
+  test("구조화 오류 = isError + structuredContent.error", async () => {
+    const unknown = await call(server.url, "execute", { command: "users.gte" }, admin)
+    assert.equal(errorCode(unknown), "UNKNOWN_COMMAND")
+    assert.deepEqual((unknown.structuredContent as { error: { suggested: string[] } }).error.suggested, ["users.get"])
+    const invalid = await call(server.url, "execute", { command: "users.get", args: {} }, admin)
+    assert.equal(errorCode(invalid), "INVALID_ARGUMENT")
+    assert.deepEqual((invalid.structuredContent as { error: { missing_fields: string[] } }).error.missing_fields, ["id"])
+    const scope = await call(server.url, "execute", { command: "users.delete", args: { id: "u" } }, {
+      headers: { Authorization: "Bearer reader" },
+    })
+    assert.equal(errorCode(scope), "PERMISSION_DENIED")
+  })
+
+  test("잘못된 토큰 · 토큰 없음 = 401 UNAUTHENTICATED (anonymous 로 낮추지 않음)", async () => {
+    for (const authorization of ["Bearer nope", undefined]) {
+      const res = await rpc(server.url, "tools/call", { name: "execute", arguments: { command: "ping" } }, {
+        headers: { Authorization: authorization },
+      })
+      assert.equal(res.status, 401, String(authorization))
+      assert.match(res.headers.get("www-authenticate") ?? "", /^Bearer/)
+      const body = (await res.json()) as { error: { data: { code: string; reason: string } } }
+      assert.equal(body.error.data.code, "UNAUTHENTICATED")
+      assert.equal(body.error.data.reason, authorization ? "invalid_token" : "missing_token")
+    }
+  })
+
+  test("Mcp-Session-Id 무시 (stateless)", async () => {
+    const result = await call(server.url, "execute", { command: "ping" }, {
+      headers: { ...admin.headers, "Mcp-Session-Id": "does-not-exist" },
+    })
+    assert.deepEqual(result.structuredContent, { pong: true, principal: "user_admin" })
+  })
+
+  test("2025-11-25 요청 (envelope 없음) 도 stateless 로 응답", async () => {
+    const legacy = (method: string, params: Record<string, unknown>, id: number) =>
+      fetch(server.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+          Authorization: "Bearer admin",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      })
+    const init = await legacy(
+      "initialize",
+      { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "old-client", version: "1.0.0" } },
+      1,
+    )
+    assert.equal(init.status, 200)
+    const initBody = await readRpc(init)
+    assert.equal((initBody.result as { protocolVersion: string }).protocolVersion, "2025-11-25")
+
+    const res = await legacy("tools/call", { name: "execute", arguments: { command: "users.get", args: { id: "u" } } }, 2)
+    assert.equal(res.status, 200)
+    const body = await readRpc(res)
+    assert.deepEqual((body.result as CallResult).structuredContent, { id: "u", name: "Ada" })
+  })
+
+  test("progressToken 있는 요청 = SSE (X-Accel-Buffering: no) · 스트림 종료 = 취소", async () => {
+    const before = { ...waitState }
+    const controller = new AbortController()
+    const res = await fetch(server.url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": VERSION,
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "execute",
+        "Mcp-Param-Command": "jobs.wait",
+        Authorization: "Bearer admin",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: {
+          name: "execute",
+          arguments: { command: "jobs.wait", args: { ms: 10_000 } },
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": VERSION,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            progressToken: "p1",
+          },
+        },
+      }),
+    })
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/)
+    assert.equal(res.headers.get("x-accel-buffering"), "no")
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ""
+    while (!text.includes("notifications/progress")) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value, { stream: true })
+    }
+    assert.match(text, /"progressToken":"p1"/)
+    assert.equal(waitState.started, before.started + 1)
+    controller.abort()
+    await reader.cancel().catch(() => {})
+    await waitFor(() => waitState.aborted === before.aborted + 1)
+  })
+})
+
+describe("노출 방식 split", () => {
+  test("query (readOnly · help) + mutate. query 로 쓰기 명령어 = PERMISSION_DENIED", async () => {
+    await withServer({ tools: "split", auth: bearerAuth }, async ({ url }) => {
+      const admin = { headers: { Authorization: "Bearer admin" } }
+      const list = (await (await rpc(url, "tools/list", {}, admin)).json()) as {
+        result: { tools: { name: string; annotations: Record<string, unknown> }[] }
+      }
+      assert.deepEqual(
+        list.result.tools.map((t) => [t.name, t.annotations.readOnlyHint, t.annotations.destructiveHint]),
+        [
+          ["query", true, false],
+          ["mutate", false, true],
+        ],
+      )
+
+      const denied = await call(url, "query", { command: "users.rename", args: { id: "u", name: "B" } }, admin)
+      assert.equal(errorCode(denied), "PERMISSION_DENIED")
+      assert.equal((denied.structuredContent as { error: { reason: string } }).error.reason, "read_only")
+
+      const read = await call(url, "query", { command: "users.get", args: { id: "u" } }, admin)
+      assert.deepEqual(read.structuredContent, { id: "u", name: "Ada" })
+      const write = await call(url, "mutate", { command: "users.rename", args: { id: "u", name: "B" } }, admin)
+      assert.deepEqual(write.structuredContent, { id: "u", name: "B", by: "user_admin" })
+
+      const help = await call(url, "query", { command: "help", args: { target: "users" } }, admin)
+      const commands = (help.structuredContent as { commands: { id: string; tool: string }[] }).commands
+      assert.deepEqual(
+        commands.map((c) => [c.id, c.tool]),
+        [
+          ["users.delete", "mutate"],
+          ["users.get", "query"],
+          ["users.rename", "mutate"],
+        ],
+      )
+    })
+  })
+})
+
+describe("auth 미설정 = anonymous", () => {
+  test("readOnly 명령어만 실행, 쓰기 명령어 거부", async () => {
+    await withServer({}, async ({ url }) => {
+      const read = await call(url, "execute", { command: "ping" })
+      assert.deepEqual(read.structuredContent, { pong: true, principal: "anonymous" })
+      const write = await call(url, "execute", { command: "users.rename", args: { id: "u", name: "B" } }, {
+        headers: { Authorization: "Bearer admin" },
+      })
+      assert.equal(errorCode(write), "PERMISSION_DENIED")
+      assert.equal((write.structuredContent as { error: { reason: string } }).error.reason, "anonymous")
+    })
+  })
+})
+
+describe("allowedOrigins 지정", () => {
+  test("목록의 origin 만 허용", async () => {
+    await withServer({ server: { allowedOrigins: ["https://app.example.com"] } }, async ({ url }) => {
+      const ok = await rpc(url, "tools/list", {}, { headers: { Origin: "https://app.example.com" } })
+      assert.equal(ok.status, 200)
+      await ok.body?.cancel()
+      for (const origin of ["http://localhost:3000", "https://app.example.com:8443", "https://other.example.com"]) {
+        const res = await rpc(url, "tools/list", {}, { headers: { Origin: origin } })
+        assert.equal(res.status, 403, origin)
+        await res.body?.cancel()
+      }
+    })
+  })
+})
+
+test("mcp install 안내: claude mcp add (HTTP · stdio), 설정 파일은 쓰지 않음", () => {
+  const text = mcpInstallText({ name: "myapp", url: "https://api.example.com/mcp", auth: true })
+  assert.match(text, /claude mcp add --transport http myapp https:\/\/api\.example\.com\/mcp/)
+  assert.match(text, /--header "Authorization: Bearer <token>"/)
+  assert.match(text, /claude mcp add myapp -- npx mext mcp --stdio/)
+  const remoteOnly = mcpInstallText({ name: "myapp", url: "https://api.example.com/mcp", stdioCommand: false })
+  assert.doesNotMatch(remoteOnly, /--stdio/)
+  assert.match(mcpInstallText(), /claude mcp add --transport http mext http:\/\/127\.0\.0\.1:3100\/mcp/)
+})
+
+/** JSON 또는 SSE 응답에서 JSON-RPC 응답 메시지 */
+async function readRpc(res: Response): Promise<{ result?: unknown; error?: unknown }> {
+  const text = await res.text()
+  if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return JSON.parse(text)
+  for (const line of text.split("\n")) {
+    if (!line.startsWith("data:")) continue
+    const message = JSON.parse(line.slice(5)) as { id?: unknown; result?: unknown; error?: unknown }
+    if (message.id !== undefined && (message.result !== undefined || message.error !== undefined)) return message
+  }
+  throw new Error(`no JSON-RPC response in SSE: ${text}`)
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now()
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) assert.fail("timed out")
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}

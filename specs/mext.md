@@ -220,11 +220,11 @@ Streamable HTTP    서비스 · 원격 실행. 고객 CLI 와 MCP 클라이언�
 stdio              로컬에서 바로 실행해 보는 용도. 서버 배포 · auth 없음
 ```
 
-미구현: Registry 실행 · help · 노출 방식은 transport 에 의존하지 않는다. transport 는 메시지 송수신 · 취소 신호 · principal 생성만 담당한다.
+Registry 실행 · help · 노출 방식은 transport 에 의존하지 않는다. transport 는 메시지 송수신 · 취소 신호 · principal 생성만 담당한다.
 
-미구현: 서버 구현은 `@modelcontextprotocol/server` (TypeScript SDK v2) 를 사용한다.
+서버 구현은 `@modelcontextprotocol/server` (TypeScript SDK v2) 를 사용한다.
 
-미구현: transport
+transport
 
 ```text
 엔드포인트     POST /mcp 하나. GET · DELETE = 405
@@ -259,7 +259,7 @@ Origin         존재하고 허용 목록 밖이면 403
 
 미구현: 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry.
 
-미구현: help 탐색. `command: "help"` + `args.target`.
+help 탐색. `command: "help"` + `args.target`.
 
 ```text
 execute({ command: "help" })                                  네임스페이스 목록
@@ -269,7 +269,7 @@ execute({ command: "help", args: { target: "users.get" } })   설명 · 입력 �
 
 help 를 거치지 않은 유효한 호출도 실행한다. 검증은 서버가 독립적으로 수행한다.
 
-미구현: 도구 노출 방식
+도구 노출 방식
 
 ```text
 execute (기본)     도구 1개. 모든 명령어 · help
@@ -278,9 +278,9 @@ split              query (readOnly 명령어 · help, readOnlyHint: true) + muta
 ```
 
 미구현: 노출 방식은 `mext.config.ts` 에서 고른다.
-미구현: dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
+dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
 
-미구현: 2025-11-25 이하 클라이언트 요청은 SDK `isLegacyRequest` 로 판별해 stateless 로 응답한다.
+2025-11-25 이하 클라이언트 요청은 SDK `isLegacyRequest` 로 판별해 stateless 로 응답한다.
 미구현: tasks 확장 미사용. 오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
 
 ## 7. Skill
