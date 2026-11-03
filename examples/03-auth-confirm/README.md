@@ -1,6 +1,6 @@
 # 03-auth-confirm
 
-`mext.config.ts` 의 `auth` 함수 하나를 원격 CLI (`mext run --url`) 와 MCP 클라이언트가 함께 거친다. scopes 검사 · destructive 명령어 확인 (MRTR) · OAuth login.
+`mext.config.ts` 의 `auth` 함수 하나를 원격 CLI (`mext run --url` · 고객 CLI `myapp`) 와 MCP 클라이언트가 함께 거친다. scopes 검사 · destructive 명령어 확인 (MRTR) · OAuth login · 고객 CLI 빌드 · 배포.
 
 ```text
 03-auth-confirm/
@@ -10,8 +10,9 @@
 │       ├── _index.md
 │       ├── list.ts          # readOnly, scopes notes:read
 │       └── delete.ts        # destructive, requiresConfirmation, scopes notes:write
-├── mext.config.ts           # app · auth · oauth
+├── mext.config.ts           # app · auth · oauth · cli (고객 CLI myapp)
 ├── app.ts                   # ctx.app (메모리 저장소) · MextApp 타입 확장
+├── .mext/                   # mext build 산출물 (git 제외). cli/ = 고객 CLI npm 패키지
 └── auth/
     ├── token.ts             # 개발용 토큰 (HS256 JWT) 발급 · 검증
     ├── dev-server.ts        # 개발용 OAuth 인가 서버 (로그인 화면 없이 바로 승인)
@@ -29,9 +30,9 @@ notes delete   notes:write + 확인 (CLI = [y/N] · --yes, MCP = InputRequiredRe
 ## 실행
 
 ```bash
-cd examples/03-auth-confirm
+cd examples/03-auth-confirm # npx mext = 루트 npm run build 후. 없이: npm run mext -- …
 npm run auth-server        # 터미널 1: 개발용 인가 서버 http://127.0.0.1:4000
-npx mext dev               # 터미널 2: MCP 서버 http://127.0.0.1:3100/mcp
+npx mext dev               # 터미널 2: MCP 서버 http://127.0.0.1:3100/mcp (npm run dev)
 ```
 
 ## CLI
@@ -64,17 +65,74 @@ MEXT_TOKEN=$(npm run -s token -- notes:read) npx mext run --url $URL notes delet
 MEXT_TOKEN=bad npx mext run --url $URL whoami      # UNAUTHENTICATED (401) · login 안내 (exit 77)
 ```
 
-`mext login` 흐름: 보호 자원 메타데이터 (`/.well-known/oauth-protected-resource/mcp`) → 인가 서버 메타데이터 → 동적 클라이언트 등록 → PKCE (S256) + loopback redirect (`127.0.0.1`) → token (`resource` = 서버 URL). 토큰은 OS 키체인 (없으면 `~/.config/mext/credentials.json`, 0600) 에 서버 URL 별로 저장된다.
+`mext login` 흐름: 보호 자원 메타데이터 (`/.well-known/oauth-protected-resource/mcp`) → 인가 서버 메타데이터 → 동적 클라이언트 등록 → PKCE (S256) + loopback redirect (`127.0.0.1`) → token (`resource` = 서버 URL). 토큰은 OS 키체인 (없으면 · `MEXT_NO_KEYRING=1` 이면 `~/.config/mext/credentials.json`, 0600) 에 서버 URL 별로 저장된다. `mext logout --url $URL` = 인가 서버 `revocation_endpoint` 가 있으면 폐기 후 삭제.
 
-고객 CLI (`mext.config.ts` 의 `cli`): `mext build` 가 `.mext/cli/` (npm 패키지, 의존성 없음) 를 만든다. `mext run --url` 과 같은 원격 경로 · 출력 · exit code.
+headless (SSH · 컨테이너 · CI) 로그인:
 
 ```bash
-npx mext build                                     # .mext/cli/{package.json,bin.js,README.md}
-node .mext/cli/bin.js help                         # 내장 manifest 로 help (오프라인 가능)
-node .mext/cli/bin.js login                        # 토큰 저장 위치 = ~/.config/myapp · 키체인 "myapp credentials"
+npx mext login --url $URL --no-browser             # 브라우저를 열지 않고 authorize URL 만 stderr 출력. SSH · DISPLAY 없음은 자동
+# → 다른 기기 브라우저에서 URL 열기 → 승인 후 주소창의 redirect URL (http://127.0.0.1:…/callback?code=…) 을
+#   "Redirect URL:" 프롬프트에 붙여넣기 (loopback 이 닿지 않을 때). loopback 수신과 먼저 온 쪽 사용
+npx mext login --url $URL --device                 # device flow (인가 서버 메타데이터에 device_authorization_endpoint 가 있을 때)
+npm run -s token | npx mext login --url $URL --with-token   # API key 를 stdin 한 줄로 저장 (tools/list 로 확인)
+```
+
+개발용 인가 서버 (`auth/dev-server.ts`) 는 device flow 를 제공하지 않는다.
+
+## dev → build → start
+
+```bash
+npx mext dev               # npm run dev. 개발: commands/ · mext.config.ts 감시
+npx mext build             # npm run build. .mext/ (서버) + .mext/cli/ (고객 CLI)
+npx mext start             # npm run start. 운영: .mext/ 만 사용. AUTH_ISSUER · AUTH_SECRET · PORT 는 실행 시 환경변수
+```
+
+```text
+Built .mext/ (3 commands, buildId …)
+
+  Command       Safety                 Scopes
+  notes.delete  destructive · confirm  notes:write
+  notes.list    readOnly               notes:read
+  whoami        readOnly               -
+
+Start: node .mext/server.js [--stdio]
+Customer CLI: .mext/cli/ (myapp@0.0.0, bin myapp, bundled, … KB). Publish: npm publish .mext/cli
+```
+
+`.mext/` 는 git 에 넣지 않는다 (산출물).
+
+## 고객 CLI (myapp)
+
+`mext.config.ts` 의 `cli: { bin: "myapp", url }` → `mext build` 가 `.mext/cli/` 를 만든다. 의존성 없는 npm 패키지 (`package.json` · 번들된 `bin.js` · `README.md`). 핸들러 · 서버 코드 · 서버 비밀 없음, 원격 실행만.
+결과 · 오류 본문 · exit code = `mext run --url` (같은 서버 · 같은 토큰). 차이는 login 안내 (`myapp login`) 와 환경변수 접두 (`MYAPP_`).
+
+```bash
+npm publish .mext/cli                              # 고객 배포 (packageName · version 은 cli 설정, 기본 = bin · package.json version)
+
+# 고객
+npm install -g myapp
+myapp help                                         # 내장 manifest 로 help (오프라인 가능)
+myapp login                                        # OAuth. --no-browser · --device · --with-token (위와 같음)
+myapp whoami                                       # id demo-user
+myapp notes delete n1                              # [y/N] → 서버 재시도
+myapp logout                                       # 토큰 폐기 · 삭제
+myapp mcp install                                  # claude mcp add --transport http myapp <url> 안내
+myapp --version
+```
+
+```text
+MYAPP_TOKEN        API key (CI 등). 저장된 토큰보다 우선
+MYAPP_URL          서버 URL 변경 (staging · 로컬 테스트). 기본 = cli.url
+MYAPP_NO_KEYRING   키체인 대신 ~/.config/myapp/credentials.json (0600)
+```
+
+빌드 직후 로컬 확인 (npm publish 전):
+
+```bash
+npx mext start                                     # 터미널 2 (npm run auth-server 는 터미널 1)
+node .mext/cli/bin.js login                        # cli.url = http://127.0.0.1:3100/mcp
 MYAPP_TOKEN=$(npm run -s token) node .mext/cli/bin.js notes delete n1 --yes --json
-MYAPP_URL=https://staging.example.com/mcp node .mext/cli/bin.js whoami   # 서버 URL 변경
-npm publish .mext/cli                              # 고객 배포 → myapp login · myapp notes list
+MYAPP_URL=https://staging.example.com/mcp node .mext/cli/bin.js whoami
 ```
 
 ## MCP (Streamable HTTP)

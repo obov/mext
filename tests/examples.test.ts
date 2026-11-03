@@ -1,19 +1,22 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { cp, mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join, relative } from "node:path"
 import { Readable } from "node:stream"
 import { runCli, type CliIo } from "@obov/mext"
 import { startDevAuthServer, type DevAuthServer } from "../examples/03-auth-confirm/auth/dev-server.ts"
 import { issueToken } from "../examples/03-auth-confirm/auth/token.ts"
 
-// examples/ e2e: 같은 입력에 CLI --json (mext run · mext run --url) = MCP structuredContent (HTTP · stdio)
+// examples/ e2e: 같은 입력에 CLI --json (mext run · mext run --url) = MCP structuredContent (HTTP · stdio).
+// 생명주기: mext dev 결과 = mext build → mext start 결과 (임시 복사본에서 빌드, 저장소에 .mext/ 산출물을 남기지 않음).
+// 03 = 고객 CLI (.mext/cli/bin.js) 결과 = mext run --url. 04 = instrumentation.ts register · onCommandError
 
 const VERSION = "2026-07-28"
-const bin = join(import.meta.dirname, "../packages/mext/src/cli/bin.ts")
-const example = (name: string): string => join(import.meta.dirname, "../examples", name)
+const root = join(import.meta.dirname, "..")
+const bin = join(root, "packages/mext/src/cli/bin.ts")
+const example = (name: string): string => join(root, "examples", name)
 const MINIMAL = example("01-minimal")
 const NAMESPACES = example("02-namespaces")
 const AUTH = example("03-auth-confirm")
@@ -90,7 +93,8 @@ class Child {
       this.stderr += chunk
       this.notify()
     })
-    this.exited = new Promise((resolve) => this.proc.on("exit", (code) => resolve(code)))
+    // close = 종료 + stdout · stderr 끝까지 읽음 (exit 은 남은 출력보다 먼저 올 수 있다)
+    this.exited = new Promise((resolve) => this.proc.on("close", (code) => resolve(code)))
   }
 
   private notify(): void {
@@ -138,11 +142,42 @@ class Child {
   }
 }
 
-/** mext dev --port 0 (example 의 mext.config.ts 사용) */
-async function startHttp(cwd: string, env: Record<string, string> = {}): Promise<{ child: Child; url: string }> {
-  const child = new Child(cwd, ["dev", "--port", "0"], env)
+/** 고객 CLI 실행 파일 (node <bin.js>). env = PATH · HOME (임시) + 주어진 값만 (부모 env · NODE_OPTIONS 미상속) */
+function customer(binJs: string, argv: string[], env: Record<string, string>, onStderr?: (chunk: string) => void): Promise<Run> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [binJs, ...argv], { env: { PATH: process.env.PATH ?? "", HOME: tmp, ...env } })
+    let stdout = ""
+    let stderr = ""
+    child.stdout.setEncoding("utf8").on("data", (c: string) => (stdout += c))
+    child.stderr.setEncoding("utf8").on("data", (c: string) => {
+      stderr += c
+      onStderr?.(c)
+    })
+    child.on("error", reject)
+    child.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }))
+    child.stdin.end()
+  })
+}
+
+/** mext dev --port 0 (example 의 mext.config.ts 사용) · mext start --port 0 (.mext/ 만 사용) */
+async function startHttp(cwd: string, env: Record<string, string> = {}, mode: "dev" | "start" = "dev"): Promise<{ child: Child; url: string }> {
+  const child = new Child(cwd, [mode, "--port", "0"], env)
   const url = await child.until(() => /listening on (\S+)/.exec(child.stderr)?.[1], "HTTP url")
   return { child, url }
+}
+
+/**
+ * examples/<name> → 임시 폴더 복사 (node_modules · .mext 제외) + 저장소 node_modules 링크 → mext build.
+ * 반환 = 복사본 폴더 (.mext/ 포함). 저장소의 예제 폴더에는 빌드 산출물이 생기지 않는다
+ */
+async function buildCopy(source: string): Promise<string> {
+  const dir = join(tmp, basename(source))
+  await cp(source, dir, { recursive: true, filter: (src) => !/(^|[/\\])(node_modules|\.mext)$/.test(relative(source, src)) })
+  await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir")
+  const r = await mext(dir, ["build"])
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /^Built \.mext\/ \(\d+ commands?, buildId [0-9a-f]{16}\)/)
+  return dir
 }
 
 /* ---------------------------------------------------------------- MCP 클라이언트 요청 (2026-07-28) */
@@ -268,6 +303,35 @@ describe("01-minimal: CLI (로컬 · 원격) = MCP (HTTP · stdio)", () => {
     assert.deepEqual(json(missing.stderr), errorOf(await call(http.url, "greet", {})))
   })
 
+  test("mext build → mext start (HTTP · stdio): --json · structuredContent = mext dev", async () => {
+    const built = await buildCopy(MINIMAL)
+    const start = await startHttp(built, {}, "start")
+    const startStdio = new Child(built, ["start", "--stdio"])
+    try {
+      assert.match(start.child.stderr, /buildId [0-9a-f]{16}/)
+      for (const [argv, args] of [
+        [["greet", "Ada"], { name: "Ada" }],
+        [["greet", "Grace", "--excited"], { name: "Grace", excited: true }],
+      ] as const) {
+        const local = await mext(MINIMAL, ["run", ...argv, "--json"])
+        const viaStart = await mext(MINIMAL, ["run", "--url", start.url, ...argv, "--json"])
+        assert.equal(viaStart.code, 0, viaStart.stderr)
+        assert.equal(viaStart.stdout, local.stdout)
+        const want = (await call(http.url, "greet", args)).structuredContent
+        assert.deepEqual((await call(start.url, "greet", args)).structuredContent, want)
+        assert.deepEqual((await callStdio(startStdio, "greet", args)).structuredContent, want)
+        assert.deepEqual(json(viaStart.stdout), want)
+      }
+      // help · 입력 오류도 같은 텍스트 · exit code
+      for (const argv of [["help"], ["greet", "--help"], ["greet"]]) {
+        const viaStart = await mext(MINIMAL, ["run", ...argv], { env: { MEXT_URL: start.url } })
+        assert.deepEqual(viaStart, await mext(MINIMAL, ["run", ...argv], { env: { MEXT_URL: http.url } }), argv.join(" "))
+      }
+    } finally {
+      await Promise.all([start.child.kill(), startStdio.kill()])
+    }
+  })
+
   test("mext mcp install = claude mcp add 안내 (HTTP · stdio)", async () => {
     const r = await mext(MINIMAL, ["mcp", "install", "--name", "minimal"])
     assert.equal(r.code, 0)
@@ -344,6 +408,35 @@ describe("02-namespaces: users/ · orders/ · _index.md · help 탐색", () => {
       [undefined, "users", "users.get"].map(async (t) => (await call(http.url, "help", t ? { target: t } : {})).structuredContent.kind),
     )
     assert.deepEqual(kinds, ["root", "namespace", "command"])
+  })
+
+  test("mext build → mext start: 명령어 · help · UNKNOWN_COMMAND = mext dev", async () => {
+    const built = await buildCopy(NAMESPACES)
+    const start = await startHttp(built, {}, "start")
+    try {
+      for (const argv of [["users", "--json"], ["users", "show", "usr_2", "--json"], ["orders", "list", "--user-id", "usr_2", "--json"]]) {
+        const viaStart = await mext(NAMESPACES, ["run", "--url", start.url, ...argv])
+        assert.equal(viaStart.code, 0, viaStart.stderr)
+        assert.equal(viaStart.stdout, (await mext(NAMESPACES, ["run", ...argv])).stdout, argv.join(" "))
+      }
+      // help (manifest 만으로 응답) · 오타
+      for (const argv of [["help"], ["users", "--help"], ["users", "get", "--help"], ["users", "gett"]]) {
+        const viaStart = await mext(NAMESPACES, ["run", ...argv], { env: { MEXT_URL: start.url } })
+        assert.deepEqual(viaStart, await mext(NAMESPACES, ["run", ...argv], { env: { MEXT_URL: http.url } }), argv.join(" "))
+      }
+      for (const [command, args] of [
+        ["help", {}],
+        ["help", { target: "users" }],
+        ["help", { target: "users.get" }],
+        ["orders.get", { id: "ord_2" }],
+        ["users.gett", {}],
+      ] as const) {
+        const [got, want] = await Promise.all([call(start.url, command, args), call(http.url, command, args)])
+        assert.deepEqual([got.isError, got.structuredContent], [want.isError, want.structuredContent], command)
+      }
+    } finally {
+      await start.child.kill()
+    }
   })
 
   test("오타 = UNKNOWN_COMMAND (suggested · usage): CLI = MCP", async () => {
@@ -498,6 +591,100 @@ describe("03-auth-confirm: 원격 CLI 와 MCP 의 같은 auth · scopes · 확�
     assert.equal(del.code, 0, del.stderr)
     assert.deepEqual(json(del.stdout), { deleted: "n3" })
   })
+
+  describe("mext build → mext start · 고객 CLI (.mext/cli/bin.js)", () => {
+    let built: string
+    let start: { child: Child; url: string }
+    before(async () => {
+      built = await buildCopy(AUTH)
+      start = await startHttp(built, { AUTH_ISSUER: as.issuer }, "start")
+    })
+    after(() => start?.child.kill())
+
+    /** myapp = node .mext/cli/bin.js (별도 프로세스, 부모 env 미상속). 서버 = MYAPP_URL (mext start) */
+    const myapp = (argv: string[], token?: string, env: Record<string, string> = {}, onStderr?: (chunk: string) => void) =>
+      customer(join(built, ".mext/cli/bin.js"), argv, {
+        MYAPP_URL: start.url,
+        MYAPP_CREDENTIALS_FILE: join(tmp, "myapp-credentials.json"),
+        ...(token === undefined ? {} : { MYAPP_TOKEN: token }),
+        ...env,
+      }, onStderr)
+    const viaStart = (argv: string[], token?: string) =>
+      mext(AUTH, ["run", "--url", start.url, ...argv], { env: token === undefined ? {} : { MEXT_TOKEN: token } })
+
+    test("mext start = mext dev: auth · scopes · 확인 요청 (MRTR)", async () => {
+      const cases: [string, Record<string, unknown>, string | undefined][] = [
+        ["whoami", {}, undefined],
+        ["whoami", {}, writer],
+        ["notes.list", {}, undefined],
+        ["notes.delete", { id: "n1" }, reader],
+        ["notes.delete", { id: "n1" }, writer],
+      ]
+      for (const [command, args, token] of cases) {
+        const options = token === undefined ? {} : { token }
+        const [got, want] = await Promise.all([call(start.url, command, args, options), call(http.url, command, args, options)])
+        const view = (r: any) => [r.resultType, r.isError, r.structuredContent, r.inputRequests]
+        assert.deepEqual(view(got), view(want), `${command} ${token === writer ? "writer" : token === reader ? "reader" : "anonymous"}`)
+      }
+      const bad = await post(start.url, "whoami", {}, { token: "not-a-token" })
+      assert.equal(bad.status, 401)
+      assert.match(bad.headers.get("www-authenticate") ?? "", /^Bearer error="invalid_token", resource_metadata="/)
+    })
+
+    test("같은 토큰: myapp … --json = mext run --url … --json (stdout · 오류 본문 · exit code)", async () => {
+      const cases: [string[], string | undefined][] = [
+        [["whoami"], undefined],
+        [["whoami"], writer],
+        [["notes", "list"], reader],
+        [["notes", "list", "--owner", "demo-user"], reader],
+        [["notes", "list"], undefined], // PERMISSION_DENIED anonymous
+        [["notes", "delete", "n1", "--yes"], reader], // PERMISSION_DENIED scope
+        [["notes", "delete", "n1"], writer], // INPUT_UNAVAILABLE (TTY 없음)
+        [["notes", "delete", "n1", "--yes"], writer], // 멱등 삭제 → 두 번 모두 { deleted: "n1" }
+        [["notes", "gett"], writer], // UNKNOWN_COMMAND
+        [["whoami"], "not-a-token"], // UNAUTHENTICATED
+      ]
+      // 실행 파일별 차이 = login 안내 (myapp login · mext login --url <url>) · 토큰 환경변수 이름 (MYAPP_TOKEN · MEXT_TOKEN)
+      const body = (r: Run, login: string) => {
+        if (r.code === 0) return r.stdout
+        const error = json(r.stderr)
+        if (error.login !== undefined) assert.equal(error.login, login)
+        delete error.login
+        error.message = String(error.message).replace(/\b(MYAPP|MEXT)_TOKEN\b/, "<BIN>_TOKEN")
+        return error
+      }
+      for (const [argv, token] of cases) {
+        const customerRun = await myapp([...argv, "--json"], token)
+        const operator = await viaStart([...argv, "--json"], token)
+        const what = `${argv.join(" ")} (${token === undefined ? "no token" : token.slice(0, 8)})`
+        assert.equal(customerRun.code, operator.code, `${what}\n${customerRun.stderr}`)
+        assert.deepEqual(body(customerRun, "myapp login"), body(operator, `mext login --url ${start.url}`), what)
+      }
+      const notes = await myapp(["notes", "list", "--json"], reader)
+      assert.deepEqual(json(notes.stdout).map((n: { id: string }) => n.id), ["n2", "n3"])
+    })
+
+    test("myapp login (개발용 인가 서버, --no-browser) → 저장 토큰으로 실행 → myapp logout", async () => {
+      let followed: Promise<number> | undefined
+      const login = await myapp(["login", "--no-browser"], undefined, {}, (chunk) => {
+        const m = /http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+/.exec(chunk)
+        if (m && followed === undefined) followed = fetch(m[0]).then((res) => res.status)
+      })
+      assert.equal(login.code, 0, login.stderr)
+      assert.equal(await followed, 200)
+      const who = await myapp(["whoami", "--json"])
+      assert.equal(who.code, 0, who.stderr)
+      assert.deepEqual(json(who.stdout), { id: "demo-user", kind: "token", scopes: ["notes:read", "notes:write"] })
+
+      const install = await myapp(["mcp", "install"])
+      assert.equal(install.code, 0, install.stderr)
+      assert.ok(install.stdout.includes(`claude mcp add --transport http myapp ${start.url}`), install.stdout)
+
+      const logout = await myapp(["logout"])
+      assert.equal(logout.code, 0, logout.stderr)
+      assert.deepEqual(json((await myapp(["whoami", "--json"])).stdout).kind, "anonymous")
+    })
+  })
 })
 
 /* ================================================================ 04-long-running */
@@ -538,6 +725,61 @@ describe("04-long-running: ctx.progress · ctx.signal 취소", () => {
     const viaStdio = await callStdio(stdio, "report", args, { progressToken: "p2" })
     assert.deepEqual(viaStdio.structuredContent, result.structuredContent)
     assert.deepEqual(progressOf(stdio.messages()).filter((p) => p.progressToken === "p2"), expectedProgress("p2", 3))
+  })
+
+  const REGISTER = "instrumentation: register()\n"
+  const hookLine = (transport: string, kind: string) =>
+    `instrumentation: onCommandError report (${transport}, ${kind}): report failed at step 2\n`
+  const count = (text: string, line: string) => text.split(line).length - 1
+  const failing = { steps: 3, delayMs: 1, failAt: 2 }
+
+  test("instrumentation.ts: register() 1회 · 핸들러 예외 = EXECUTION_ERROR + onCommandError (로컬 · HTTP · stdio)", async () => {
+    // 로컬 mext run (자식 프로세스): register → progress → onCommandError → 오류 본문
+    const local = new Child(LONG, ["run", "report", "--steps", "3", "--delay-ms", "1", "--fail-at", "2", "--json"])
+    assert.equal(await local.exited, 1, local.stderr)
+    const prefix = `${REGISTER}[1/3] step 1\n${hookLine("local", "local")}`
+    assert.ok(local.stderr.startsWith(prefix), local.stderr)
+    const error = json(local.stderr.slice(prefix.length))
+    assert.deepEqual(error, { code: "EXECUTION_ERROR", message: "report failed at step 2" })
+
+    assert.deepEqual(errorOf(await call(http.url, "report", failing)), error)
+    await http.child.untilStderr(hookLine("http", "anonymous"))
+    assert.deepEqual(errorOf(await callStdio(stdio, "report", failing)), error)
+    await stdio.untilStderr(hookLine("stdio", "local"))
+    // 검증 오류 (MextError) 는 보고하지 않는다
+    assert.equal(errorOf(await call(http.url, "report", { steps: 0 })).code, "INVALID_ARGUMENT")
+    for (const child of [http.child, stdio]) {
+      assert.equal(count(child.stderr, REGISTER), 1, child.stderr)
+      assert.equal(count(child.stderr, "onCommandError"), 1, child.stderr)
+    }
+  })
+
+  test("mext build → mext start (HTTP · stdio): 결과 · progress · instrumentation = mext dev", async () => {
+    const built = await buildCopy(LONG)
+    const start = await startHttp(built, {}, "start")
+    const startStdio = new Child(built, ["start", "--stdio"])
+    try {
+      const argv = ["report", "--steps", "2", "--delay-ms", "1", "--json"]
+      const viaStart = await mext(LONG, ["run", "--url", start.url, ...argv])
+      assert.deepEqual(viaStart, await mext(LONG, ["run", ...argv]))
+
+      const args = { steps: 2, delayMs: 1 }
+      const got = await rpcMessages(await post(start.url, "report", args, { progressToken: "s1" }))
+      const want = await rpcMessages(await post(http.url, "report", args, { progressToken: "s1" }))
+      assert.deepEqual(progressOf(got), progressOf(want))
+      assert.deepEqual(got.find((m) => m.id !== undefined).result.structuredContent, want.find((m) => m.id !== undefined).result.structuredContent)
+      assert.deepEqual((await callStdio(startStdio, "report", args)).structuredContent, json(viaStart.stdout))
+
+      // .mext/instrumentation.js: 시작 시 register 1회, 핸들러 예외 = onCommandError
+      const error = errorOf(await call(http.url, "report", failing))
+      assert.deepEqual(errorOf(await call(start.url, "report", failing)), error)
+      await start.child.untilStderr(hookLine("http", "anonymous"))
+      assert.deepEqual(errorOf(await callStdio(startStdio, "report", failing)), error)
+      await startStdio.untilStderr(hookLine("stdio", "local"))
+      for (const child of [start.child, startStdio]) assert.equal(count(child.stderr, REGISTER), 1, child.stderr)
+    } finally {
+      await Promise.all([start.child.kill(), startStdio.kill()])
+    }
   })
 
   test("HTTP: 응답 스트림 종료 = ctx.signal abort", async () => {

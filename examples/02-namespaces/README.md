@@ -40,8 +40,21 @@ npx mext run users gett                   # UNKNOWN_COMMAND: Did you mean: mext 
 `--help --json` = MCP help 의 `structuredContent`. 원격 (`--url` · `MEXT_URL`) 도 서버 help 로 같은 텍스트를 만든다.
 
 ```bash
-npx mext dev                              # 다른 터미널
+npx mext dev                              # 다른 터미널 (npm run dev)
 MEXT_URL=http://127.0.0.1:3100/mcp npx mext run users --help
+```
+
+운영 빌드: `npx mext build` (npm run build) → `npx mext start` (npm run start). help · tools/list · UNKNOWN_COMMAND 는 `.mext/manifest.json` 만으로 응답하고, 명령어 모듈은 실행할 때 import 한다. 그래서 명령어 모듈 최상위에는 부수효과 (DB 연결 등) 를 두지 않는다 (`data.ts` 처럼 데이터 · 함수 정의만).
+
+```text
+Built .mext/ (5 commands, buildId …)
+
+  Command      Safety    Scopes
+  orders.get   readOnly  -
+  orders.list  readOnly  -
+  users        readOnly  -
+  users.get    readOnly  -
+  users.list   readOnly  -
 ```
 
 ## MCP (Streamable HTTP)

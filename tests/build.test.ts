@@ -105,9 +105,14 @@ describe("examples 01 ~ 04 build", () => {
         if (f.endsWith(".js") && f !== "server.js" && f !== "handler.js") assert.ok(files.includes(`${f}.map`), `${f}.map`)
       }
       assert.equal(files.includes("config.js"), hasConfig)
-      assert.ok(!files.includes("instrumentation.js"))
+      // instrumentation.ts = 04 만
+      const hasInstrumentation = existsSync(join(example(name), "instrumentation.ts"))
+      assert.equal(hasInstrumentation, name === "04-long-running")
+      assert.equal(files.includes("instrumentation.js"), hasInstrumentation)
+      assert.equal(manifest.instrumentation, hasInstrumentation ? "instrumentation.js" : undefined)
       // 소스 · 생성 파일 외 = chunks/ 아래만 (+ cli 설정이 있으면 cli/, tests/customer-cli.test.ts)
-      const other = files.filter((f) => !f.endsWith(".map") && !["manifest.json", "server.js", "handler.js", "package.json", "config.js", ...modules].includes(f))
+      const generated = ["manifest.json", "server.js", "handler.js", "package.json", "config.js", "instrumentation.js", ...modules]
+      const other = files.filter((f) => !f.endsWith(".map") && !generated.includes(f))
       const cliFiles = result.cli ? ["cli/README.md", "cli/bin.js", "cli/package.json"] : []
       assert.equal(result.cli !== undefined, name === "03-auth-confirm")
       assert.deepEqual(other.filter((f) => f.startsWith("cli/")), cliFiles)

@@ -6,14 +6,15 @@
 01-minimal/
 ├── commands/
 │   └── greet.ts      # 명령어 ID = greet
-└── package.json      # 의존성 @obov/mext · zod
+├── .mext/            # mext dev · mext build 산출물 (git 제외)
+└── package.json      # 의존성 @obov/mext · zod, devDependencies rolldown (mext build)
 ```
 
 ## CLI
 
 ```bash
-npm install                                   # 저장소 루트에서 (workspace)
-cd examples/01-minimal
+npm install && npm run build                  # 저장소 루트에서 (workspace · npx mext 가 쓰는 dist bin)
+cd examples/01-minimal                        # npm run build 없이: npx mext … 대신 npm run mext -- …
 
 npx mext run greet Ada                        # message  Hello, Ada.
 npx mext run greet Ada --excited --json       # { "message": "Hello, Ada!" }
@@ -29,6 +30,26 @@ npx mext dev                                  # 다른 터미널. POST http://12
 npx mext run --url http://127.0.0.1:3100/mcp greet Ada --json
 MEXT_URL=http://127.0.0.1:3100/mcp npx mext run greet Ada
 ```
+
+## dev → build → start
+
+```bash
+npx mext dev                                  # npm run dev. 개발: commands/ 감시, 파일 변경 = 서버 자식 교체 (같은 URL)
+npx mext build                                # npm run build. .mext/ (manifest.json · server.js · handler.js · commands/*.js)
+npx mext start                                # npm run start. 운영: .mext/ 만 읽음. PORT=8080 · --port · --host
+npx mext start --stdio                        # npm run start:stdio. = node .mext/server.js --stdio
+```
+
+```text
+Built .mext/ (1 command, buildId 3f2a…)
+
+  Command  Safety    Scopes
+  greet    readOnly  -
+
+Start: node .mext/server.js [--stdio]
+```
+
+`mext start` 의 응답 · CLI `--json` 결과 = `mext dev` 와 같다 (`tests/examples.test.ts`). `.mext/` 없음 = "mext build 먼저" 오류.
 
 ## MCP (Streamable HTTP, 2026-07-28)
 

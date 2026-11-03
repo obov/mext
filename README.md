@@ -1,20 +1,22 @@
 # mext
 
 파일 기반 CLI + MCP 프레임워크. `commands/` 에 명령어 파일을 쓰면 같은 명령어가 CLI 와 MCP 서버 (Streamable HTTP · stdio, MCP 2026-07-28) 로 함께 노출된다.
-이름 = MCP + Next (Next.js 식 파일 기반 라우팅).
+이름 = MCP + Next (Next.js 식 파일 기반 라우팅 · `dev` → `build` → `start`).
 
 ```text
-commands/**/*.ts ─► Registry ─┬─► CLI   mext run users get usr_123 · mext run --url <server> …
+commands/**/*.ts ─► Registry ─┬─► CLI   mext run users get usr_123 · mext run --url <server> … · 고객 CLI myapp …
                               └─► MCP   POST /mcp (execute 도구 1개 + help 탐색) · stdio
 ```
 
 ## 설치
 
 ```bash
-npm install @obov/mext zod        # Node >= 22.18. 명령어 · mext.config.ts 는 TypeScript 그대로 실행 (빌드 없음)
+npm install @obov/mext zod        # Node >= 22.18. dev · run 은 TypeScript 그대로 실행 (빌드 없음)
+npm install -D rolldown           # mext build 에만 필요 (선택 peer)
+npm install @opentelemetry/api    # 선택. 있으면 명령어 실행마다 span (instrumentation.ts)
 ```
 
-아직 npm 에 배포하지 않았다. 지금은 이 저장소의 workspace (`examples/*` 처럼) 로 사용한다.
+아직 npm 에 배포하지 않았다. 지금은 이 저장소의 workspace (`examples/*` 처럼) 또는 `npm pack packages/mext` tarball 로 사용한다.
 
 ## 시작
 
@@ -32,29 +34,75 @@ export default defineCommand({
 })
 ```
 
+명령어 모듈 최상위에 부수효과 (DB 연결 · 네트워크 · 타이머) 를 두지 않는다. `mext build` · help 가 모듈을 import 한다. 자원 연결은 `mext.config.ts` 의 `app` 팩토리 (ctx.app) · 핸들러 안에서.
+
+## 생명주기 (dev → build → start)
+
 ```bash
-npx mext run users get usr_123 --json            # 로컬 실행
-npx mext dev                                     # 개발 MCP 서버 (파일 감시) POST http://127.0.0.1:3100/mcp
-npx mext dev --stdio                             # 개발 MCP 서버 (stdio)
-npx mext mcp install                             # claude mcp add … 안내
-npx mext login --url https://api.example.com/mcp # 배포된 서버 OAuth 로그인
-npx mext run --url https://api.example.com/mcp users get usr_123   # 배포된 서버 원격 실행
+npx mext run users get usr_123 --json   # 로컬 실행 (핸들러를 이 프로세스에서)
+npx mext dev                            # 개발 MCP 서버. 파일 감시 · 변경 시 서버 자식 교체. POST http://127.0.0.1:3100/mcp
+npx mext dev --stdio                    # 개발 MCP 서버 (stdio, 감시 없음)
+npx mext build                          # .mext/ 생성. 검증 오류는 한 번에 출력, 성공 시 명령어 표
+npx mext start                          # 운영 MCP 서버. .mext/ 만 사용 (소스 스캔 · TypeScript 없음). --stdio · --port · PORT
+node .mext/server.js                    # = mext start
+npx mext mcp install                    # claude mcp add … 안내 (설정 파일은 쓰지 않음)
 ```
 
-설정 (`mext.config.ts`, 선택): `commandsDir` · `app` (ctx.app) · `auth` (Authorization → 주체) · `tools` (`execute` · `split`) · `server` · `oauth` · `localPrincipal`.
+`.mext/` 는 산출물 (dev 잠금 `.mext/dev/lock` 포함) 이라 `.gitignore` 에 넣는다.
+
+```text
+.mext/
+├── manifest.json        명령어 ID · 입력 스키마 · 안전성 · buildId · manifestHash
+├── server.js            node .mext/server.js [--stdio]
+├── handler.js           export default { fetch(request) } (Web Request → Response, 다른 런타임 연결용)
+├── config.js · instrumentation.js · commands/**/*.js · chunks/
+└── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때)
+```
+
+배포된 서버를 운영자가 테스트:
+
+```bash
+npx mext login --url https://api.example.com/mcp      # OAuth (PKCE). --no-browser · --device · --with-token
+npx mext run --url https://api.example.com/mcp users get usr_123
+npx mext logout --url https://api.example.com/mcp
+```
+
+설정 (`mext.config.ts`, 선택): `commandsDir` · `app` (ctx.app) · `auth` (Authorization → 주체) · `tools` (`execute` · `split`) · `server` · `oauth` · `localPrincipal` · `cli`.
+
+## 고객 CLI
+
+`mext.config.ts` 에 `cli` 를 두면 `mext build` 가 `.mext/cli/` (의존성 없는 npm 패키지, 실행 파일 하나) 를 만든다. 핸들러 · 서버 코드 없음, 원격 실행만.
+
+```ts
+cli: { bin: "myapp", url: "https://api.example.com/mcp" }   // 선택: packageName · version · manifest (false = 범용 형태)
+```
+
+```bash
+npm publish .mext/cli                # 고객 배포
+myapp login · myapp logout           # OAuth. 토큰 = OS 키체인 (없으면 ~/.config/myapp/credentials.json)
+myapp users get usr_123 --json       # 원격 실행 = mext run --url 과 같은 출력 · exit code
+myapp mcp install                    # MCP 클라이언트 등록 안내
+MYAPP_TOKEN=… · MYAPP_URL=…          # API key · 서버 URL 변경
+```
+
+예시: [examples/03-auth-confirm](examples/03-auth-confirm/README.md).
+
+## 관측 (instrumentation.ts)
+
+프로젝트 루트 `instrumentation.ts` (선택). `register()` = 프로세스당 1회, 설정 · 명령어 import 전 (dev · start · run · stdio). OpenTelemetry SDK (`@vercel/otel` · `@opentelemetry/sdk-node` NodeSDK) 를 여기서 시작한다. `onCommandError(error, { command, transport, principal })` = 핸들러 예외 보고.
+`@opentelemetry/api` 가 있으면 명령어마다 span `mext.command <id>`. 예시: [examples/04-long-running](examples/04-long-running/README.md).
 
 ## 예제
 
 ```text
-examples/01-minimal        명령어 1개. CLI (로컬 · 원격) · MCP (HTTP · stdio)
+examples/01-minimal        명령어 1개. CLI (로컬 · 원격) · MCP (HTTP · stdio) · dev → build → start
 examples/02-namespaces     users/ · orders/ · _index.md · index.ts · 별칭 · help 탐색
-examples/03-auth-confirm   auth · scopes · destructive 확인 (MRTR) · mext login (OAuth)
-examples/04-long-running   ctx.progress · ctx.signal 취소
+examples/03-auth-confirm   auth · scopes · destructive 확인 (MRTR) · mext login (OAuth) · 고객 CLI (myapp)
+examples/04-long-running   ctx.progress · ctx.signal 취소 · instrumentation.ts
 ```
 
-각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시. 모든 예제는 `tests/examples.test.ts` 에서 CLI `--json` = MCP `structuredContent` 를 검사한다.
-
-고객 배포용 CLI (`myapp …`) 와 `mext build` 는 아직 없다.
+예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.
+`tests/examples.test.ts` 가 예제마다 CLI `--json` = MCP `structuredContent`, `mext dev` 결과 = `mext build` → `mext start` 결과, 03 고객 CLI = `mext run --url` 을 검사한다.
 
 ## 개발
 
@@ -65,7 +113,7 @@ npm run build                     # packages/mext/dist (npm 패키지 내용 · 
 ```
 
 `@obov/mext` 의 exports · bin 은 `dist/` 를 가리킨다. 저장소 안에서 원본 `.ts` 를 실행하려면 `src` condition:
-`npm test` · 예제 `npm run mext -- run …` 은 `--conditions=src` 로 실행한다. 테스트 파일 하나만 돌릴 때는
-`NODE_OPTIONS=--conditions=src node --test tests/<name>.test.ts`.
+`npm test` · 예제 `npm run mext -- run …` 은 `--conditions=src` 로 실행한다. 예제 README 의 `npx mext …` 는 `npm run build` 후 동작한다.
+테스트 파일 하나만 돌릴 때는 `NODE_OPTIONS=--conditions=src node --test tests/<name>.test.ts`.
 
 사양: [specs/mext.md](specs/mext.md)

@@ -26,7 +26,7 @@ mext CLI        운영자 (도입 프로젝트 개발자) 도구. 로컬 실행 
 
 ## 2. 도입 흐름
 
-미구현: 도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다.
+도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다.
 
 ```bash
 # 운영자 (도입 프로젝트)
@@ -79,7 +79,7 @@ npm 패키지 내용 = 컴파일된 JS (`dist/`) + `.d.ts`. 저장소 안 개발
 명령어 ID 표준 형식 = 점 구분 경로. `commands/users/get.ts` → `users.get`. CLI 는 공백 구분 (`users get`), MCP 는 ID 그대로.
 `_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
 개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
-미구현: 명령어 모듈 최상위 부수효과 금지 (빌드 · help 가 모듈을 import 한다). 자원 연결은 `app` 팩토리 · 핸들러 안에서.
+명령어 모듈 최상위 부수효과 금지 (빌드 · help 가 모듈을 import 한다). 자원 연결은 `app` 팩토리 · 핸들러 안에서.
 
 파일 규칙
 
@@ -343,12 +343,12 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 01-minimal         명령어 1개. CLI (로컬 · 원격) 와 MCP (HTTP · stdio)
 02-namespaces      users/ · orders/ · _index.md · help 탐색
 03-auth-confirm    login · 원격 CLI (mext run --url · myapp) 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR) · 고객 CLI 빌드
-04-long-running    ctx.progress · ctx.signal 취소
+04-long-running    ctx.progress · ctx.signal 취소 · instrumentation.ts (register · onCommandError)
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
 모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.
-미구현: 예제별 `mext build` · `mext start` 결과 = `mext dev` 결과. 03 의 고객 CLI `--json` 결과 = `mext run --url` 결과.
+예제별 `mext build` · `mext start` 결과 = `mext dev` 결과. 03 의 고객 CLI `--json` 결과 = `mext run --url` 결과.
 
 ## 9. 비목표
 
