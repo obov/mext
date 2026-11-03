@@ -302,6 +302,9 @@ test("오류 fixture: 파일 규칙 · import · Registry · 스키마 · CLI �
 })
 
 test("rolldown 해석 실패 = 설치 안내 오류 (exit 1), 그 외 import 오류는 그대로", async () => {
+  // 작업 트리에 이전 빌드 산출물이 있을 수 있다 (.mext/ 는 git 제외): 실패한 빌드가 건드리지 않았는지만 본다
+  const manifest = join(example("01-minimal"), ".mext", "manifest.json")
+  const before = existsSync(manifest) ? statSync(manifest).mtimeMs : undefined
   await assert.rejects(buildProject({ cwd: example("01-minimal"), importRolldown: missingRolldown }), (error: unknown) => {
     assert.ok(error instanceof RolldownUnavailableError, String(error))
     assert.equal(error.installCommand, "npm install --save-dev rolldown")
@@ -311,7 +314,7 @@ test("rolldown 해석 실패 = 설치 안내 오류 (exit 1), 그 외 import 오
   const r = await mext(example("01-minimal"), ["build"], (io) => runBuild([], io, { importRolldown: missingRolldown }))
   assert.equal(r.code, 1)
   assert.match(r.stderr, /^error: mext build requires rolldown .*npm install --save-dev rolldown\n$/)
-  assert.ok(!existsSync(join(example("01-minimal"), ".mext", "manifest.json")))
+  assert.equal(existsSync(manifest) ? statSync(manifest).mtimeMs : undefined, before)
 
   const other = new Error("native binding failed")
   await assert.rejects(buildProject({ cwd: example("01-minimal"), importRolldown: () => Promise.reject(other) }), (e) => e === other)
