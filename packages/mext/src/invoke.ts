@@ -1,0 +1,177 @@
+import * as z from "zod"
+import type { Ask, AskRequest, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
+import { MextError, type ArgumentIssue } from "./errors.ts"
+import { parentNamespace } from "./ids.ts"
+import { hasScope, type Principal } from "./principal.ts"
+import { resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
+import { closest } from "./suggest.ts"
+
+/** 어댑터가 주입하는 ctx.ask 구현. command = 정식 ID */
+export type AskHandler = (request: AskHandlerRequest) => Promise<unknown>
+
+export type AskHandlerRequest =
+  | { command: string; kind: "confirm"; message: string }
+  | { command: string; kind: "input"; message: string; schema: InputSchema; requestedSchema: JsonSchema }
+
+export interface InvokeOptions {
+  principal: Principal
+  /** 기본 = abort 되지 않는 signal */
+  signal?: AbortSignal
+  /** 기본 = 무시 */
+  progress?: (update: ProgressUpdate) => void
+  /** 기본 = ctx.ask 호출 시 INPUT_UNAVAILABLE */
+  ask?: AskHandler
+  app?: MextApp
+  /** readOnly 명령어만 허용 (split 의 query 도구). 그 외 = PERMISSION_DENIED */
+  readOnly?: boolean
+}
+
+export interface InvokeResult {
+  /** 정식 ID (별칭으로 호출해도) */
+  command: string
+  value: unknown
+}
+
+/**
+ * 어댑터 공통 실행기: ID 해석 (별칭 포함) → 권한 → Zod safeParse 1회 → execute.
+ * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT). 핸들러 예외는 그대로 전파.
+ */
+export async function invoke(
+  registry: Registry,
+  id: string,
+  rawInput: unknown,
+  options: InvokeOptions,
+): Promise<InvokeResult> {
+  const entry = findCommand(registry, id)
+  authorize(entry, options.principal, { readOnly: options.readOnly })
+  const input = await parseInput(entry, rawInput)
+  const ctx = createContext(entry, options)
+  ctx.signal.throwIfAborted()
+  const value = await entry.command.execute(input, ctx)
+  return { command: entry.id, value }
+}
+
+/** ID · 별칭 → 명령어. 없으면 UNKNOWN_COMMAND (suggested · usage) */
+export function findCommand(registry: Registry, id: string): RegisteredCommand {
+  const entry = resolveCommand(registry, id)
+  if (entry) return entry
+  const candidates: [string, string][] = [
+    ...[...registry.commands.keys()].map((c): [string, string] => [c, c]),
+    ...[...registry.aliases].map(([alias, c]): [string, string] => [alias, c]),
+  ]
+  const suggested = closest(id, candidates)
+  let ns = id
+  while (ns !== "" && !registry.namespaces.has(ns)) ns = parentNamespace(ns)
+  const usage = ns === "" ? "help" : `help ${ns}`
+  const hint = suggested.length > 0 ? ` Did you mean: ${suggested.join(", ")}?` : ""
+  return throwError(new MextError("UNKNOWN_COMMAND", `Unknown command "${id}".${hint}`, { command: id, suggested, usage }))
+}
+
+/**
+ * 안전성 메타데이터를 주체에 대해 강제.
+ * readOnly 전용 호출 = readOnly 명령어만 · anonymous = readOnly 명령어만 · command.scopes 전부 보유 ("*" = 전체).
+ */
+export function authorize(entry: RegisteredCommand, principal: Principal, options: { readOnly?: boolean } = {}): void {
+  const c = entry.command
+  const deny = (reason: "anonymous" | "read_only" | "scope", message: string): never =>
+    throwError(
+      new MextError("PERMISSION_DENIED", message, {
+        command: entry.id,
+        reason,
+        required_scopes: [...c.scopes],
+        held_scopes: [...principal.scopes],
+      }),
+    )
+  if (options.readOnly && !c.readOnly) deny("read_only", `${entry.id} is not read-only and cannot run here.`)
+  if (principal.kind === "anonymous" && !c.readOnly) {
+    deny("anonymous", `${entry.id} is not read-only and requires an authenticated principal.`)
+  }
+  const missing = c.scopes.filter((s) => !hasScope(principal, s))
+  if (missing.length > 0) deny("scope", `${entry.id} requires scopes: ${missing.join(", ")}.`)
+}
+
+/** Zod safeParse 1회. 실패 = INVALID_ARGUMENT (missing_fields · issues · expected_schema · examples) */
+export async function parseInput(entry: RegisteredCommand, rawInput: unknown): Promise<z.output<InputSchema>> {
+  const raw = rawInput === undefined ? {} : rawInput
+  const result = await entry.command.input.safeParseAsync(raw)
+  if (result.success) return result.data
+  throw invalidArgument(entry.id, raw, result.error.issues, entry.inputSchema, [...entry.command.examples])
+}
+
+/** ctx 생성. ask · progress · signal 은 어댑터 주입 */
+export function createContext(entry: RegisteredCommand, options: InvokeOptions): CommandContext {
+  const handler = options.ask
+  const ask = async (request: AskRequest): Promise<unknown> => {
+    if (!handler) {
+      throw new MextError("INPUT_UNAVAILABLE", `${entry.id} requested input, but this environment cannot ask.`, {
+        command: entry.id,
+      })
+    }
+    if (request.kind === "confirm") {
+      return (await handler({ command: entry.id, kind: "confirm", message: request.message })) === true
+    }
+    const requestedSchema = z.toJSONSchema(request.schema, { target: "draft-2020-12", io: "input" }) as JsonSchema
+    const response = await handler({
+      command: entry.id,
+      kind: "input",
+      message: request.message,
+      schema: request.schema,
+      requestedSchema,
+    })
+    const parsed = await request.schema.safeParseAsync(response)
+    if (parsed.success) return parsed.data
+    throw invalidArgument(entry.id, response, parsed.error.issues, requestedSchema, [])
+  }
+  return {
+    principal: options.principal,
+    signal: options.signal ?? new AbortController().signal,
+    progress: options.progress ?? (() => {}),
+    ask: ask as Ask,
+    app: options.app ?? ({} as MextApp),
+  }
+}
+
+function invalidArgument(
+  command: string,
+  raw: unknown,
+  zodIssues: readonly z.core.$ZodIssue[],
+  expectedSchema: JsonSchema,
+  examples: unknown[],
+): MextError<"INVALID_ARGUMENT"> {
+  const issues: ArgumentIssue[] = zodIssues.map((i) => ({
+    path: i.path.map(String).join("."),
+    code: i.code,
+    message: i.message,
+  }))
+  const missing = new Set<string>()
+  for (const i of zodIssues) {
+    if (i.code === "invalid_type" && i.path.length > 0 && isAbsent(raw, i.path)) missing.add(i.path.map(String).join("."))
+  }
+  const missing_fields = [...missing]
+  const summary =
+    missing_fields.length > 0
+      ? `missing required: ${missing_fields.join(", ")}`
+      : issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message)).join("; ")
+  return new MextError("INVALID_ARGUMENT", `Invalid arguments for ${command}: ${summary}`, {
+    command,
+    missing_fields,
+    issues,
+    expected_schema: expectedSchema,
+    examples,
+  })
+}
+
+/** 원본 입력에 경로가 없는지 (값 undefined 포함) */
+function isAbsent(raw: unknown, path: readonly PropertyKey[]): boolean {
+  let cur: unknown = raw
+  for (const key of path) {
+    if (cur === null || typeof cur !== "object") return true
+    cur = (cur as Record<PropertyKey, unknown>)[key]
+    if (cur === undefined) return true
+  }
+  return false
+}
+
+function throwError(error: MextError): never {
+  throw error
+}

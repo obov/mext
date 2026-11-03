@@ -13,9 +13,12 @@ export type {
   MextApp,
   ProgressUpdate,
 } from "./command.ts"
+export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
 export type { Principal } from "./principal.ts"
-export { MextBuildError } from "./errors.ts"
-export type { BuildIssue, BuildIssueCode } from "./errors.ts"
+export { isMextError, MextBuildError, MextError, unauthenticated } from "./errors.ts"
+export type { ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
+export { authorize, createContext, findCommand, invoke, parseInput } from "./invoke.ts"
+export type { AskHandler, AskHandlerRequest, InvokeOptions, InvokeResult } from "./invoke.ts"
 export { createRegistry, resolveCommand } from "./registry.ts"
 export type {
   JsonSchema,

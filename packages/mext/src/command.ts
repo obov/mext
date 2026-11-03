@@ -85,18 +85,18 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown> {
 export function defineCommand<I extends InputSchema, R>(definition: CommandDefinition<I, R>): Command<I, R> {
   const d = definition as Partial<CommandDefinition<I, R>>
   if (typeof d.description !== "string" || d.description.trim() === "") {
-    throw new TypeError("defineCommand: description 은 비어 있지 않은 문자열")
+    throw new TypeError("defineCommand: description must be a non-empty string")
   }
   if (!isObjectSchema(d.input)) {
-    throw new TypeError("defineCommand: input 은 최상위 z.object 스키마")
+    throw new TypeError("defineCommand: input must be a top-level z.object schema")
   }
   if (typeof d.execute !== "function") {
-    throw new TypeError("defineCommand: execute 는 함수")
+    throw new TypeError("defineCommand: execute must be a function")
   }
   const shapeKeys = Object.keys(d.input.shape)
   for (const key of d.positional ?? []) {
     if (!shapeKeys.includes(key)) {
-      throw new TypeError(`defineCommand: positional "${key}" 가 input 에 없음`)
+      throw new TypeError(`defineCommand: positional "${key}" is not an input key`)
     }
   }
   const execute = d.execute

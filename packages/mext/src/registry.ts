@@ -65,22 +65,22 @@ export function createRegistry(input: RegistryInput): Registry {
   for (const entry of input.commands) {
     const where = { id: entry.id, file: entry.file }
     if (!isCommand(entry.command)) {
-      issues.push({ code: "INVALID_COMMAND", message: "defineCommand 결과가 아님", ...where })
+      issues.push({ code: "INVALID_COMMAND", message: "not a defineCommand result", ...where })
       continue
     }
     const segments = entry.id.split(".")
     const bad = segments.find((s) => !isSegment(s))
     if (bad !== undefined) {
-      issues.push({ code: "INVALID_SEGMENT", message: `세그먼트 "${bad}" 는 kebab-case 가 아님`, ...where })
+      issues.push({ code: "INVALID_SEGMENT", message: `segment "${bad}" is not kebab-case`, ...where })
       continue
     }
     if (RESERVED_ROOT_SEGMENTS.includes(segments[0]!)) {
-      issues.push({ code: "RESERVED_ID", message: `루트 세그먼트 "${segments[0]}" 는 예약됨`, ...where })
+      issues.push({ code: "RESERVED_ID", message: `root segment "${segments[0]}" is reserved`, ...where })
       continue
     }
     const prev = seen.get(entry.id)
     if (prev) {
-      issues.push({ code: "DUPLICATE_ID", message: `ID 중복 (${prev.file ?? prev.id})`, ...where })
+      issues.push({ code: "DUPLICATE_ID", message: `duplicate ID (also ${prev.file ?? prev.id})`, ...where })
       continue
     }
     seen.set(entry.id, entry)
@@ -101,11 +101,11 @@ export function createRegistry(input: RegistryInput): Registry {
     const own: string[] = []
     for (const alias of entry.command.aliases) {
       if (!isSegment(alias)) {
-        issues.push({ code: "INVALID_ALIAS", message: `별칭 "${alias}" 는 kebab-case 세그먼트가 아님`, ...where })
+        issues.push({ code: "INVALID_ALIAS", message: `alias "${alias}" is not a kebab-case segment`, ...where })
         continue
       }
       if (parent === "") {
-        issues.push({ code: "INVALID_ALIAS", message: `별칭 "${alias}": 루트 별칭 금지`, ...where })
+        issues.push({ code: "INVALID_ALIAS", message: `alias "${alias}": aliases are not allowed at the root`, ...where })
         continue
       }
       const full = `${parent}.${alias}`
@@ -113,7 +113,7 @@ export function createRegistry(input: RegistryInput): Registry {
       if (owner !== undefined || namespaceIds.has(full)) {
         issues.push({
           code: "DUPLICATE_ID",
-          message: `별칭 ${full} 가 ${owner !== undefined ? `${owner} 와` : "네임스페이스와"} 중복`,
+          message: `alias ${full} duplicates ${owner !== undefined ? owner : "a namespace"}`,
           ...where,
         })
         continue

@@ -34,7 +34,7 @@ export function walkCommands(dir: string): { files: ScannedFile[]; namespaces: R
   const issues: BuildIssue[] = []
 
   if (!isDirectory(root)) {
-    throw new MextBuildError([{ code: "COMMANDS_DIR_MISSING", message: `명령어 폴더 없음: ${root}` }])
+    throw new MextBuildError([{ code: "COMMANDS_DIR_MISSING", message: `commands directory not found: ${root}` }])
   }
 
   const visit = (abs: string, segments: string[]): void => {
@@ -55,13 +55,13 @@ export function walkCommands(dir: string): { files: ScannedFile[]; namespaces: R
 
       if (isDir) {
         if (!isSegment(name)) {
-          issues.push({ code: "INVALID_SEGMENT", message: `폴더 "${name}" 는 kebab-case 가 아님`, file: rel })
+          issues.push({ code: "INVALID_SEGMENT", message: `directory "${name}" is not kebab-case`, file: rel })
           continue
         }
         if (fileNames.has(`${name}.ts`)) {
           issues.push({
             code: "PATH_COLLISION",
-            message: `${[...segments, `${name}.ts`].join("/")} 와 ${rel}/ 공존. 네임스페이스 자체 명령어는 ${rel}/index.ts`,
+            message: `${[...segments, `${name}.ts`].join("/")} and ${rel}/ coexist. Use ${rel}/index.ts for the namespace command`,
             file: rel,
           })
           continue
@@ -75,14 +75,14 @@ export function walkCommands(dir: string): { files: ScannedFile[]; namespaces: R
       const base = name.slice(0, -".ts".length)
       if (base === "index") {
         if (segments.length === 0) {
-          issues.push({ code: "ROOT_INDEX", message: "commands/index.ts 는 ID 가 없음", file: rel })
+          issues.push({ code: "ROOT_INDEX", message: "commands/index.ts has no ID", file: rel })
           continue
         }
         files.push({ id: segments.join("."), file: rel })
         continue
       }
       if (!isSegment(base)) {
-        issues.push({ code: "INVALID_SEGMENT", message: `파일 "${name}" 는 kebab-case 가 아님`, file: rel })
+        issues.push({ code: "INVALID_SEGMENT", message: `file "${name}" is not kebab-case`, file: rel })
         continue
       }
       files.push({ id: [...segments, base].join("."), file: rel })
@@ -109,7 +109,7 @@ export async function scanCommands(dir: string): Promise<ScanResult> {
       continue
     }
     if (!isCommand(mod.default)) {
-      issues.push({ code: "INVALID_COMMAND", message: "default export 가 defineCommand 결과가 아님", file, id })
+      issues.push({ code: "INVALID_COMMAND", message: "default export is not a defineCommand result", file, id })
       continue
     }
     commands.push({ id, file, command: mod.default })
