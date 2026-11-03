@@ -44,13 +44,12 @@ export type { CliField, CliSpec, FieldKind, ParseArgsOptions, ParsedArgs, Primit
 export {
   cliPath,
   formatInvocation,
-  helpData,
   renderCommandHelp,
   renderHelp,
   renderNamespaceHelp,
   resolveHelpTarget,
 } from "./cli/help.ts"
-export type { HelpCommandEntry, HelpData, HelpNamespaceEntry, HelpOptions, HelpTarget } from "./cli/help.ts"
+export type { HelpOptions, HelpTarget } from "./cli/help.ts"
 export { errorJson, exitCodeOf, formatError, formatJson, formatResult } from "./cli/output.ts"
 export * from "./remote/index.ts"
 export { cliSpecFromJsonSchema, defineCliSpec } from "./cli/args.ts"

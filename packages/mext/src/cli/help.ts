@@ -1,5 +1,4 @@
 import { findCommand } from "../invoke.ts"
-import { describeCommand, type ManifestCommand } from "../manifest.ts"
 import type { NamespaceInfo, RegisteredCommand, Registry } from "../registry.ts"
 import { cliSpec, type CliField, type FieldKind, type ScalarKind } from "./args.ts"
 
@@ -13,32 +12,6 @@ export interface HelpOptions {
   prog: string
 }
 
-export interface HelpNamespaceEntry {
-  id: string
-  /** _index.md 첫 줄 */
-  summary: string | undefined
-}
-
-export interface HelpCommandEntry {
-  id: string
-  description: string
-  readOnly: boolean
-}
-
-/** --help --json · MCP help 응답 공용 데이터 */
-export type HelpData =
-  | {
-      kind: "namespace"
-      id: string
-      /** _index.md 전체 */
-      description: string | undefined
-      namespaces: HelpNamespaceEntry[]
-      commands: HelpCommandEntry[]
-      /** 네임스페이스 자체 명령어 (users/index.ts) */
-      command?: ManifestCommand
-    }
-  | ({ kind: "command" } & ManifestCommand)
-
 export type HelpTarget =
   | { kind: "namespace"; namespace: NamespaceInfo; command: RegisteredCommand | undefined }
   | { kind: "command"; command: RegisteredCommand }
@@ -48,23 +21,6 @@ export function resolveHelpTarget(registry: Registry, target: string): HelpTarge
   const ns = registry.namespaces.get(target)
   if (ns) return { kind: "namespace", namespace: ns, command: target === "" ? undefined : registry.commands.get(target) }
   return { kind: "command", command: findCommand(registry, target) }
-}
-
-export function helpData(registry: Registry, target: string): HelpData {
-  const t = resolveHelpTarget(registry, target)
-  if (t.kind === "command") return { kind: "command", ...describeCommand(t.command) }
-  const data: HelpData = {
-    kind: "namespace",
-    id: t.namespace.id,
-    description: t.namespace.description,
-    namespaces: t.namespace.namespaces.map((id) => ({ id, summary: summaryOf(registry.namespaces.get(id)) })),
-    commands: t.namespace.commands.map((id) => {
-      const c = registry.commands.get(id)!.command
-      return { id, description: c.description, readOnly: c.readOnly }
-    }),
-  }
-  if (t.command) data.command = describeCommand(t.command)
-  return data
 }
 
 /** 대상의 help 텍스트 (끝 줄바꿈 포함) */

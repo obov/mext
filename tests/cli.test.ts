@@ -4,7 +4,7 @@ import { execFile } from "node:child_process"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { promisify } from "node:util"
-import { runCli, type CliIo } from "@obov/mext"
+import { help, loadRegistry, runCli, type CliIo } from "@obov/mext"
 
 const fixture = (name: string) => join(import.meta.dirname, "fixtures/cli", name)
 
@@ -204,9 +204,16 @@ test("help 3단계: mext run <ns> <cmd> --help = 스키마 · 메타데이터 ·
   assert.match(del.stdout, /Safety: writes, destructive, requires confirmation \(--yes to approve\), scopes: users:write\n/)
 })
 
-test("help --json = manifest 와 같은 명령어 메타데이터", async () => {
-  const r = await mext(["run", "users", "get", "--help", "--json"])
-  const d = json(r.stdout) as { kind: string; id: string; positional: string[]; aliases: string[] }
+test("help --json = MCP help 의 structuredContent (manifest 메타데이터 · errors)", async () => {
+  const registry = await loadRegistry(join(fixture("basic"), "commands"))
+  for (const [argv, target] of [
+    [["run", "users", "get", "--help", "--json"], "users.get"],
+    [["run", "help", "users", "--json"], "users"],
+    [["run", "--help", "--json"], undefined],
+  ] as const) {
+    assert.deepEqual(json((await mext([...argv])).stdout), help(registry, target), argv.join(" "))
+  }
+  const d = json((await mext(["run", "users", "get", "--help", "--json"])).stdout) as { kind: string; id: string; positional: string[]; aliases: string[] }
   assert.deepEqual([d.kind, d.id, d.positional, d.aliases], ["command", "users.get", ["id"], ["users.fetch"]])
   const ns = json((await mext(["run", "help", "users", "--json"])).stdout) as { kind: string; commands: { id: string }[] }
   assert.deepEqual([ns.kind, ns.commands.map((c) => c.id)], ["namespace", ["users.delete", "users.get", "users.list"]])

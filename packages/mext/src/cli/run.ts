@@ -3,10 +3,12 @@ import { createApp, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from
 import { MextError } from "../errors.ts"
 import { isSegment } from "../ids.ts"
 import { authorize, findCommand, invoke, type AskHandler } from "../invoke.ts"
-import { resolveCommand, type Registry } from "../registry.ts"
+import type { ToolExposure } from "../mcp/dispatch.ts"
+import { help } from "../mcp/help.ts"
+import { resolveCommand, type RegisteredCommand, type Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
 import { analyzeInput, assertCliConvertible, coerceValue, parseArgs } from "./args.ts"
-import { cliPath, helpData, renderHelp } from "./help.ts"
+import { cliPath, renderHelp } from "./help.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
 import { CliInterrupted, EXIT, errorJson, exitCodeOf, formatError, formatJson, formatResult } from "./output.ts"
 import { remoteTarget, runRemoteCommand } from "./remote.ts"
@@ -49,7 +51,7 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
       const targetTokens = rest.slice(1).filter((t) => !t.startsWith("-"))
       const { id, consumed } = resolvePath(registry, targetTokens)
       if (consumed < targetTokens.length) throw unknownAt(registry, id, targetTokens.slice(consumed))
-      return printHelp(registry, id, io, prog, json)
+      return printHelp(registry, id, io, prog, json, config.tools)
     }
 
     const { id, consumed } = resolvePath(registry, rest)
@@ -64,7 +66,7 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
     }
 
     const help = lead.help || beforeDashDash.includes("--help") || beforeDashDash.includes("-h")
-    if (help) return printHelp(registry, id, io, prog, json)
+    if (help) return printHelp(registry, id, io, prog, json, config.tools)
 
     if (!entry) {
       // 네임스페이스 (루트 포함) 만 지정 = 명령어 없음
@@ -145,8 +147,10 @@ function unknownAt(registry: Registry, id: string, tail: readonly string[]): Mex
   return new MextError("UNKNOWN_COMMAND", `Unknown command "${unknown}".`, { command: unknown, suggested: [], usage: "help" })
 }
 
-function printHelp(registry: Registry, id: string, io: CliIo, prog: string, json: boolean): number {
-  io.stdout.write(json ? formatJson(helpData(registry, id)) : renderHelp(registry, id, { prog }))
+/** --help --json = MCP help 의 structuredContent 와 같은 데이터 (mext mcp 의 tools 노출 기준) */
+function printHelp(registry: Registry, id: string, io: CliIo, prog: string, json: boolean, tools: ToolExposure | undefined): number {
+  const toolFor = tools === "split" ? (e: RegisteredCommand) => (e.command.readOnly ? "query" : "mutate") : undefined
+  io.stdout.write(json ? formatJson(help(registry, id, toolFor ? { toolFor } : {})) : renderHelp(registry, id, { prog }))
   return EXIT.ok
 }
 
