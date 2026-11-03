@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
-import { buildProject, loadRegistry, runCli, startMcpHttpServer, type McpHttpServer } from "@obov/mext"
+import { buildProject, CommandError, loadRegistry, runCli, startMcpHttpServer, type McpHttpServer } from "@obov/mext"
 import { emitError } from "../packages/mext/src/cli/output.ts"
 
 // cli.errors (§5): 오류 출력 · exit code 커스텀. mext run (로컬) · 빌드된 고객 CLI (bin.js 번들) 가 같은 formatter
@@ -103,6 +103,13 @@ describe("emitError", () => {
     assert.equal(a.out.stdout, "out\n")
     assert.equal(a.out.stderr, "error: m\n")
     assert.deepEqual(seen, { code: "X", message: "m", details: { extra: 1 }, reasons: [], body: base.body, text: base.text, exitCode: 2, json: false })
+  })
+
+  test("details = code · message 외 필드 그대로 (details 키가 객체여도 다른 키 유지)", () => {
+    const err = new CommandError("SUBMIT_REJECTED", "rejected", { details: { a: 1 }, reasons: ["r"] })
+    let seen: { details: Record<string, unknown> } | undefined
+    emitError(capture().io, { ...base, body: err.toJSON() }, (e) => void (seen = e))
+    assert.deepEqual(seen?.details, { details: { a: 1 }, reasons: ["r"] })
   })
 
   test("formatter 예외 · 잘못된 exitCode = 기본 + 경고", () => {

@@ -205,8 +205,7 @@ export function emitError(
     io.stderr.write(fallback)
     return error.exitCode
   }
-  const { code, message, ...rest } = error.body
-  const details = isRecord(rest.details) ? rest.details : rest
+  const { code, message, ...details } = error.body
   const info: CliErrorInfo = {
     code: typeof code === "string" ? code : "EXECUTION_ERROR",
     message: typeof message === "string" ? message : String(message ?? ""),
