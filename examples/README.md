@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-예제 4개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
+예제 5개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
 
 ## 준비 (저장소 루트, 1회)
 
@@ -29,6 +29,9 @@ npx mext run notes delete n1 --yes
 
 cd ../04-long-running
 npx mext run report --steps 3 --delay-ms 200    # stderr 진행률, Ctrl-C = 취소
+
+cd ../05-local-bin
+npx mext run check samples/messy.md             # CommandError + cli.errors (exit 3)
 ```
 
 ## 서버로 실행 (원격 CLI · MCP)
@@ -48,3 +51,4 @@ npx mext run --url http://127.0.0.1:3100/mcp greet Ada   # 터미널 2
 | [02-namespaces](02-namespaces/README.md) | 폴더 = 네임스페이스 · 별칭 · 3단계 help |
 | [03-auth-confirm](03-auth-confirm/README.md) | auth · scopes · destructive 확인 · OAuth login · 고객 CLI (`npm run auth-server` 필요) |
 | [04-long-running](04-long-running/README.md) | progress · 취소 · instrumentation.ts |
+| [05-local-bin](05-local-bin/README.md) | 로컬 bin (`cli.local`) · 사용자 PC 파일 · CommandError · cli.errors · `mcp serve` |

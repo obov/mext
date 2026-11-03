@@ -1,0 +1,27 @@
+{
+  "name": "mext-example-05-local-bin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "textcheck": ".mext/bin.js"
+  },
+  "files": [
+    ".mext"
+  ],
+  "scripts": {
+    "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
+    "build": "node --conditions=src ../../packages/mext/src/cli/bin.ts build",
+    "textcheck": "node .mext/bin.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "rolldown": "^1.2.16",
+    "typescript": "^7.0.2"
+  }
+}

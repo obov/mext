@@ -12,6 +12,7 @@ import { issueToken } from "../examples/03-auth-confirm/auth/token.ts"
 // examples/ e2e: 같은 입력에 CLI --json (mext run · mext run --url) = MCP structuredContent (HTTP · stdio).
 // 생명주기: mext dev 결과 = mext build → mext start 결과 (임시 복사본에서 빌드, 저장소에 .mext/ 산출물을 남기지 않음).
 // 03 = 고객 CLI (.mext/cli/bin.js) 결과 = mext run --url. 04 = instrumentation.ts register · onCommandError
+// 05 = 로컬 bin (.mext/bin.js) 결과 · 오류 출력 · exit code = mext run, mcp serve structuredContent = --json
 
 const VERSION = "2026-07-28"
 const root = join(import.meta.dirname, "..")
@@ -21,6 +22,7 @@ const MINIMAL = example("01-minimal")
 const NAMESPACES = example("02-namespaces")
 const AUTH = example("03-auth-confirm")
 const LONG = example("04-long-running")
+const LOCAL = example("05-local-bin")
 
 let tmp: string
 let credentials: string
@@ -832,5 +834,88 @@ describe("04-long-running: ctx.progress · ctx.signal 취소", () => {
     })
     assert.equal(r.code, 130)
     await http.child.until(() => (http.child.stderr.split("report: cancelled").length > before ? true : undefined), "server abort")
+  })
+})
+
+/* ================================================================ 05-local-bin */
+
+describe("05-local-bin: 로컬 bin (.mext/bin.js) = mext run · mcp serve", () => {
+  let built: string
+  before(async () => {
+    built = await buildCopy(LOCAL)
+  })
+
+  // 핸들러는 process.cwd() 기준으로 파일을 읽는다 (mext run 은 테스트 프로세스 안): 저장소 예제의 절대 경로를 넘긴다
+  const clean = join(LOCAL, "samples/clean.md")
+  const messy = join(LOCAL, "samples/messy.md")
+  const textcheck = (argv: string[]) => customer(join(built, ".mext/bin.js"), argv, {})
+  const run = (argv: string[]) => mext(LOCAL, ["run", ...argv])
+
+  test("결과 · CommandError + cli.errors · 입력 오류: 로컬 bin = mext run (stdout · stderr · exit code)", async () => {
+    const cases: [string[], number][] = [
+      [["count", clean, messy, "--json"], 0],
+      [["count", clean, messy, "--pattern", "mext"], 0],
+      [["check", clean], 0],
+      [["check", clean, messy], 3], // cli-errors.ts: 문제마다 한 줄
+      [["check", messy, "--json"], 3], // --json = 기본 본문, exit 3
+      [["check"], 2], // INVALID_ARGUMENT = mext 기본
+      [["count", "--paths.x", "a"], 2],
+    ]
+    for (const [argv, code] of cases) {
+      const [got, want] = await Promise.all([textcheck(argv), run(argv)])
+      const label = argv.join(" ")
+      assert.equal(want.code, code, `${label}\n${want.stderr}`)
+      assert.equal(got.code, want.code, `${label}\n${got.stderr}`)
+      assert.equal(got.stdout, want.stdout, label)
+      assert.equal(got.stderr, want.stderr.replaceAll("mext run", "textcheck"), label)
+    }
+    const fail = await run(["check", messy, "--json"])
+    assert.deepEqual(json(fail.stderr), {
+      code: "CHECK_FAILED",
+      message: "3 problem(s) in 1 file(s)",
+      problems: [
+        { path: messy, line: 1, rule: "trailing-space", message: "trailing whitespace" },
+        { path: messy, line: 3, rule: "trailing-space", message: "trailing whitespace" },
+        { path: messy, line: 4, rule: "final-newline", message: "missing final newline" },
+      ],
+    })
+  })
+
+  test("textcheck mcp serve: structuredContent = --json · CHECK_FAILED = structuredContent.error", async () => {
+    const child = spawn(process.execPath, [join(built, ".mext/bin.js"), "mcp", "serve"], { cwd: built })
+    const lines: string[] = []
+    let buffer = ""
+    let stderr = ""
+    child.stderr.setEncoding("utf8").on("data", (c: string) => (stderr += c))
+    child.stdout.setEncoding("utf8").on("data", (c: string) => {
+      buffer += c
+      let i: number
+      while ((i = buffer.indexOf("\n")) >= 0) {
+        lines.push(buffer.slice(0, i))
+        buffer = buffer.slice(i + 1)
+      }
+    })
+    const closed = new Promise<number | null>((resolve) => child.on("close", resolve))
+    const response = async (id: number): Promise<any> => {
+      const deadline = Date.now() + 10_000
+      for (;;) {
+        const found = lines.map((l) => JSON.parse(l)).find((m) => m.id === id)
+        if (found) return found.result
+        if (Date.now() > deadline) throw new Error(`timeout waiting for ${id}\nstderr:\n${stderr}`)
+        await new Promise((r) => setTimeout(r, 10))
+      }
+    }
+    const send = (id: number, command: string, args: Record<string, unknown>) =>
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "execute", arguments: { command, args }, _meta: meta() } })}\n`)
+    try {
+      send(1, "count", { paths: [clean, messy], pattern: "mext" })
+      send(2, "check", { paths: [messy] })
+      const [count, check] = [await response(1), await response(2)]
+      assert.deepEqual(count.structuredContent, json((await run(["count", clean, messy, "--pattern", "mext", "--json"])).stdout))
+      assert.deepEqual(errorOf(check), json((await run(["check", messy, "--json"])).stderr))
+    } finally {
+      child.stdin.end()
+    }
+    assert.equal(await closed, 0, stderr)
   })
 })

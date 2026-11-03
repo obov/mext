@@ -2,7 +2,7 @@
 
 [한국어](README.md)
 
-Four examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
+Five examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
 
 ## Setup (repo root, once)
 
@@ -29,6 +29,9 @@ npx mext run notes delete n1 --yes
 
 cd ../04-long-running
 npx mext run report --steps 3 --delay-ms 200    # progress on stderr, Ctrl-C cancels
+
+cd ../05-local-bin
+npx mext run check samples/messy.md             # CommandError + cli.errors (exit 3)
 ```
 
 ## Run as a server (remote CLI, MCP)
@@ -48,5 +51,6 @@ Production build: `npx mext build` → `npx mext start` (output in `.mext/`, not
 | [02-namespaces](02-namespaces/README.md) | Folders as namespaces, aliases, 3-level help |
 | [03-auth-confirm](03-auth-confirm/README.md) | auth, scopes, destructive confirmation, OAuth login, customer CLI (needs `npm run auth-server`) |
 | [04-long-running](04-long-running/README.md) | progress, cancellation, instrumentation.ts |
+| [05-local-bin](05-local-bin/README.md) | local bin (`cli.local`), files on the user's machine, CommandError, cli.errors, `mcp serve` |
 
 The per-example READMEs are in Korean.

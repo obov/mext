@@ -74,7 +74,7 @@ npx mext logout --url https://api.example.com/mcp
 `mext.config.ts` 에 `cli` 를 두면 `mext build` 가 `.mext/cli/` (의존성 없는 npm 패키지, 실행 파일 하나) 를 만든다. 핸들러 · 서버 코드 없음, 원격 실행만.
 
 ```ts
-cli: { bin: "myapp", url: "https://api.example.com/mcp" }   // 선택: packageName · version · manifest (false = 범용 형태)
+cli: { bin: "myapp", url: "https://api.example.com/mcp" }   // 선택: packageName · version · manifest (false = 범용 형태) · errors
 ```
 
 ```bash
@@ -86,6 +86,10 @@ MYAPP_TOKEN=… · MYAPP_URL=…          # API key · 서버 URL 변경
 ```
 
 예시: [examples/03-auth-confirm](examples/03-auth-confirm/README.md).
+
+`cli.errors` = 오류 출력 · exit code 커스텀 모듈 (default export 함수, 고객 CLI · 로컬 bin 에 번들, `mext run` 도 적용). 핸들러가 정의한 오류 = `throw new CommandError("CODE", message, details)` (CLI `--json` · MCP `structuredContent.error` 본문 = `{ code, message, ...details }`).
+
+로컬 bin = `cli: { bin: "textcheck", local: true }`. `mext build` → `.mext/bin.js` 가 핸들러를 사용자 PC 에서 실행 (서버 · login 없음, `textcheck mcp serve` = stdio MCP). 도입 프로젝트 패키지 자체를 배포 (`bin` · `files: [".mext"]`). 예시: [examples/05-local-bin](examples/05-local-bin/README.md).
 
 ## 관측 (instrumentation.ts)
 
@@ -99,10 +103,11 @@ examples/01-minimal        명령어 1개. CLI (로컬 · 원격) · MCP (HTTP �
 examples/02-namespaces     users/ · orders/ · _index.md · index.ts · 별칭 · help 탐색
 examples/03-auth-confirm   auth · scopes · destructive 확인 (MRTR) · mext login (OAuth) · 고객 CLI (myapp)
 examples/04-long-running   ctx.progress · ctx.signal 취소 · instrumentation.ts
+examples/05-local-bin      로컬 bin (cli.local) · CommandError · cli.errors · mcp serve
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.
-`tests/examples.test.ts` 가 예제마다 CLI `--json` = MCP `structuredContent`, `mext dev` 결과 = `mext build` → `mext start` 결과, 03 고객 CLI = `mext run --url` 을 검사한다.
+`tests/examples.test.ts` 가 예제마다 CLI `--json` = MCP `structuredContent`, `mext dev` 결과 = `mext build` → `mext start` 결과, 03 고객 CLI = `mext run --url`, 05 로컬 bin = `mext run` 을 검사한다.
 
 ## 개발
 
