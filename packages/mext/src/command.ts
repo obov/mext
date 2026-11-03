@@ -1,0 +1,128 @@
+import type * as z from "zod"
+import type { Principal } from "./principal.ts"
+
+/**
+ * 도입 프로젝트가 declaration merging 으로 채우는 ctx.app 타입.
+ *
+ *   declare module "@obov/mext" { interface MextApp { db: Db } }
+ */
+export interface MextApp {}
+
+export interface ProgressUpdate {
+  progress: number
+  total?: number
+  message?: string
+}
+
+export interface ConfirmRequest {
+  kind: "confirm"
+  message: string
+}
+
+export interface InputRequest<S extends z.ZodObject = z.ZodObject> {
+  kind: "input"
+  message: string
+  schema: S
+}
+
+export type AskRequest = ConfirmRequest | InputRequest
+
+/** ctx.ask. confirm = boolean, input = schema 로 검증된 값 */
+export interface Ask {
+  (request: ConfirmRequest): Promise<boolean>
+  <S extends z.ZodObject>(request: InputRequest<S>): Promise<z.output<S>>
+}
+
+export interface CommandContext {
+  principal: Principal
+  signal: AbortSignal
+  progress(update: ProgressUpdate): void
+  ask: Ask
+  app: MextApp
+}
+
+export type InputSchema = z.ZodObject
+
+type InputKey<I extends InputSchema> = keyof z.input<I> & string
+
+export interface CommandDefinition<I extends InputSchema, R> {
+  /** 필수. help · MCP 설명의 원본 */
+  description: string
+  /** 필수. 최상위 z.object */
+  input: I
+  /** 선택. MCP outputSchema 의 원본 */
+  output?: z.ZodType
+  readOnly?: boolean
+  destructive?: boolean
+  requiresConfirmation?: boolean
+  /** 실행에 필요한 scopes. 전부 보유해야 실행 */
+  scopes?: readonly string[]
+  examples?: readonly z.input<I>[]
+  /** CLI positional 인자로 받을 input 키 순서 */
+  positional?: readonly InputKey<I>[]
+  /** 같은 네임스페이스 안 kebab-case 세그먼트. commands/users/get.ts 의 "fetch" → users.fetch */
+  aliases?: readonly string[]
+  execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
+}
+
+export const COMMAND: unique symbol = Symbol.for("@obov/mext/command") as never
+
+export interface Command<I extends InputSchema = InputSchema, R = unknown> {
+  readonly [COMMAND]: true
+  readonly description: string
+  readonly input: I
+  readonly output: z.ZodType | undefined
+  readonly readOnly: boolean
+  readonly destructive: boolean
+  readonly requiresConfirmation: boolean
+  readonly scopes: readonly string[]
+  readonly examples: readonly z.input<I>[]
+  readonly positional: readonly string[]
+  readonly aliases: readonly string[]
+  execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
+}
+
+export function defineCommand<I extends InputSchema, R>(definition: CommandDefinition<I, R>): Command<I, R> {
+  const d = definition as Partial<CommandDefinition<I, R>>
+  if (typeof d.description !== "string" || d.description.trim() === "") {
+    throw new TypeError("defineCommand: description 은 비어 있지 않은 문자열")
+  }
+  if (!isObjectSchema(d.input)) {
+    throw new TypeError("defineCommand: input 은 최상위 z.object 스키마")
+  }
+  if (typeof d.execute !== "function") {
+    throw new TypeError("defineCommand: execute 는 함수")
+  }
+  const shapeKeys = Object.keys(d.input.shape)
+  for (const key of d.positional ?? []) {
+    if (!shapeKeys.includes(key)) {
+      throw new TypeError(`defineCommand: positional "${key}" 가 input 에 없음`)
+    }
+  }
+  const execute = d.execute
+  return Object.freeze({
+    [COMMAND]: true as const,
+    description: d.description,
+    input: d.input,
+    output: d.output,
+    readOnly: d.readOnly === true,
+    destructive: d.destructive === true,
+    requiresConfirmation: d.requiresConfirmation === true,
+    scopes: Object.freeze([...(d.scopes ?? [])]),
+    examples: Object.freeze([...(d.examples ?? [])]),
+    positional: Object.freeze([...(d.positional ?? [])]),
+    aliases: Object.freeze([...(d.aliases ?? [])]),
+    execute(input: z.output<I>, ctx: CommandContext) {
+      return execute.call(definition, input, ctx)
+    },
+  })
+}
+
+export function isCommand(value: unknown): value is Command {
+  return typeof value === "object" && value !== null && (value as Record<symbol, unknown>)[COMMAND] === true
+}
+
+function isObjectSchema(value: unknown): value is InputSchema {
+  const def = (value as { _zod?: { def?: { type?: unknown } } } | undefined)?._zod?.def
+  return def?.type === "object" && typeof (value as { safeParseAsync?: unknown }).safeParseAsync === "function"
+}

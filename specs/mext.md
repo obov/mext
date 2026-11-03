@@ -69,12 +69,12 @@ npm 패키지 = `@obov/mext` (`packages/mext`).
 
 ## 3. 명령어 파일 규약
 
-미구현: `commands/` 아래 폴더 = 네임스페이스, `.ts` 파일 = 명령어.
+`commands/` 아래 폴더 = 네임스페이스, `.ts` 파일 = 명령어.
 미구현: 명령어 ID 표준 형식 = 점 구분 경로. `commands/users/get.ts` → `users.get`. CLI 는 공백 구분 (`users get`), MCP 는 ID 그대로.
 미구현: `_index.md` = 네임스페이스 설명. 없으면 생성된 목록만.
 미구현: 개발 모드 = 런타임 스캔. 배포 = 빌드 시 manifest 생성. ID 중복 · 충돌은 빌드 오류.
 
-미구현: 파일 규칙
+파일 규칙
 
 ```text
 index.ts             네임스페이스 자체 명령어. commands/users/index.ts → users
