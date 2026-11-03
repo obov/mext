@@ -249,7 +249,7 @@ cli: {
 }
 ```
 
-로컬 bin = `cli.local: true` (미구현: 전체). 작업이 사용자 PC 의 파일 · 실행 파일 · 로그인을 쓰는 도입 프로젝트용.
+로컬 bin = `cli.local: true`. 작업이 사용자 PC 의 파일 · 실행 파일 · 로그인을 쓰는 도입 프로젝트용.
 
 ```text
 산출물        mext build → .mext/bin.js (실행 권한). .mext/cli/ 는 만들지 않는다. cli.errors = .mext/cli-errors.js 로 번들

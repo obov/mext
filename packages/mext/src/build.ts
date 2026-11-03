@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
-import { buildCustomerCli, CLI_DIR, customerCliIssues, type CustomerCliBuild } from "./build-cli.ts"
+import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
 import { CONFIG_FILE, loadConfig, resolveCommandsDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
@@ -17,6 +17,9 @@ export const BUILD_MANIFEST_FILE = "manifest.json"
 export const INSTRUMENTATION_FILE = "instrumentation.ts"
 /** 생성 파일 (server.js · handler.js) 이 import 하는 런타임 엔트리 */
 export const START_ENTRY = "@obov/mext/start"
+/** 로컬 bin (cli.local) 실행 파일 · cli.errors 번들 */
+export const LOCAL_BIN_FILE = "bin.js"
+export const LOCAL_BIN_ERRORS = "cli-errors"
 /** 빌드가 지우지 않는 .mext/ 하위 (mext dev 산출 · 잠금) */
 const PRESERVED_ENTRIES = new Set(["dev"])
 
@@ -44,8 +47,11 @@ export interface BuildOptions {
 }
 
 export interface BuildWarning {
-  /** UNDECLARED_DEPENDENCY = 외부로 남긴 패키지가 package.json dependencies · peerDependencies · optionalDependencies 에 없음 */
-  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING"
+  /**
+   * UNDECLARED_DEPENDENCY = 외부로 남긴 패키지가 package.json dependencies · peerDependencies · optionalDependencies 에 없음.
+   * LOCAL_BIN_UNDECLARED = cli.local 인데 package.json bin["<bin>"] 이 .mext/bin.js 가 아님
+   */
+  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED"
   message: string
 }
 
@@ -56,8 +62,10 @@ export interface BuildResult {
   /** outDir 기준 생성 파일 (posix, 정렬) */
   files: string[]
   warnings: BuildWarning[]
-  /** 고객 CLI (.mext/cli/). config.cli 가 있을 때 */
+  /** 고객 CLI (.mext/cli/). config.cli 가 있고 local 이 아닐 때 */
   cli?: CustomerCliBuild
+  /** 로컬 bin (.mext/bin.js). config.cli.local 일 때 */
+  localBin?: { bin: string; version: string }
 }
 
 /** rolldown 을 찾을 수 없음. message 에 설치 명령 */
@@ -111,6 +119,12 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   if (hasConfig) input.config = join(cwd, CONFIG_FILE)
   const hasInstrumentation = existsSync(join(cwd, INSTRUMENTATION_FILE))
   if (hasInstrumentation) input.instrumentation = join(cwd, INSTRUMENTATION_FILE)
+  const local = config.cli?.local === true ? config.cli : undefined
+  if (local?.errors !== undefined) {
+    const errorsFile = resolve(cwd, local.errors)
+    if (!existsSync(errorsFile)) throw new MextBuildError([{ code: "INVALID_CONFIG", message: `cli.errors file not found: ${local.errors}` }])
+    input[LOCAL_BIN_ERRORS] = errorsFile
+  }
 
   cleanOutDir(outDir)
 
@@ -181,10 +195,23 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     "server.js": SERVER_JS,
     "handler.js": HANDLER_JS,
   }
+  const localBin = local ? { bin: local.bin, version: local.version ?? projectVersion(cwd) ?? "0.0.0" } : undefined
+  if (localBin) {
+    generated[LOCAL_BIN_FILE] = localBinJs({ ...localBin, ...(local?.errors !== undefined ? { errors: `${LOCAL_BIN_ERRORS}.js` } : {}) })
+    const declaredBin = packageBin(cwd, localBin.bin)
+    const expected = `${toPosix(relative(cwd, outDir))}/${LOCAL_BIN_FILE}`
+    if (declaredBin === undefined || declaredBin.replace(/^\.\//, "") !== expected) {
+      warnings.push({
+        code: "LOCAL_BIN_UNDECLARED",
+        message: `cli.local: add "bin": { "${localBin.bin}": "${expected}" } to package.json (and include ${toPosix(relative(cwd, outDir))} in "files")`,
+      })
+    }
+  }
   for (const [file, content] of Object.entries(generated)) writeFileSync(join(outDir, file), content)
+  if (localBin) chmodSync(join(outDir, LOCAL_BIN_FILE), 0o755)
 
-  // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전
-  const cli = config.cli ? await buildCustomerCli({ rolldown, cwd, outDir, cli: config.cli, manifest }) : undefined
+  // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전. 로컬 bin 이면 만들지 않는다
+  const cli = config.cli && !local ? await buildCustomerCli({ rolldown, cwd, outDir, cli: config.cli, manifest }) : undefined
 
   // manifest.json 은 마지막: 중간 실패한 빌드는 manifest 가 없어 mext start 가 "mext build 먼저" 로 거부
   writeFileSync(join(outDir, BUILD_MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)
@@ -195,7 +222,36 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     BUILD_MANIFEST_FILE,
     ...(cli?.files.map((f) => `${CLI_DIR}/${f}`) ?? []),
   ].sort()
-  return { outDir, manifest, files, warnings, ...(cli ? { cli } : {}) }
+  return { outDir, manifest, files, warnings, ...(cli ? { cli } : {}), ...(localBin ? { localBin } : {}) }
+}
+
+/**
+ * .mext/bin.js (로컬 bin, cli.local). 계약: mainLocalBin(.mext 폴더 URL, { bin, version, errors? }).
+ * 도입 프로젝트 package.json bin 이 이 파일을 가리킨다 (npm 이 symlink 해도 import.meta.url = 실제 경로)
+ */
+export function localBinJs(options: { bin: string; version: string; errors?: string }): string {
+  return `#!/usr/bin/env node
+// Generated by mext build. Do not edit.
+// Local bin (cli.local): ${options.bin} help · ${options.bin} <namespace> <command> · ${options.bin} mcp serve
+import { mainLocalBin } from "${START_ENTRY}"
+
+await mainLocalBin(new URL(".", import.meta.url), ${JSON.stringify(options)})
+`
+}
+
+/** package.json bin[name] (문자열 bin = 패키지 이름이 name 일 때) */
+function packageBin(cwd: string, name: string): string | undefined {
+  try {
+    const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { name?: unknown; bin?: unknown }
+    if (typeof pkg.bin === "string") return pkg.name === name ? pkg.bin : undefined
+    if (typeof pkg.bin === "object" && pkg.bin !== null) {
+      const v = (pkg.bin as Record<string, unknown>)[name]
+      return typeof v === "string" ? v : undefined
+    }
+  } catch {
+    // package.json 없음 · 형식 오류 = 미선언
+  }
+  return undefined
 }
 
 /**

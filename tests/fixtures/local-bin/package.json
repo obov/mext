@@ -1,0 +1,9 @@
+{
+  "name": "lb",
+  "version": "1.2.3",
+  "private": true,
+  "type": "module",
+  "bin": { "lb": ".mext/bin.js" },
+  "files": [".mext"],
+  "dependencies": { "@obov/mext": "*", "zod": "*" }
+}

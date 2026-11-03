@@ -73,8 +73,8 @@ export type McpConnectHandler = (
 export interface CliConfig {
   /** 실행 파일 이름 (kebab-case). 환경변수 접두 (MYAPP_TOKEN · MYAPP_URL) · 설정 폴더 (~/.config/<bin>) */
   bin: string
-  /** 서버 MCP 엔드포인트 (http(s)). 실행 시 <BIN>_URL 환경변수가 있으면 그 값 */
-  url: string
+  /** 서버 MCP 엔드포인트 (http(s)). 실행 시 <BIN>_URL 환경변수가 있으면 그 값. local 이면 없음 */
+  url?: string
   /** npm 패키지 이름. 기본 = bin */
   packageName?: string
   /** 고객 CLI 버전 (--version · clientInfo). 기본 = 도입 프로젝트 package.json version */
@@ -86,15 +86,22 @@ export interface CliConfig {
    * 고객 CLI bin.js 에 번들, mext run (로컬) 이 import. @obov/mext 는 타입만 import (값 import = 번들 포함)
    */
   errors?: string
+  /**
+   * true = 로컬 bin (§5). mext build → .mext/bin.js (핸들러를 사용자 PC 에서 실행, .mext/cli/ 없음).
+   * 도입 프로젝트 package.json bin { "<bin>": ".mext/bin.js" }. url · packageName · manifest 와 함께 쓸 수 없음
+   */
+  local?: boolean
 }
 
 export const CONFIG_FILE = "mext.config.ts"
 
 const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp"]
 const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "onConnect", "stdioEra"]
-const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest", "errors"]
+const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest", "errors", "local"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
 export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
+/** 로컬 bin (cli.local) 의 내장 명령 */
+export const LOCAL_BIN_BUILTIN_COMMANDS: readonly string[] = ["help", "mcp"]
 
 /** 타입 도우미. 값은 그대로 반환 */
 export function defineConfig(config: MextConfig): MextConfig {
@@ -226,7 +233,13 @@ function validateCli(value: unknown, fail: (message: string) => never): void {
   const unknown = Object.keys(cli).filter((k) => !CLI_KEYS.includes(k))
   if (unknown.length > 0) fail(`unknown cli key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
   if (typeof cli.bin !== "string" || !isSegment(cli.bin)) fail('cli.bin must be a kebab-case name (e.g. "myapp")')
-  if (typeof cli.url !== "string" || !isHttpUrl(cli.url)) fail("cli.url must be an http(s) URL of the MCP endpoint")
+  if (cli.local !== undefined && typeof cli.local !== "boolean") fail("cli.local must be a boolean")
+  if (cli.local === true) {
+    const remoteOnly = ["url", "packageName", "manifest"].filter((k) => cli[k] !== undefined)
+    if (remoteOnly.length > 0) fail(`cli.local cannot be combined with ${remoteOnly.map((k) => `cli.${k}`).join(", ")} (local bin runs handlers, no server)`)
+  } else if (typeof cli.url !== "string" || !isHttpUrl(cli.url)) {
+    fail("cli.url must be an http(s) URL of the MCP endpoint (or set cli.local: true for a local bin)")
+  }
   if (cli.packageName !== undefined && (typeof cli.packageName !== "string" || !NPM_NAME.test(cli.packageName))) {
     fail('cli.packageName must be an npm package name (e.g. "@example/myapp-cli")')
   }

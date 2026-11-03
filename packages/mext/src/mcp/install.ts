@@ -3,8 +3,8 @@ import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
 export interface McpInstallOptions {
   /** MCP 클라이언트에 등록할 서버 이름. 기본 "mext" */
   name?: string
-  /** Streamable HTTP 엔드포인트. 기본 http://127.0.0.1:3100/mcp */
-  url?: string
+  /** Streamable HTTP 엔드포인트. 기본 http://127.0.0.1:3100/mcp. false = HTTP 안내 생략 (로컬 bin 은 stdio 만) */
+  url?: string | false
   /**
    * stdio 실행 명령. 기본 "npx mext dev --stdio" (운영 = "npx mext start --stdio"). false = stdio 안내 생략 (고객 CLI 는 원격만)
    */
@@ -22,6 +22,23 @@ export function mcpInstallText(options: McpInstallOptions = {}): string {
   const url = options.url ?? `http://${DEFAULT_HOST}:${DEFAULT_PORT}${MCP_PATH}`
   const stdio = options.stdioCommand === undefined ? "npx mext dev --stdio" : options.stdioCommand
   const n = shellQuote(name)
+  if (url === false) {
+    if (stdio === false) throw new TypeError("mcpInstallText: url and stdioCommand cannot both be false")
+    const [command, ...args] = stdio.split(" ")
+    return [
+      `Register the "${name}" MCP server with your MCP client.`,
+      "",
+      "Claude Code (stdio, runs commands locally):",
+      `  claude mcp add ${n} -- ${stdio}`,
+      "",
+      "Other MCP clients (JSON config):",
+      ...JSON.stringify({ mcpServers: { [name]: { command, args } } }, null, 2)
+        .split("\n")
+        .map((l) => `  ${l}`),
+      "",
+      "This command only prints instructions; it does not modify client configuration files.",
+    ].join("\n")
+  }
   const lines = [
     `Register the "${name}" MCP server with your MCP client.`,
     "",

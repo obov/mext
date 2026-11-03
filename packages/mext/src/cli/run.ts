@@ -1,7 +1,7 @@
-import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
+import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal, type MextConfig } from "../config.ts"
 import { MextError } from "../errors.ts"
 import { isSegment } from "../ids.ts"
-import { loadProjectInstrumentation } from "../instrumentation.ts"
+import { loadProjectInstrumentation, type Instrumentation } from "../instrumentation.ts"
 import { authorize, findCommand, invoke, type AskHandler } from "../invoke.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import { help } from "../mcp/help.ts"
@@ -26,6 +26,41 @@ import { remoteTarget, runRemoteCommand } from "./remote.ts"
 
 export const RUN_PROG = "mext run"
 
+/** 로컬 실행에 필요한 것: 계측 · 설정 · Registry (+ cli.errors formatter) */
+export interface LocalRunLoaded {
+  instrumentation: Instrumentation
+  config: MextConfig
+  registry: Registry
+}
+
+/**
+ * 로컬 실행 코어의 입력. mext run = 소스 (commands/ · mext.config.ts), 로컬 bin = .mext/ 빌드 (start.ts runLocalBin)
+ */
+export interface LocalRunSource {
+  /** help · 오류 안내의 명령 이름 ("mext run" · "<bin>") */
+  prog: string
+  /** 루트 help 뒤에 붙일 텍스트 (로컬 bin 내장 명령) */
+  footer?: string
+  /** instrumentation register → 설정 → formatter (setFormatter 로 즉시 전달, 이후 오류에 적용) → Registry */
+  load(setFormatter: (formatter: CliErrorFormatter | undefined) => void): Promise<LocalRunLoaded>
+}
+
+/** mext run 의 소스: 도입 프로젝트 (cwd) 의 instrumentation.ts · mext.config.ts · cli.errors · commands/ */
+export function projectSource(cwd: string): LocalRunSource {
+  return {
+    prog: RUN_PROG,
+    async load(setFormatter) {
+      // instrumentation.ts register() = 설정 · 명령어 모듈 import 전 (프로세스당 1회)
+      const instrumentation = await loadProjectInstrumentation(cwd)
+      const config = await loadConfig(cwd)
+      setFormatter(await loadCliErrorFormatter(cwd, config))
+      const registry = await loadRegistry(resolveCommandsDir(cwd, config))
+      assertCliConvertible(registry)
+      return { instrumentation, config, registry }
+    },
+  }
+}
+
 /**
  * mext run <ns> <cmd> [flags] — 로컬 실행 (ctx.principal.kind = local, mext.config.ts 의 localPrincipal 로 변경 가능).
  * mext run help [target] · mext run [<ns> [<cmd>]] --help · --json · --yes.
@@ -34,7 +69,14 @@ export const RUN_PROG = "mext run"
 export async function runCommand(argv: readonly string[], io: CliIo): Promise<number> {
   const remote = remoteTarget(argv, io.env)
   if (remote) return runRemoteCommand(remote, io)
-  const prog = RUN_PROG
+  return runLocalCommand(argv, io, projectSource(io.cwd))
+}
+
+/**
+ * 로컬 실행 코어 (mext run · 로컬 bin 공통). argv = 명령 경로 · 플래그 (help [target] 포함). 반환 = exit code
+ */
+export async function runLocalCommand(argv: readonly string[], io: CliIo, source: LocalRunSource): Promise<number> {
+  const prog = source.prog
   const lead = { json: false, yes: false, help: false }
   let i = 0
   for (; i < argv.length; i++) {
@@ -54,19 +96,14 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
   const lines = createLineReader(io)
   let formatter: CliErrorFormatter | undefined
   try {
-    // instrumentation.ts register() = 설정 · 명령어 모듈 import 전 (프로세스당 1회)
-    const instrumentation = await loadProjectInstrumentation(io.cwd)
-    const config = await loadConfig(io.cwd)
-    formatter = await loadCliErrorFormatter(io.cwd, config)
-    const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
-    assertCliConvertible(registry)
+    const { instrumentation, config, registry } = await source.load((f) => (formatter = f))
 
     // mext run help [target...]
     if (rest[0] === "help") {
       const targetTokens = rest.slice(1).filter((t) => !t.startsWith("-"))
       const { id, consumed } = resolvePath(registry, targetTokens)
       if (consumed < targetTokens.length) throw unknownAt(registry, id, targetTokens.slice(consumed))
-      return printHelp(registry, id, io, prog, json, config.tools)
+      return printHelp(registry, id, io, prog, json, config.tools, source.footer)
     }
 
     const { id, consumed } = resolvePath(registry, rest)
@@ -81,7 +118,7 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
     }
 
     const help = lead.help || beforeDashDash.includes("--help") || beforeDashDash.includes("-h")
-    if (help) return printHelp(registry, id, io, prog, json, config.tools)
+    if (help) return printHelp(registry, id, io, prog, json, config.tools, source.footer)
 
     if (!entry) {
       // 네임스페이스 (루트 포함) 만 지정 = 명령어 없음
@@ -91,7 +128,7 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
         { command: id, suggested: [], usage: id === "" ? "help" : `help ${id}` },
       )
       if (json) return report(error, io, prog, true, formatter)
-      const text = `${formatError(error, prog)}\n${renderHelp(registry, id, { prog })}`
+      const text = `${formatError(error, prog)}\n${helpText(registry, id, prog, source.footer)}`
       return emitError(io, { body: errorJson(error), text, exitCode: EXIT.usage, json: false }, formatter)
     }
 
@@ -164,10 +201,24 @@ function unknownAt(registry: Registry, id: string, tail: readonly string[]): Mex
 }
 
 /** --help --json = MCP help 의 structuredContent 와 같은 데이터 (mext mcp 의 tools 노출 기준) */
-function printHelp(registry: Registry, id: string, io: CliIo, prog: string, json: boolean, tools: ToolExposure | undefined): number {
+function printHelp(
+  registry: Registry,
+  id: string,
+  io: CliIo,
+  prog: string,
+  json: boolean,
+  tools: ToolExposure | undefined,
+  footer: string | undefined,
+): number {
   const toolFor = tools === "split" ? (e: RegisteredCommand) => (e.command.readOnly ? "query" : "mutate") : undefined
-  io.stdout.write(json ? formatJson(help(registry, id, toolFor ? { toolFor } : {})) : renderHelp(registry, id, { prog }))
+  io.stdout.write(json ? formatJson(help(registry, id, toolFor ? { toolFor } : {})) : helpText(registry, id, prog, footer))
   return EXIT.ok
+}
+
+/** 사람용 help. 루트면 footer 를 붙인다 */
+function helpText(registry: Registry, id: string, prog: string, footer: string | undefined): string {
+  const text = renderHelp(registry, id, { prog })
+  return id === "" && footer ? `${text}\n${footer}` : text
 }
 
 function report(error: unknown, io: CliIo, prog: string, json: boolean, formatter?: CliErrorFormatter): number {

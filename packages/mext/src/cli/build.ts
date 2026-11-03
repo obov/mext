@@ -54,6 +54,8 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
       `Customer CLI: ${dir}/cli/ (${cli.packageName}@${cli.version}, bin ${cli.bin}, ${cli.form}, ${kb} KB). Publish: npm publish ${dir}/cli`,
     )
   }
+  const local = result.localBin
+  if (local) lines.push(`Local bin: ${dir}/bin.js (bin ${local.bin}@${local.version}). Run: ${local.bin} help (after npm link · npm install -g)`)
   return `${lines.join("\n")}\n`
 }
 
@@ -84,6 +86,8 @@ export function buildHelp(): string {
       ["commands/**/*.js", "one module per command"],
       ["chunks/", "shared code"],
       ["cli/", "customer CLI npm package (when mext.config.ts has cli): package.json · bin.js · README.md"],
+      ["bin.js", "local bin (cli.local: true, instead of cli/). package.json bin points here"],
+      ["cli-errors.js", "cli.errors bundle for the local bin"],
     ]).map((l) => `  ${l}`),
     "",
     "Requires rolldown (npm install --save-dev rolldown). Package imports stay external.",

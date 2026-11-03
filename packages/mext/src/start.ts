@@ -21,6 +21,9 @@ import { mextVersion } from "./version.ts"
  * 명령어 모듈은 그 명령어를 실행할 때 import (help · tools/list · UNKNOWN_COMMAND · 권한 거부는 import 없음)
  */
 
+export { mainLocalBin, runLocalBin } from "./local-bin.ts"
+export type { LocalBinOptions } from "./local-bin.ts"
+
 export interface StartOptions {
   /** server.js · mext start 뒤 인자. --stdio · --port <n> · --host <h> */
   argv?: readonly string[]
