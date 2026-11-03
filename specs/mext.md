@@ -361,12 +361,13 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 
 Next.js 의 `next dev` · `next build` · `next start` 와 같은 3단계.
 
-미구현: 명령
+명령
 
 ```text
 mext dev [--stdio]       개발. 런타임 스캔 + 파일 감시. HTTP 기본
 mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번에 출력, 성공 시 명령어 표 (ID · 안전성 · scopes)
 mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 · TypeScript 없음. .mext/ 없음 = "mext build 먼저" 오류
+                         HTTP 포트 · 호스트 = --port · --host > PORT · HOST > mext.config.ts server
 ```
 
 `mext dev`
@@ -397,8 +398,9 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 
 도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고.
 미구현: 고객 CLI 만 의존성 전부 번들.
-미구현: help · tools/list · UNKNOWN_COMMAND 는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import.
-미구현: manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.
+help · tools/list · UNKNOWN_COMMAND · 권한 거부는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import (입력 검증은 모듈의 Zod 스키마).
+handler.js 초기화 (manifest 검증 · instrumentation register · config) = 첫 요청에서 1회. 실패 = 500 + JSON-RPC 오류, 다음 요청에서 재시도.
+manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.
 
 ## 11. 관측
 

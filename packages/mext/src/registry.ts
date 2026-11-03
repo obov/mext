@@ -26,7 +26,14 @@ export interface RegistryInput {
 
 export interface RegisteredCommand {
   id: string
+  /**
+   * 메타데이터 (description · 안전성 · scopes · examples · positional · aliases) 의 원본.
+   * eager (createRegistry) = 실행 가능한 명령어 그대로. lazy (createLazyRegistry) = manifest 로 만든 메타데이터만
+   * (input · execute 는 load() 결과에서)
+   */
   command: Command
+  /** lazy Registry: 명령어 모듈 import (1회 캐시) → 실행 가능한 명령어. 없음 = command 가 실행 가능. loadCommand 로 호출 */
+  load?: () => Promise<Command>
   /** 별칭의 전체 ID (정렬) */
   aliases: readonly string[]
   file: string | undefined
@@ -156,20 +163,81 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
     })
   }
 
-  const descriptions = new Map<string, string | undefined>()
-  for (const ns of input.namespaces ?? []) descriptions.set(ns.id, ns.description)
+  const namespaces = namespaceTable(namespaceIds, [...commands.keys()], input.namespaces)
+  return { registry: { commands, aliases, namespaces }, issues }
+}
 
+/** lazy Registry 의 명령어: manifest 메타데이터 + 모듈 로더 (규칙 검증은 mext build 가 이미 함) */
+export interface LazyCommandInput {
+  id: string
+  /** 메타데이터만 있는 명령어 (input · execute 는 load 결과). RegisteredCommand.command */
+  command: Command
+  /** 별칭의 전체 ID */
+  aliases: readonly string[]
+  file?: string
+  inputSchema: JsonSchema
+  outputSchema?: JsonSchema
+  /** 실행 시 1회 호출 (결과 캐시, 실패는 다음 호출에서 재시도) */
+  load: () => Promise<Command>
+}
+
+/**
+ * manifest (mext build 산출) 로 Registry 생성. 명령어 모듈을 import 하지 않는다 (mext start · handler.js).
+ * help · tools/list · UNKNOWN_COMMAND · 권한 검사 = 메타데이터만, 입력 검증 · execute = loadCommand 후
+ */
+export function createLazyRegistry(input: {
+  commands: readonly LazyCommandInput[]
+  namespaces?: readonly RegistryNamespaceInput[]
+}): Registry {
+  const commands = new Map<string, RegisteredCommand>()
+  const aliases = new Map<string, string>()
+  for (const entry of [...input.commands].sort((a, b) => compareIds(a.id, b.id))) {
+    const load = entry.load
+    let pending: Promise<Command> | undefined
+    commands.set(entry.id, {
+      id: entry.id,
+      command: entry.command,
+      aliases: [...entry.aliases].sort(),
+      file: entry.file,
+      inputSchema: entry.inputSchema,
+      outputSchema: entry.outputSchema,
+      load: () =>
+        (pending ??= load().catch((error: unknown) => {
+          pending = undefined
+          throw error
+        })),
+    })
+    for (const alias of entry.aliases) aliases.set(alias, entry.id)
+  }
+  const namespaceIds = new Set<string>([""])
+  for (const id of commands.keys()) {
+    for (let ns = parentNamespace(id); ns !== ""; ns = parentNamespace(ns)) namespaceIds.add(ns)
+  }
+  return { commands, aliases, namespaces: namespaceTable(namespaceIds, [...commands.keys()], input.namespaces) }
+}
+
+/** 실행 가능한 명령어. eager = entry.command, lazy = entry.load() (모듈 import) */
+export function loadCommand(entry: RegisteredCommand): Promise<Command> {
+  return entry.load ? entry.load() : Promise.resolve(entry.command)
+}
+
+function namespaceTable(
+  namespaceIds: ReadonlySet<string>,
+  commandIds: readonly string[],
+  inputs: readonly RegistryNamespaceInput[] | undefined,
+): Map<string, NamespaceInfo> {
+  const descriptions = new Map<string, string | undefined>()
+  for (const ns of inputs ?? []) descriptions.set(ns.id, ns.description)
   const namespaces = new Map<string, NamespaceInfo>()
   for (const id of [...namespaceIds].sort(compareIds)) {
     namespaces.set(id, {
       id,
       description: descriptions.get(id),
-      commands: [...commands.keys()].filter((c) => parentNamespace(c) === id),
+      commands: commandIds.filter((c) => parentNamespace(c) === id),
       namespaces: [...namespaceIds].filter((n) => n !== "" && parentNamespace(n) === id).sort(compareIds),
     })
   }
-
-  return { registry: { commands, aliases, namespaces }, issues }
+  return namespaces
 }
 
 /** 정식 ID 또는 별칭으로 명령어 찾기 */

@@ -33,9 +33,10 @@ export type {
   OtelApi,
   Transport,
 } from "./instrumentation.ts"
-export { collectRegistry, createRegistry, resolveCommand } from "./registry.ts"
+export { collectRegistry, createLazyRegistry, createRegistry, loadCommand, resolveCommand } from "./registry.ts"
 export type {
   JsonSchema,
+  LazyCommandInput,
   NamespaceInfo,
   RegisteredCommand,
   Registry,

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
+import { Readable } from "node:stream"
 import { createMcpHandler, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
 import type { MextApp } from "../command.ts"
 import { isMextError, type MextError } from "../errors.ts"
@@ -72,12 +73,21 @@ export type McpHttpListener = ((req: IncomingMessage, res: ServerResponse) => vo
   close(): Promise<void>
 }
 
+/** Web 표준 (Request → Response) MCP 처리기. handler.js · 다른 런타임 · node:http 어댑터가 공유 */
+export interface McpFetchHandler {
+  /** 거부하지 않는다 (내부 오류 = 500 JSON-RPC 오류). request.signal abort = 핸들러 ctx.signal abort */
+  fetch(request: Request): Promise<Response>
+  /** SDK handler 정리 */
+  close(): Promise<void>
+}
+
 /**
- * Streamable HTTP (2026-07-28) node:http 요청 처리기.
+ * Streamable HTTP (2026-07-28) 의 transport 무관 처리 (Web Request → Response).
  * 순서: 경로 (404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
  * SDK 가 요청별 버전 · 헤더 검증 (-32020) · server/discover · Mcp-Param-Command · 2025 레거시 stateless 를 처리.
+ * progressToken 있는 2026-07-28 요청 = SSE 응답 (진행률 알림), 그 외 = JSON.
  */
-export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
+export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler {
   const factory = createMcpServerFactory({
     registry: options.registry,
     ...(options.app ? { app: options.app } : {}),
@@ -88,92 +98,124 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     transport: "http",
   })
-  const onerror = options.onerror
-  const report = (error: unknown) => {
-    try {
-      onerror?.(error instanceof Error ? error : new Error(String(error)))
-    } catch {
-      // 보고는 응답을 바꾸지 않는다
-    }
-  }
-  const sdkOptions = onerror ? { onerror: report } : {}
+  const report = reporter(options.onerror)
+  const sdkOptions = options.onerror ? { onerror: report } : {}
   // 진행률 없는 요청 = JSON (auto: 관련 메시지가 없으면 단일 JSON), 진행률 있는 요청 = SSE
   const jsonHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "auto" })
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
   const allowedOrigins = options.server?.allowedOrigins
-  const inflight = new Set<AbortController>()
 
-  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const url = requestUrl(req)
+  const handle = async (request: Request): Promise<Response> => {
+    const url = new URL(request.url)
     const oauth = options.oauth
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
-      if (req.method !== "GET") return sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" })
-      return sendJson(res, 200, protectedResourceMetadata(oauth, url))
+      if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" })
+      return jsonResponse(200, protectedResourceMetadata(oauth, url))
     }
-    if (url.pathname !== MCP_PATH) return sendJson(res, 404, rpcError(-32_000, `Not found. The MCP endpoint is POST ${MCP_PATH}.`))
-    const origin = header(req, "origin")
+    if (url.pathname !== MCP_PATH) return jsonResponse(404, rpcError(-32_000, `Not found. The MCP endpoint is POST ${MCP_PATH}.`))
+    const origin = request.headers.get("origin") ?? undefined
     if (origin !== undefined && origin !== "" && !originAllowed(origin, allowedOrigins)) {
-      return sendJson(res, 403, rpcError(-32_000, `Forbidden: origin ${origin} is not allowed.`))
+      return jsonResponse(403, rpcError(-32_000, `Forbidden: origin ${origin} is not allowed.`))
     }
-    if (req.method !== "POST") {
-      return sendJson(res, 405, rpcError(-32_000, "Method not allowed."), { Allow: "POST" })
+    if (request.method !== "POST") {
+      return jsonResponse(405, rpcError(-32_000, "Method not allowed."), { Allow: "POST" })
     }
 
-    const body = await readBody(req, MAX_BODY_BYTES)
-    if (body === "too-large") return sendJson(res, 413, rpcError(-32_000, "Request body too large."))
+    const body = await readBody(request.body, MAX_BODY_BYTES)
+    if (body === "too-large") return jsonResponse(413, rpcError(-32_000, "Request body too large."))
     const parsed = parseJson(body)
     const id = requestId(parsed)
 
     let principal: Principal = ANONYMOUS
     if (options.auth) {
       try {
-        principal = await options.auth({ authorization: header(req, "authorization") })
+        principal = await options.auth({ authorization: request.headers.get("authorization") ?? undefined })
       } catch (error) {
         if (isMextError(error, "UNAUTHENTICATED")) {
-          return sendUnauthenticated(res, error, id, oauth ? resourceMetadataUrl(oauth, url) : undefined)
+          return unauthenticatedResponse(error, id, oauth ? resourceMetadataUrl(oauth, url) : undefined)
         }
         report(error)
-        return sendJson(res, 500, rpcError(-32_603, "Internal server error", undefined, id))
+        return jsonResponse(500, rpcError(-32_603, "Internal server error", undefined, id))
       }
     }
 
+    const sdkRequest = new Request(url, {
+      method: "POST",
+      headers: statelessHeaders(request.headers),
+      body,
+      signal: request.signal,
+    })
+    const parsedBody = parsed === NOT_JSON ? undefined : parsed
+    // 2025-11-25 이하 (envelope 없음) = SDK stateless 레거시 경로. 진행률 기반 SSE 전환은 2026-07-28 요청만
+    const legacy = await isLegacyRequest(sdkRequest, parsedBody, { maxRequestBodySize: MAX_BODY_BYTES })
+    const handler: McpHttpHandler = !legacy && hasProgressToken(parsedBody) ? sseHandler : jsonHandler
+    return handler.fetch(sdkRequest, {
+      authInfo: principalAuthInfo(principal),
+      ...(parsedBody !== undefined ? { parsedBody } : {}),
+    })
+  }
+
+  return {
+    async fetch(request) {
+      try {
+        return await handle(request)
+      } catch (error) {
+        report(error)
+        return jsonResponse(500, rpcError(-32_603, "Internal server error"))
+      }
+    },
+    async close() {
+      await Promise.all([jsonHandler.close(), sseHandler.close()])
+    },
+  }
+}
+
+/** createMcpFetchHandler 의 node:http 어댑터. 응답 · SSE 를 스트리밍, 클라이언트 연결 종료 = request.signal abort */
+export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
+  const core = createMcpFetchHandler(options)
+  const report = reporter(options.onerror)
+  const inflight = new Set<AbortController>()
+
+  const listener = ((req: IncomingMessage, res: ServerResponse) => {
     const controller = new AbortController()
     inflight.add(controller)
     res.on("close", () => {
       if (!res.writableFinished) controller.abort()
       inflight.delete(controller)
     })
-
-    const request = new Request(url, {
-      method: "POST",
-      headers: forwardHeaders(req),
-      body: new Uint8Array(body),
+    const hasBody = req.method !== "GET" && req.method !== "HEAD"
+    const request = new Request(requestUrl(req), {
+      method: req.method ?? "GET",
+      headers: nodeHeaders(req),
+      ...(hasBody ? { body: Readable.toWeb(req) as ReadableStream<Uint8Array>, duplex: "half" as const } : {}),
       signal: controller.signal,
     })
-    const parsedBody = parsed === NOT_JSON ? undefined : parsed
-    // 2025-11-25 이하 (envelope 없음) = SDK stateless 레거시 경로. 진행률 기반 SSE 전환은 2026-07-28 요청만
-    const legacy = await isLegacyRequest(request, parsedBody, { maxRequestBodySize: MAX_BODY_BYTES })
-    const handler: McpHttpHandler = !legacy && hasProgressToken(parsedBody) ? sseHandler : jsonHandler
-    const response = await handler.fetch(request, {
-      authInfo: principalAuthInfo(principal),
-      ...(parsedBody !== undefined ? { parsedBody } : {}),
-    })
-    await sendResponse(res, response)
-  }
-
-  const listener = ((req: IncomingMessage, res: ServerResponse) => {
-    handle(req, res).catch((error: unknown) => {
-      report(error)
-      if (!res.headersSent && !res.destroyed) sendJson(res, 500, rpcError(-32_603, "Internal server error"))
-      else res.destroy()
-    })
+    core
+      .fetch(request)
+      .then((response) => sendResponse(res, response))
+      .catch((error: unknown) => {
+        report(error)
+        if (!res.headersSent && !res.destroyed) sendJson(res, 500, rpcError(-32_603, "Internal server error"))
+        else res.destroy()
+      })
   }) as McpHttpListener
   listener.close = async () => {
     for (const c of inflight) c.abort()
     inflight.clear()
-    await Promise.all([jsonHandler.close(), sseHandler.close()])
+    await core.close()
   }
   return listener
+}
+
+/** 응답에 영향 없는 오류 보고 (보고 자체의 예외는 삼킨다) */
+function reporter(onerror: ((error: Error) => void) | undefined): (error: unknown) => void {
+  return (error) => {
+    try {
+      onerror?.(error instanceof Error ? error : new Error(String(error)))
+    } catch {
+      // 보고는 응답을 바꾸지 않는다
+    }
+  }
 }
 
 export interface McpHttpServer {
@@ -241,10 +283,16 @@ function normalizeOrigin(entry: string): string | undefined {
 /** 무시하는 헤더 (stateless): 세션 · SSE 재개 */
 const DROPPED_HEADERS = new Set(["mcp-session-id", "last-event-id"])
 
-function forwardHeaders(req: IncomingMessage): Headers {
+function statelessHeaders(source: Headers): Headers {
+  const headers = new Headers(source)
+  for (const name of DROPPED_HEADERS) headers.delete(name)
+  return headers
+}
+
+function nodeHeaders(req: IncomingMessage): Headers {
   const headers = new Headers()
   for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined || DROPPED_HEADERS.has(name) || name.startsWith(":")) continue
+    if (value === undefined || name.startsWith(":")) continue
     if (Array.isArray(value)) for (const v of value) headers.append(name, v)
     else headers.set(name, value)
   }
@@ -259,21 +307,29 @@ function requestUrl(req: IncomingMessage): URL {
   }
 }
 
-function header(req: IncomingMessage, name: string): string | undefined {
-  const value = req.headers[name]
-  return Array.isArray(value) ? value[0] : value
-}
-
-async function readBody(req: IncomingMessage, limit: number): Promise<Buffer | "too-large"> {
-  const chunks: Buffer[] = []
+/** 본문을 limit 바이트까지. 넘으면 스트림 취소 후 "too-large" */
+async function readBody(body: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array<ArrayBuffer> | "too-large"> {
+  if (body === null) return new Uint8Array(0)
+  const chunks: Uint8Array[] = []
   let size = 0
-  for await (const chunk of req) {
-    const buf = chunk as Buffer
-    size += buf.length
-    if (size > limit) return "too-large"
-    chunks.push(buf)
+  const reader = body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel().catch(() => {})
+      return "too-large"
+    }
+    chunks.push(value)
   }
-  return Buffer.concat(chunks)
+  const out = new Uint8Array(size)
+  let offset = 0
+  for (const c of chunks) {
+    out.set(c, offset)
+    offset += c.byteLength
+  }
+  return out
 }
 
 async function sendResponse(res: ServerResponse, response: Response): Promise<void> {
@@ -314,17 +370,20 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
   res.end(text)
 }
 
-function sendUnauthenticated(
-  res: ServerResponse,
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } })
+}
+
+function unauthenticatedResponse(
   error: MextError<"UNAUTHENTICATED">,
   id: string | number | null,
   resourceMetadata: string | undefined,
-): void {
+): Response {
   const params: string[] = []
   if (error.details.reason === "invalid_token") params.push('error="invalid_token"')
   if (resourceMetadata !== undefined) params.push(`resource_metadata="${resourceMetadata}"`)
   const challenge = params.length > 0 ? `Bearer ${params.join(", ")}` : "Bearer"
-  sendJson(res, 401, rpcError(-32_001, error.message, error.toJSON(), id), { "WWW-Authenticate": challenge })
+  return jsonResponse(401, rpcError(-32_001, error.message, error.toJSON(), id), { "WWW-Authenticate": challenge })
 }
 
 /* OAuth 보호 자원 메타데이터 (RFC 9728) */
@@ -360,10 +419,10 @@ function rpcError(code: number, message: string, data?: unknown, id: string | nu
 
 const NOT_JSON = Symbol("not-json")
 
-function parseJson(body: Buffer): unknown {
+function parseJson(body: Uint8Array): unknown {
   if (body.length === 0) return NOT_JSON
   try {
-    return JSON.parse(body.toString("utf8"))
+    return JSON.parse(new TextDecoder().decode(body))
   } catch {
     return NOT_JSON
   }

@@ -4,7 +4,7 @@ import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
 import { parentNamespace } from "./ids.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { hasScope, type Principal } from "./principal.ts"
-import { resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
+import { loadCommand, resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
 import { closest } from "./suggest.ts"
 
 /** 어댑터가 주입하는 ctx.ask 구현. command = 정식 ID */
@@ -40,7 +40,7 @@ export interface InvokeResult {
 }
 
 /**
- * 어댑터 공통 실행기: ID 해석 (별칭 포함) → 권한 → Zod safeParse 1회 → 확인 (requiresConfirmation) → execute.
+ * 어댑터 공통 실행기: ID 해석 (별칭 포함) → 권한 → (lazy 면 모듈 import) → Zod safeParse 1회 → 확인 (requiresConfirmation) → execute.
  * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · INPUT_UNAVAILABLE · INPUT_DECLINED).
  * 핸들러 예외는 그대로 전파 (instrumentation 있으면 onCommandError 보고 후).
  * instrumentation.otel 있으면 findCommand 뒤 전체를 `mext.command <id>` span 으로 감싼다.
@@ -54,6 +54,8 @@ export async function invoke(
   const entry = findCommand(registry, id)
   return observeCommand(entry.id, options, () => options.signal, async () => {
     authorize(entry, options.principal, { readOnly: options.readOnly })
+    // lazy Registry (mext start) = 여기서 명령어 모듈 import. 권한 · ID 오류는 import 없이
+    const command = await loadCommand(entry)
     const input = await parseInput(entry, rawInput)
     const ctx = createContext(entry, options)
     ctx.signal.throwIfAborted()
@@ -64,7 +66,7 @@ export async function invoke(
       ctx.signal.throwIfAborted()
     }
     try {
-      const value = await entry.command.execute(input, ctx)
+      const value = await command.execute(input, ctx)
       return { command: entry.id, value }
     } catch (error) {
       await reportCommandError(error, entry.id, options, ctx.signal)
@@ -115,7 +117,7 @@ export function authorize(entry: RegisteredCommand, principal: Principal, option
 /** Zod safeParse 1회. 실패 = INVALID_ARGUMENT (missing_fields · issues · expected_schema · examples) */
 export async function parseInput(entry: RegisteredCommand, rawInput: unknown): Promise<z.output<InputSchema>> {
   const raw = rawInput === undefined ? {} : rawInput
-  const result = await entry.command.input.safeParseAsync(raw)
+  const result = await (await loadCommand(entry)).input.safeParseAsync(raw)
   if (result.success) return result.data
   throw invalidArgument(entry.id, raw, result.error.issues, entry.inputSchema, [...entry.command.examples])
 }

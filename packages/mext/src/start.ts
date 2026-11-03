@@ -1,24 +1,28 @@
 import { readFileSync } from "node:fs"
 import { resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { COMMAND, isCommand, type Command } from "./command.ts"
 import { resolveLocalPrincipal, type MextConfig } from "./config.ts"
-import { MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
-import { startMcpHttpServer } from "./mcp/http.ts"
+import { loadInstrumentation, type Instrumentation } from "./instrumentation.ts"
+import { MANIFEST_SCHEMA_VERSION, type BuildManifest, type BuildManifestCommand } from "./manifest.ts"
+import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
+import { createMcpFetchHandler, startMcpHttpServer, type McpFetchHandler, type McpHttpOptions } from "./mcp/http.ts"
 import { redirectStdout, serveMcpStdio } from "./mcp/stdio.ts"
-import { createRegistry, type Registry } from "./registry.ts"
+import { createLazyRegistry, type Registry } from "./registry.ts"
 import { mextVersion } from "./version.ts"
 
 /**
- * @obov/mext/start: .mext/ (mext build 산출) 실행 런타임.
+ * @obov/mext/start: .mext/ (mext build 산출) 실행 런타임. 소스 스캔 · TypeScript 없음.
  * 생성 파일 계약 (mext build 가 쓰는 server.js · handler.js, 바꾸면 기존 빌드가 깨진다):
  *   server.js   process.exitCode = await startFromBuild(new URL(".", import.meta.url), { argv: process.argv.slice(2), env: process.env })
  *   handler.js  export default createFetchHandler(new URL(".", import.meta.url))
  *
- * 현재 구현 (3단계) = 최소: 시작 시 명령어 모듈 전부 import. manifest 기반 lazy Registry · fetch handler 는 4단계 (mext start)
+ * 로드 순서 = manifest.json (검증) → instrumentation.js (register) → config.js → manifest 기반 lazy Registry.
+ * 명령어 모듈은 그 명령어를 실행할 때 import (help · tools/list · UNKNOWN_COMMAND · 권한 거부는 import 없음)
  */
 
 export interface StartOptions {
-  /** server.js 뒤 인자. "--stdio" = stdio, 없음 = Streamable HTTP */
+  /** server.js · mext start 뒤 인자. --stdio · --port <n> · --host <h> */
   argv?: readonly string[]
   /** PORT · HOST. 기본 process.env */
   env?: Record<string, string | undefined>
@@ -29,32 +33,47 @@ export interface StartOptions {
 }
 
 export interface FetchHandler {
+  /** 거부하지 않는다. 초기화 실패 · 내부 오류 = 500 JSON-RPC 오류 */
   fetch(request: Request): Promise<Response>
 }
 
-/** .mext/ 실행 (node .mext/server.js [--stdio]). 반환 = exit code */
+/** .mext/ 로드 결과 */
+export interface LoadedBuild {
+  manifest: BuildManifest
+  config: MextConfig
+  registry: Registry
+  instrumentation: Instrumentation
+}
+
+export interface LoadBuildOptions {
+  /** 명령어 모듈 import (테스트 계측). 기본 = 동적 import */
+  importModule?: (href: string) => Promise<unknown>
+}
+
+const USAGE = "Usage: mext start [--stdio] [--port <n>] [--host <h>]  (node .mext/server.js, PORT · HOST environment variables)"
+
+/** .mext/ 실행 (mext start · node .mext/server.js). 반환 = exit code */
 export async function startFromBuild(dir: string | URL, options: StartOptions = {}): Promise<number> {
   const stderr = options.stderr ?? process.stderr
-  const argv = options.argv ?? []
   const env = options.env ?? process.env
-  const unexpected = argv.find((a) => a !== "--stdio")
-  if (unexpected !== undefined) {
-    stderr.write(`error: unexpected argument "${unexpected}"\nUsage: node .mext/server.js [--stdio]  (PORT · HOST environment variables)\n`)
+  const args = parseStartArgs(options.argv ?? [])
+  if (typeof args === "string") {
+    stderr.write(`error: ${args}\n${USAGE}\n`)
     return 2
   }
-  const stdio = argv.includes("--stdio")
-  // stdio: 명령어 import 전부터 그 외 stdout 쓰기를 stderr 로 (mext dev --stdio 와 같음)
-  const redirect = stdio ? redirectStdout() : undefined
+  // stdio: 사용자 코드 import 전부터 그 외 stdout 쓰기를 stderr 로 (mext dev --stdio 와 같음)
+  const redirect = args.stdio ? redirectStdout() : undefined
   const { signal, dispose } = options.signal ? { signal: options.signal, dispose: () => {} } : processSignal()
   try {
-    const { config, registry } = await loadBuild(dir)
+    const build = await loadBuild(dir)
     const onerror = (error: Error): void => void stderr.write(`mcp: ${error.message}\n`)
-    if (stdio) {
+    if (args.stdio) {
       const server = serveMcpStdio({
-        registry,
-        principal: await resolveLocalPrincipal(config),
-        ...(config.app ? { app: config.app } : {}),
-        ...(config.tools ? { tools: config.tools } : {}),
+        registry: build.registry,
+        instrumentation: build.instrumentation,
+        principal: await resolveLocalPrincipal(build.config),
+        ...(build.config.app ? { app: build.config.app } : {}),
+        ...(build.config.tools ? { tools: build.config.tools } : {}),
         stdout: redirect!.wire,
         onerror,
       })
@@ -64,21 +83,11 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
       await server.closed
       return 0
     }
-    const port = env.PORT === undefined || env.PORT === "" ? config.server?.port : Number(env.PORT)
-    if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65_535)) {
-      throw new Error(`PORT must be an integer between 0 and 65535 (got "${env.PORT}")`)
-    }
-    const host = env.HOST === undefined || env.HOST === "" ? config.server?.host : env.HOST
-    const server = await startMcpHttpServer({
-      registry,
-      ...(config.app ? { app: config.app } : {}),
-      ...(config.auth ? { auth: config.auth } : {}),
-      ...(config.tools ? { tools: config.tools } : {}),
-      ...(config.oauth ? { oauth: config.oauth } : {}),
-      server: { ...config.server, ...(host !== undefined ? { host } : {}), ...(port !== undefined ? { port } : {}) },
-      onerror,
-    })
-    stderr.write(`MCP server (Streamable HTTP) listening on ${server.url}\n`)
+    const port = args.port ?? envPort(env.PORT) ?? build.config.server?.port ?? DEFAULT_PORT
+    const host = args.host ?? (env.HOST === undefined || env.HOST === "" ? undefined : env.HOST) ?? build.config.server?.host ?? DEFAULT_HOST
+    const http = httpOptions(build, onerror)
+    const server = await startMcpHttpServer({ ...http, server: { ...http.server, host, port } })
+    stderr.write(`MCP server (Streamable HTTP) listening on ${server.url} (buildId ${build.manifest.buildId})\n`)
     await new Promise<void>((done) => {
       if (signal.aborted) return done()
       signal.addEventListener("abort", () => done(), { once: true })
@@ -86,6 +95,8 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
     await server.close()
     return 0
   } catch (error) {
+    // 시작 실패 = stdout 원복 (stdio 서버를 띄우기 전)
+    redirect?.restore()
     stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
   } finally {
@@ -94,19 +105,34 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
 }
 
 /**
- * handler.js 의 Web fetch handler. 동기 반환, 초기화 시점은 런타임 몫 (D7, 4단계).
- * 3단계 = 자리만: 모든 요청에 501
+ * handler.js 의 Web fetch handler ({ fetch(request) → Response }). 동기 반환.
+ * D7: 초기화 (manifest 검증 · instrumentation register · config · Registry) = 첫 요청에서 1회 (memoized promise).
+ * 초기화 실패 = 그 요청 500 + JSON-RPC 오류 (data.loadError), 다음 요청에서 재시도.
+ * MCP 처리 (Origin · auth · 헤더 검증 · SSE progress · MRTR) = node 서버와 같은 createMcpFetchHandler
  */
-export function createFetchHandler(dir: string | URL): FetchHandler {
+export function createFetchHandler(dir: string | URL, options: LoadBuildOptions = {}): FetchHandler {
   const base = dirUrl(dir)
+  const onerror = (error: Error): void => console.error(`mcp: ${error.message}`)
+  let pending: Promise<McpFetchHandler> | undefined
+  const init = (): Promise<McpFetchHandler> =>
+    (pending ??= loadBuild(base, options)
+      .then((build) => createMcpFetchHandler(httpOptions(build, onerror)))
+      .catch((error: unknown) => {
+        pending = undefined
+        throw error
+      }))
   return {
-    async fetch(): Promise<Response> {
-      const body = {
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32_603, message: `handler.js is not implemented yet (${fileURLToPath(base)}). Use node .mext/server.js` },
+    async fetch(request) {
+      let handler: McpFetchHandler
+      try {
+        handler = await init()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        onerror(error instanceof Error ? error : new Error(message))
+        const body = { jsonrpc: "2.0", id: null, error: { code: -32_603, message: "Server failed to start", data: { loadError: message } } }
+        return new Response(JSON.stringify(body), { status: 500, headers: { "Content-Type": "application/json" } })
       }
-      return new Response(JSON.stringify(body), { status: 501, headers: { "content-type": "application/json" } })
+      return handler.fetch(request)
     },
   }
 }
@@ -134,29 +160,128 @@ export function readBuildManifest(dir: string | URL): BuildManifest {
   return manifest
 }
 
-/** manifest + config.js + 명령어 모듈 전부 (3단계 최소 구현. 4단계 = lazy) */
-async function loadBuild(dir: string | URL): Promise<{ manifest: BuildManifest; config: MextConfig; registry: Registry }> {
+/** manifest 검증 → instrumentation.js (register, 사용자 코드보다 먼저) → config.js → lazy Registry */
+export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {}): Promise<LoadedBuild> {
   const base = dirUrl(dir)
   const manifest = readBuildManifest(base)
+  const instrumentation = await loadInstrumentation(
+    manifest.instrumentation === undefined ? undefined : new URL(manifest.instrumentation, base),
+  )
   const config =
     manifest.config === undefined
       ? {}
       : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
-  const commands = await Promise.all(
-    manifest.commands.map(async (c) => ({
+  const registry = registryFromManifest(manifest, base, options)
+  return { manifest, config, registry, instrumentation }
+}
+
+/** manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) 은 load() 에서 import */
+export function registryFromManifest(manifest: BuildManifest, dir: string | URL, options: LoadBuildOptions = {}): Registry {
+  const base = dirUrl(dir)
+  const importModule = options.importModule ?? ((href: string) => import(href))
+  return createLazyRegistry({
+    commands: manifest.commands.map((c) => ({
       id: c.id,
+      command: metadataCommand(c),
+      aliases: c.aliases,
       ...(c.file !== undefined ? { file: c.file } : {}),
-      command: ((await import(new URL(c.module, base).href)) as { default: never }).default,
+      inputSchema: c.inputSchema,
+      ...(c.outputSchema !== undefined ? { outputSchema: c.outputSchema } : {}),
+      async load() {
+        const href = new URL(c.module, base).href
+        const mod = (await importModule(href)) as { default?: unknown } | undefined
+        if (!isCommand(mod?.default)) throw new Error(`${c.module}: default export is not a defineCommand result (command ${c.id})`)
+        return mod.default
+      },
     })),
-  )
-  const registry = createRegistry({
-    commands,
     namespaces: [
       ...(manifest.description !== undefined ? [{ id: "", description: manifest.description }] : []),
       ...manifest.namespaces,
     ],
   })
-  return { manifest, config, registry }
+}
+
+/**
+ * manifest 메타데이터만 있는 Command (RegisteredCommand.command). input · execute 는 모듈 로드 전이라 접근 = 오류
+ * (invoke 는 loadCommand 결과를 쓴다)
+ */
+function metadataCommand(c: BuildManifestCommand): Command {
+  const parent = c.id.includes(".") ? c.id.slice(0, c.id.lastIndexOf(".") + 1) : ""
+  const notLoaded = (): never => {
+    throw new Error(`${c.id}: command module is not loaded (use loadCommand)`)
+  }
+  return Object.freeze({
+    [COMMAND]: true as const,
+    description: c.description,
+    get input(): never {
+      return notLoaded()
+    },
+    output: undefined,
+    readOnly: c.readOnly,
+    destructive: c.destructive,
+    requiresConfirmation: c.requiresConfirmation,
+    scopes: Object.freeze([...c.scopes]),
+    examples: Object.freeze([...c.examples]) as Command["examples"],
+    positional: Object.freeze([...c.positional]),
+    aliases: Object.freeze(c.aliases.map((a) => (a.startsWith(parent) ? a.slice(parent.length) : a))),
+    execute: notLoaded,
+  })
+}
+
+function httpOptions(build: LoadedBuild, onerror: (error: Error) => void): McpHttpOptions {
+  const { config } = build
+  return {
+    registry: build.registry,
+    instrumentation: build.instrumentation,
+    ...(config.app ? { app: config.app } : {}),
+    ...(config.auth ? { auth: config.auth } : {}),
+    ...(config.tools ? { tools: config.tools } : {}),
+    ...(config.oauth ? { oauth: config.oauth } : {}),
+    server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
+    onerror,
+  }
+}
+
+interface StartArgs {
+  stdio: boolean
+  port?: number
+  host?: string
+}
+
+/** 반환 문자열 = 사용법 오류 */
+export function parseStartArgs(argv: readonly string[]): StartArgs | string {
+  const args: StartArgs = { stdio: false }
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i]!
+    if (tok === "--stdio") {
+      args.stdio = true
+      continue
+    }
+    if (!tok.startsWith("--")) return `unexpected argument "${tok}"`
+    const eq = tok.indexOf("=")
+    const name = eq < 0 ? tok.slice(2) : tok.slice(2, eq)
+    if (name !== "port" && name !== "host") return `unknown flag --${name}`
+    const value = eq < 0 ? argv[++i] : tok.slice(eq + 1)
+    if (value === undefined || value === "") return `--${name} requires a value`
+    if (name === "port") {
+      const port = Number(value)
+      if (!isPort(port)) return "--port must be an integer between 0 and 65535"
+      args.port = port
+    } else args.host = value
+  }
+  if (args.stdio && (args.port !== undefined || args.host !== undefined)) return "--port and --host do not apply to --stdio"
+  return args
+}
+
+function envPort(value: string | undefined): number | undefined {
+  if (value === undefined || value === "") return undefined
+  const port = Number(value)
+  if (!isPort(port)) throw new Error(`PORT must be an integer between 0 and 65535 (got "${value}")`)
+  return port
+}
+
+function isPort(n: number): boolean {
+  return Number.isInteger(n) && n >= 0 && n <= 65_535
 }
 
 function dirUrl(dir: string | URL): URL {
