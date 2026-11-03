@@ -3,6 +3,7 @@
 이름: mext = MCP + Next (Next.js 식 파일 기반 라우팅).
 
 도입 프로젝트가 `commands/` 에 명령어 파일을 작성하면, 같은 명령어가 CLI 와 MCP 서버 (Streamable HTTP) 로 함께 노출된다.
+도입 프로젝트는 CLI 와 MCP 를 자신의 고객에게 제공한다. 고객의 CLI 와 MCP 클라이언트는 같은 서버 · 같은 auth 를 거친다.
 
 ```text
 commands/**/*.ts ─► Scanner / Manifest ─► Command Registry ─┬─► CLI Adapter   myapp users get --id usr_123
@@ -18,6 +19,7 @@ Registry        스캔된 Command 의 집합. 어댑터의 유일한 입력
 Adapter         Registry 를 인터페이스로 노출 (CLI · MCP). 비즈니스 로직 없음
 Skill           에이전트용 작업 지침. 실행 어댑터 아님
 도입 프로젝트   mext 를 의존성으로 설치해 자신의 CLI · MCP 서버를 만드는 프로젝트
+고객            도입 프로젝트가 배포한 CLI · MCP 서버를 쓰는 사용자 · 에이전트
 ```
 
 ## 2. 도입 흐름
@@ -25,9 +27,20 @@ Skill           에이전트용 작업 지침. 실행 어댑터 아님
 미구현: 도입 프로젝트는 패키지 하나 설치, `commands/` 작성만으로 CLI 와 MCP 서버를 함께 얻는다. 실행 파일은 하나.
 
 ```bash
+# 도입 프로젝트
 npm install mext                 # npm 패키지 이름 미결
-myapp users get --id usr_123     # CLI
 myapp mcp                        # MCP 서버. POST http://127.0.0.1:<port>/mcp
+
+# 고객
+myapp login                      # 토큰 발급 · 저장
+myapp users get --id usr_123     # 원격 실행. 서버의 POST /mcp 호출
+```
+
+```text
+고객 PC                             도입 프로젝트 서버
+myapp users get ─── 토큰 ───┐
+                            ├─► POST /mcp ─► auth ─► core ─► 핸들러
+MCP 클라이언트 ──── 토큰 ───┘
 ```
 
 ```text
@@ -44,6 +57,7 @@ my-project/
 미결: npm 패키지 이름 (`mext` 는 npm 에 다른 패키지가 있음)
 미결: 도입 프로젝트 실행 파일 이름의 결정 방식 (`package.json` bin · config)
 미결: `mext.config.ts` 항목
+미결: 서버 실행 진입점 (`myapp mcp`) 과 고객 배포 CLI 의 분리 (같은 실행 파일 · 별도 실행 파일)
 미결: MCP 클라이언트 등록 지원 범위 (등록 명령 안내 출력 · 클라이언트 설정 파일 기록)
 
 ## 3. 명령어 파일 규약
@@ -87,10 +101,10 @@ examples               선택. help · 오류 응답에 사용
 미구현: `ctx` 항목
 
 ```text
-ctx.principal    요청 주체. CLI = 로컬 자격증명, MCP = 요청마다 Authorization 헤더에서 추출
-ctx.signal       AbortSignal. CLI = SIGINT, MCP = SSE 응답 스트림 종료
+ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에서 추출 (CLI 원격 실행 · MCP 동일). CLI 로컬 실행 = kind local
+ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (CLI 는 SIGINT 에서 스트림을 닫는다), CLI 로컬 = SIGINT
 ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
-ctx.ask()        확인 · 추가 입력 요청. CLI = 대화형 프롬프트, MCP = InputRequiredResult (MRTR)
+ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
 ```
 
 미구현: 구조화 오류
@@ -106,6 +120,21 @@ PERMISSION_DENIED   필요한 scopes
 미결: TTY 없는 CLI 실행에서 `ctx.ask()` 처리 (`--yes` · 즉시 오류)
 
 ## 5. CLI 어댑터
+
+미구현: 실행 모드
+
+```text
+원격 (기본)    서버 MCP 엔드포인트의 dispatcher 도구를 호출. 인증 · 권한 검사는 서버에서만
+               CLI 배포물에 핸들러 코드 · 서버 비밀 없음
+로컬           핸들러를 CLI 프로세스 안에서 실행. ctx.principal.kind = local. 개발 · 사내 도구용
+```
+
+미구현: `myapp login` = 토큰 발급 · 저장. 서버 URL 은 설정으로 지정. 토큰 없음 · 401 = login 안내 오류.
+
+미결: 로컬 모드 선택 방식 (플래그 · 환경변수 · 빌드 대상)
+미결: login 방식 (OAuth · API key) 과 토큰 저장 위치
+미결: 원격 모드 help 의 출처 (배포물 manifest · 서버 help 조회)
+미결: CLI 배포물에서 핸들러 코드를 빼는 빌드 방식
 
 미구현: `myapp help` · `myapp <ns> --help` · `myapp <ns> <cmd> --help` · `myapp <ns> <cmd> [flags]`
 미구현: 출력 = TTY 면 사람용 텍스트 · 표, `--json` 이면 핸들러 반환값 JSON.
@@ -179,9 +208,9 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 미구현: `examples/<NN>-<name>/` = 독립 workspace 패키지. 도입 프로젝트와 같은 방식으로 mext 를 의존성으로 사용한다.
 
 ```text
-01-minimal         명령어 1개. CLI 와 MCP (HTTP) 동시 실행
+01-minimal         명령어 1개. CLI (로컬 · 원격) 와 MCP (HTTP)
 02-namespaces      users/ · orders/ · _index.md · help 탐색
-03-auth-confirm    Bearer 토큰 → ctx.principal · scopes 검사 · destructive 명령어 확인 (MRTR)
+03-auth-confirm    myapp login · 원격 CLI 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR)
 04-long-running    ctx.progress · ctx.signal 취소
 ```
 
