@@ -225,6 +225,7 @@ cli: {
   packageName: "@example/myapp-cli",     // 선택. 기본 = bin
   version: "1.2.0",                      // 선택. 기본 = 도입 프로젝트 package.json version
   manifest: true,                        // 선택. true = 번들 (기본), false = 범용
+  errors: "./cli-errors.ts",             // 선택. 오류 출력 · exit code 커스텀 (아래 exit code 뒤)
 }
 ```
 
@@ -258,6 +259,32 @@ exit code
 2     INVALID_ARGUMENT · UNKNOWN_COMMAND
 77    UNAUTHENTICATED · PERMISSION_DENIED
 130   SIGINT
+```
+
+오류 출력 · exit code 커스텀 = `cli.errors` (미구현: 전체)
+
+```ts
+cli: { bin: "myapp", url: "…", errors: "./cli-errors.ts" }   // 도입 프로젝트 루트 기준 모듈 경로
+```
+
+```ts
+// cli-errors.ts. default export = 오류 하나 → 출력. undefined = mext 기본
+import type { CliErrorFormatter } from "@obov/mext"   // 타입만 (값 import 는 고객 CLI 번들에 포함됨)
+
+export default ((e) => ({
+  exitCode: e.exitCode === 130 ? 130 : 1,
+  stderr: `${JSON.stringify({ error: e.message, reasons: e.reasons })}\n`,
+})) satisfies CliErrorFormatter
+```
+
+```text
+입력           code · message · details (MextError) · reasons (INVALID_ARGUMENT issues 의 "경로: 메시지", 그 외 [])
+               body (mext 기본 --json 오류 본문) · text (mext 기본 사람용 텍스트) · exitCode (mext 기본) · json (--json 여부)
+출력           { exitCode?, stderr?, stdout? }. 지정한 필드만 기본값을 대체. undefined 반환 = 전부 기본
+적용           고객 CLI (빌드 시 bin.js 에 번들) · mext run (로컬, 도입 프로젝트 mext.config.ts). 명령어 실행 · help 경로의 오류
+               mext run --url · login · logout · mcp install 은 기본 형식
+예외           formatter 예외 = mext 기본 출력 + stderr 경고 1줄
+빌드           파일 없음 = INVALID_CONFIG 빌드 오류
 ```
 
 ## 6. MCP 어댑터
