@@ -613,10 +613,11 @@ store 예외  그 요청 실패 (JSON-RPC -32603) + stderr 1줄
 ```text
 도구 이름      명령어 ID (users.get). 별칭은 도구가 아님
 inputSchema    input 의 JSON Schema 2020-12
-outputSchema   output 이 있을 때. structuredContent = 핸들러 반환값
+outputSchema   output 이 있을 때. structuredContent = output 으로 파싱한 값 (스키마 밖 키 제거 · transform 적용)
 annotations    title · readOnlyHint · destructiveHint 를 명령어별로 (dispatcher 와 같은 계산)
 help           도구 없음. tools/list 가 목록 · 스키마 · 설명
 x-mcp-header   없음 (도구 이름이 Mcp-Name 으로 전달)
+_meta          도구별 _meta["dev.mext/command"] = 별칭 · positional · 안전성 · scopes · examples (CLI 원격의 별칭 · positional 용)
 output 검증    output 이 있으면 모든 어댑터 · 노출 방식에서 반환값 safeParse. 실패 = EXECUTION_ERROR (onCommandError 보고)
                오류 결과 (isError) 는 검증하지 않는다
 CLI 원격       도구 이름 = 명령어 ID 로 호출. help · 플래그 파싱 = 번들 manifest 또는 tools/list
@@ -683,7 +684,8 @@ prompt arguments    args 의 필드 → name · description (.describe) · requi
 completion          ref/prompt = args 키, ref/resource = 템플릿 변수. 결과 앞 100개 + total · hasMore. 없는 키 = 빈 결과
 오류                없는 자원 · 프롬프트 = -32602. scopes 부족 = -32001 + data PERMISSION_DENIED 본문
                     핸들러 예외 = -32603 (MextError · CommandError = -32000 + data 본문). onCommandError 보고 규칙 = §11
-캐시               resources/list · templates/list · prompts/list = tools/list 와 같은 ttlMs · cacheScope
+캐시               prompts/list = tools/list 와 같은 ttlMs · cacheScope
+                    resources/list · templates/list = tools/list 와 같은 ttlMs · cacheScope private (scopes 별 결과)
                     resources/read = ttlMs 0 · cacheScope private
 capability          resources { subscribe (12.5 조건), listChanged: false } · prompts { listChanged: false } · completions
 manifestHash        자원 uri · 프롬프트 이름 · 스키마 포함
@@ -693,7 +695,7 @@ transport           HTTP · stdio 모두. Mcp-Name = uri · 프롬프트 이름 
 
 Skill (`skills/`) 과 Prompt 는 별개. Skill = 에이전트 작업 지침 파일, Prompt = 고객이 MCP 클라이언트에서 고르는 템플릿.
 
-미구현: 12.3 prompts · completion.
+미구현: 12.3 prompts · completion · resources/list · templates/list 의 cacheScope private.
 
 ### 12.4 URL 모드 elicitation · Routes
 
