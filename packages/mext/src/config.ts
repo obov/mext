@@ -39,6 +39,8 @@ export interface MextConfig {
    * 단일 프로세스 = memoryState(), 다중 인스턴스 = 도입 프로젝트가 구현한 { store, bus }
    */
   state?: MextState
+  /** HTTP 경로 폴더 (§12.4). 설정 파일 위치 (cwd) 기준. 기본 "routes". 폴더 없음 = route 없음 */
+  routesDir?: string
 }
 
 /** mext.config.ts 의 mcp (§6 서버 선언 · 서버 발신 알림) */
@@ -108,7 +110,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -142,6 +144,11 @@ export function resolveCommandsDir(cwd: string, config: MextConfig): string {
 /** resources/ 절대 경로 */
 export function resolveResourcesDir(cwd: string, config: MextConfig): string {
   return resolve(cwd, config.resourcesDir ?? "resources")
+}
+
+/** routes/ 절대 경로 */
+export function resolveRoutesDir(cwd: string, config: MextConfig): string {
+  return resolve(cwd, config.routesDir ?? "routes")
 }
 
 /** 로컬 실행 주체: config.localPrincipal (값 · 함수) 또는 localPrincipal() */
@@ -222,6 +229,7 @@ function validateConfig(value: unknown): MextConfig {
   if (unknown.length > 0) fail(`unknown key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
   if (c.commandsDir !== undefined && typeof c.commandsDir !== "string") fail("commandsDir must be a string")
   if (c.resourcesDir !== undefined && typeof c.resourcesDir !== "string") fail("resourcesDir must be a string")
+  if (c.routesDir !== undefined && typeof c.routesDir !== "string") fail("routesDir must be a string")
   if (c.app !== undefined && typeof c.app !== "function") fail("app must be a function")
   if (c.auth !== undefined && typeof c.auth !== "function") fail("auth must be a function")
   if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split" && c.tools !== "command") {

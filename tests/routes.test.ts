@@ -1,0 +1,390 @@
+import { after, before, describe, mock, test } from "node:test"
+import assert from "node:assert/strict"
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { pathToFileURL } from "node:url"
+import {
+  buildProject,
+  createMcpFetchHandler,
+  createRegistry,
+  loadRoutes,
+  MextBuildError,
+  walkRoutes,
+  type BuildManifest,
+  type McpFetchHandler,
+} from "@obov/mext"
+import { createFetchHandler, startFromBuild, type FetchHandler } from "@obov/mext/start"
+
+// routes (§12.4): 스캔 · 동적 세그먼트 · 매칭 순서 · 405 · HEAD · 500 + stderr · Origin 무관 · 충돌 빌드 오류 ·
+// mext build → start · handler.js (lazy import) · mext dev (routes/ 감시)
+
+const root = join(import.meta.dirname, "..")
+const bin = join(root, "packages/mext/src/cli/bin.ts")
+
+let tmp: string
+before(() => {
+  tmp = mkdtempSync(join(tmpdir(), "mext-routes-"))
+  // 산출물 · 소스의 패키지 import (@obov/mext · zod) 가 저장소 node_modules 로 해석되게
+  symlinkSync(join(root, "node_modules"), join(tmp, "node_modules"), "dir")
+})
+after(() => rmSync(tmp, { recursive: true, force: true }))
+
+function writeProject(name: string, files: Record<string, string>): string {
+  const dir = join(tmp, name)
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true })
+    writeFileSync(join(dir, file), content)
+  }
+  return dir
+}
+
+const PING = `import { z } from "zod"
+import { defineCommand } from "@obov/mext"
+
+export default defineCommand({ description: "Ping", input: z.object({}), readOnly: true, execute: () => ({ pong: true }) })
+`
+
+const g = globalThis as { __routeLoaded?: string[]; __routeAppCalls?: number }
+
+/** 모듈 최상위의 __routeLoaded 기록 = 그 route 모듈이 import 됨 */
+const loaded = (name: string): string => `;(globalThis.__routeLoaded ??= []).push(${JSON.stringify(name)})\n`
+
+const FILES: Record<string, string> = {
+  "package.json": `${JSON.stringify({ name: "routes-fixture", private: true, type: "module", dependencies: { "@obov/mext": "*", zod: "*" } })}\n`,
+  "mext.config.ts": `export default {
+  app: () => ({ name: "acme", calls: (globalThis.__routeAppCalls = (globalThis.__routeAppCalls ?? 0) + 1) }),
+}
+`,
+  "commands/ping.ts": PING,
+  "routes/index.ts": `${loaded("index")}export const GET = () => new Response("home")\n`,
+  "routes/connect/github.ts": `${loaded("github")}export function GET(request, ctx) {
+  return new Response(\`connect \${ctx.app.name} \${request.method}\`, { headers: { "x-route": "github", "content-type": "text/plain" } })
+}
+export async function POST(request) {
+  return Response.json({ received: await request.json() }, { status: 201 })
+}
+`,
+  "routes/items/[id].ts": `${loaded("item")}export const GET = (request, ctx) => Response.json({ params: ctx.params, aborted: ctx.signal.aborted })
+export const DELETE = (request, ctx) => new Response(null, { status: 204, headers: { "x-deleted": ctx.params.id } })
+`,
+  "routes/items/new.ts": `${loaded("new")}export const GET = () => new Response("new item form")\n`,
+  "routes/boom.ts": `${loaded("boom")}export function GET() { throw new Error("kaboom") }
+export const POST = () => "not a response"
+`,
+  "routes/_lib.ts": "export const helper = 1\n",
+  "routes/connect/github.test.ts": "export const GET = 1\n",
+}
+
+const ROUTE_PATHS = ["/", "/boom", "/connect/github", "/items/[id]", "/items/new"]
+
+/* ---------------------------------------------------------------- 요청 · 비교 */
+
+type Target = string | FetchHandler | McpFetchHandler
+
+async function send(target: Target, path: string, init: RequestInit = {}): Promise<Response> {
+  if (typeof target === "string") return fetch(new URL(path, target), init)
+  return target.fetch(new Request(new URL(path, "http://mext.test"), init))
+}
+
+/** status · 비교할 헤더 · 본문 */
+async function exchange(target: Target, path: string, init: RequestInit = {}) {
+  const res = await send(target, path, init)
+  return {
+    status: res.status,
+    allow: res.headers.get("allow"),
+    route: res.headers.get("x-route"),
+    type: (res.headers.get("content-type") ?? "").split(";")[0],
+    body: await res.text(),
+  }
+}
+
+/** handler.js · mext start · mext dev 가 같아야 하는 요청 */
+const SCENARIOS: [string, RequestInit?][] = [
+  ["/connect/github"],
+  ["/connect/github/"],
+  ["/connect/github", { method: "HEAD" }],
+  ["/connect/github", { method: "POST", body: JSON.stringify({ code: "abc" }), headers: { "content-type": "application/json" } }],
+  ["/connect/github", { method: "PUT", body: "x" }],
+  ["/connect/github", { headers: { Origin: "https://evil.example" } }],
+  ["/items/usr_1"],
+  ["/items/a%20b"],
+  ["/items/new"],
+  ["/items/usr_1", { method: "DELETE" }],
+  ["/items"],
+  ["/items/a/b"],
+  ["/"],
+  ["/nope"],
+  ["/boom"],
+]
+
+async function scenarios(target: Target) {
+  const out = []
+  for (const [path, init] of SCENARIOS) out.push(await exchange(target, path, init))
+  return out
+}
+
+/* ---------------------------------------------------------------- 스캔 · 빌드 오류 */
+
+describe("routes/ 스캔", () => {
+  test("파일 경로 = URL 경로. index.ts = 폴더 경로 · [name] = 동적 · private · 제외", () => {
+    const dir = writeProject("scan", FILES)
+    const { routes, issues } = walkRoutes(join(dir, "routes"))
+    assert.deepEqual(issues, [])
+    assert.deepEqual(routes.map((r) => r.path).sort(), ROUTE_PATHS)
+    assert.equal(routes.find((r) => r.path === "/items/[id]")?.file, "items/[id].ts")
+    assert.deepEqual(walkRoutes(join(dir, "missing")), { routes: [], issues: [] })
+  })
+
+  test("/mcp 충돌 · well-known · 같은 경로 · 세그먼트 · export 없음 = 빌드 오류 (한 번에)", async () => {
+    const dir = writeProject("conflict", {
+      "package.json": FILES["package.json"]!,
+      "commands/ping.ts": PING,
+      "routes/mcp.ts": "export const GET = () => new Response('x')\n",
+      "routes/items/[id].ts": "export const GET = () => new Response('x')\n",
+      "routes/items/[slug].ts": "export const GET = () => new Response('x')\n",
+      "routes/about.ts": "export const GET = () => new Response('x')\n",
+      "routes/about/index.ts": "export const GET = () => new Response('x')\n",
+      "routes/Bad.ts": "export const GET = () => new Response('x')\n",
+      "routes/a/[x]/[x].ts": "export const GET = () => new Response('x')\n",
+      "routes/empty.ts": "export const helper = 1\n",
+      "routes/wrong.ts": "export const POST = 'nope'\n",
+    })
+    const error = await buildProject({ cwd: dir, outDir: join(dir, ".mext") }).then(
+      () => assert.fail("build succeeded"),
+      (e: unknown) => e,
+    )
+    assert.ok(error instanceof MextBuildError, String(error))
+    const got = error.issues.map((i) => `${i.code} ${i.file}`).sort()
+    assert.deepEqual(got, [
+      "DUPLICATE_ROUTE about.ts",
+      "DUPLICATE_ROUTE items/[slug].ts",
+      "INVALID_ROUTE empty.ts",
+      "INVALID_ROUTE wrong.ts",
+      "INVALID_SEGMENT Bad.ts",
+      "INVALID_SEGMENT a/[x]/[x].ts",
+      "ROUTE_CONFLICT mcp.ts",
+    ])
+    assert.match(error.message, /ROUTE_CONFLICT mcp\.ts: route \/mcp conflicts with the MCP endpoint/)
+    // mcp/index.ts 도 같은 경로
+    const nested = writeProject("conflict-index", { "routes/mcp/index.ts": "export const GET = () => new Response('x')\n" })
+    assert.deepEqual(
+      walkRoutes(join(nested, "routes")).issues.map((i) => i.code),
+      ["ROUTE_CONFLICT"],
+    )
+  })
+
+  test("routesDir 설정 · 폴더 없음 = route 없음 (빌드 성공, manifest.routes 생략)", async () => {
+    const dir = writeProject("routes-dir", {
+      "package.json": FILES["package.json"]!,
+      "mext.config.ts": `export default { routesDir: "web" }\n`,
+      "commands/ping.ts": PING,
+      "routes/ignored.ts": "export const GET = () => new Response('x')\n",
+      "web/hello.ts": "export const GET = () => new Response('hello')\n",
+    })
+    const result = await buildProject({ cwd: dir, outDir: join(dir, ".mext") })
+    assert.deepEqual(result.manifest.routes?.map((r) => r.path), ["/hello"])
+    const none = writeProject("no-routes", { "package.json": FILES["package.json"]!, "commands/ping.ts": PING })
+    assert.equal((await buildProject({ cwd: none, outDir: join(none, ".mext") })).manifest.routes, undefined)
+  })
+})
+
+/* ---------------------------------------------------------------- HTTP 처리 (dev 와 같은 eager routes) */
+
+describe("route 처리 (createMcpFetchHandler + loadRoutes)", () => {
+  let handler: McpFetchHandler
+  let reported = 0
+  before(async () => {
+    const dir = writeProject("http", FILES)
+    g.__routeAppCalls = 0
+    const config = (await import(pathToFileURL(join(dir, "mext.config.ts")).href)) as { default: { app: () => object } }
+    handler = createMcpFetchHandler({
+      registry: createRegistry({ commands: [] }),
+      app: config.default.app,
+      routes: await loadRoutes(join(dir, "routes")),
+      instrumentation: { onCommandError: () => void reported++ },
+    })
+  })
+  after(() => handler.close())
+
+  test("GET /connect/github · /items/[id] (ctx.params · app · signal) · 고정 세그먼트 우선 · 끝 /", async () => {
+    const github = await exchange(handler, "/connect/github")
+    assert.deepEqual(github, { status: 200, allow: null, route: "github", type: "text/plain", body: "connect acme GET" })
+    assert.deepEqual(await exchange(handler, "/connect/github/"), github)
+    assert.deepEqual(JSON.parse((await exchange(handler, "/items/usr_1")).body), { params: { id: "usr_1" }, aborted: false })
+    assert.deepEqual(JSON.parse((await exchange(handler, "/items/a%20b")).body).params, { id: "a b" })
+    assert.equal((await exchange(handler, "/items/new")).body, "new item form")
+    assert.equal((await exchange(handler, "/")).body, "home")
+    const deleted = await send(handler, "/items/x1", { method: "DELETE" })
+    assert.equal(deleted.status, 204)
+    assert.equal(deleted.headers.get("x-deleted"), "x1")
+    // ctx.app = 프로세스당 1회
+    assert.equal(g.__routeAppCalls, 1)
+  })
+
+  test("export 없는 메서드 = 405 + Allow. HEAD = GET 의 본문 제거", async () => {
+    const put = await exchange(handler, "/connect/github", { method: "PUT", body: "x" })
+    assert.equal(put.status, 405)
+    assert.equal(put.allow, "GET, POST, HEAD")
+    assert.equal((await exchange(handler, "/items/new", { method: "POST" })).allow, "GET, HEAD")
+    assert.equal((await exchange(handler, "/connect/github", { method: "OPTIONS" })).status, 405)
+    const head = await send(handler, "/connect/github", { method: "HEAD" })
+    assert.equal(head.status, 200)
+    assert.equal(head.headers.get("x-route"), "github")
+    assert.equal(await head.text(), "")
+    const post = await exchange(handler, "/connect/github", {
+      method: "POST",
+      body: JSON.stringify({ code: "abc" }),
+      headers: { "content-type": "application/json" },
+    })
+    assert.deepEqual([post.status, JSON.parse(post.body)], [201, { received: { code: "abc" } }])
+  })
+
+  test("예외 · Response 아닌 반환 = 500 + stderr, onCommandError 미보고", async () => {
+    const logged: string[] = []
+    const spy = mock.method(console, "error", (line: string) => void logged.push(line))
+    try {
+      assert.deepEqual(await exchange(handler, "/boom"), {
+        status: 500,
+        allow: null,
+        route: null,
+        type: "text/plain",
+        body: "Internal Server Error\n",
+      })
+      assert.equal((await exchange(handler, "/boom", { method: "POST" })).status, 500)
+    } finally {
+      spy.mock.restore()
+    }
+    assert.equal(logged.length, 2)
+    assert.match(logged[0]!, /^route GET \/boom: Error: kaboom/)
+    assert.match(logged[1]!, /^route POST \/boom: TypeError: route POST \/boom did not return a Response/)
+    assert.equal(reported, 0)
+  })
+
+  test("Origin 검사 없음 (MCP 는 403). 없는 경로 = 404, /mcp GET = 405 (기존 그대로)", async () => {
+    const evil = { headers: { Origin: "https://evil.example" } }
+    assert.equal((await exchange(handler, "/connect/github", evil)).status, 200)
+    assert.equal((await exchange(handler, "/mcp", { method: "POST", ...evil })).status, 403)
+    const missing = await exchange(handler, "/nope")
+    assert.equal(missing.status, 404)
+    assert.match(missing.body, /The MCP endpoint is POST \/mcp/)
+    assert.equal((await exchange(handler, "/items")).status, 404)
+    assert.equal((await exchange(handler, "/items/a/b")).status, 404)
+    assert.equal((await exchange(handler, "/mcp")).status, 405)
+  })
+})
+
+/* ---------------------------------------------------------------- mext build → handler.js · mext start */
+
+describe("mext build → handler.js · mext start (server.js)", () => {
+  let dir: string
+  let outDir: string
+  let manifest: BuildManifest
+  let dev: Awaited<ReturnType<typeof scenarios>>
+  before(async () => {
+    dir = writeProject("build", FILES)
+    outDir = join(dir, ".mext")
+    await buildProject({ cwd: dir, outDir })
+    manifest = JSON.parse(readFileSync(join(outDir, "manifest.json"), "utf8"))
+    const devHandler = createMcpFetchHandler({
+      registry: createRegistry({ commands: [] }),
+      app: () => ({ name: "acme" }),
+      routes: await loadRoutes(join(dir, "routes")),
+    })
+    const spy = mock.method(console, "error", () => {})
+    try {
+      dev = await scenarios(devHandler)
+    } finally {
+      spy.mock.restore()
+      await devHandler.close()
+    }
+  })
+
+  test("manifest.routes = 경로 · 파일 · 메서드 · 모듈 (경로 순, [name] → _name_)", () => {
+    assert.deepEqual(manifest.routes, [
+      { path: "/", file: "index.ts", methods: ["GET"], module: "routes/index.js" },
+      { path: "/boom", file: "boom.ts", methods: ["GET", "POST"], module: "routes/boom.js" },
+      { path: "/connect/github", file: "connect/github.ts", methods: ["GET", "POST"], module: "routes/connect/github.js" },
+      { path: "/items/[id]", file: "items/[id].ts", methods: ["GET", "DELETE"], module: "routes/items/_id_.js" },
+      { path: "/items/new", file: "items/new.ts", methods: ["GET"], module: "routes/items/new.js" },
+    ])
+    for (const r of manifest.routes!) assert.ok(readFileSync(join(outDir, r.module), "utf8").length > 0, r.module)
+  })
+
+  test("handler.js = dev 결과. route 모듈은 그 경로의 첫 요청에서 import, 405 는 import 없음", async () => {
+    const handler = ((await import(pathToFileURL(join(outDir, "handler.js")).href)) as { default: FetchHandler }).default
+    g.__routeLoaded = []
+    assert.equal((await exchange(handler, "/items/new", { method: "POST" })).status, 405)
+    assert.deepEqual(g.__routeLoaded, [])
+    assert.equal((await exchange(handler, "/connect/github")).body, "connect acme GET")
+    assert.deepEqual(g.__routeLoaded, ["github"])
+    const spy = mock.method(console, "error", () => {})
+    try {
+      assert.deepEqual(await scenarios(handler), dev)
+    } finally {
+      spy.mock.restore()
+    }
+  })
+
+  test("mext start (startFromBuild, HTTP) = dev 결과", async () => {
+    const controller = new AbortController()
+    let stderr = ""
+    let listening!: (url: string) => void
+    const ready = new Promise<string>((resolve) => (listening = resolve))
+    const exited = startFromBuild(outDir, {
+      argv: ["--port", "0"],
+      env: { MEXT_SECRET: "x".repeat(32) },
+      signal: controller.signal,
+      stderr: {
+        write(chunk: string) {
+          stderr += chunk
+          const url = /listening on (\S+)/.exec(stderr)?.[1]
+          if (url) listening(url)
+        },
+      },
+    })
+    const url = await ready
+    const spy = mock.method(console, "error", () => {})
+    try {
+      assert.deepEqual(await scenarios(url), dev)
+    } finally {
+      spy.mock.restore()
+      controller.abort()
+    }
+    assert.equal(await exited, 0)
+  })
+})
+
+/* ---------------------------------------------------------------- mext dev */
+
+describe("mext dev: routes/ 응답 · 감시", () => {
+  let child: ChildProcessWithoutNullStreams
+  let stderr = ""
+  const until = async (check: () => boolean, what: string): Promise<void> => {
+    const deadline = Date.now() + 15_000
+    while (!check()) {
+      if (Date.now() > deadline) assert.fail(`timeout waiting for ${what}\n${stderr}`)
+      await new Promise((r) => setTimeout(r, 25))
+    }
+  }
+  after(() => child?.kill())
+
+  test("GET /connect/github · /items/[id] 응답, routes/ 파일 추가 → 재시작 후 새 경로", async () => {
+    const dir = writeProject("dev", FILES)
+    child = spawn(process.execPath, [...process.execArgv.filter((a) => !a.startsWith("--test")), bin, "dev", "--port", "0"], { cwd: dir })
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", (chunk: string) => (stderr += chunk))
+    await until(() => stderr.includes("mext dev: ready"), "ready")
+    const base = /listening on (\S+)/.exec(stderr)![1]!
+
+    assert.equal((await exchange(base, "/connect/github")).body, "connect acme GET")
+    assert.deepEqual(JSON.parse((await exchange(base, "/items/usr_1")).body).params, { id: "usr_1" })
+    assert.equal((await exchange(base, "/items/usr_1", { method: "PUT", body: "x" })).status, 405)
+    assert.equal((await exchange(base, "/later")).status, 404)
+
+    writeFileSync(join(dir, "routes/later.ts"), "export const GET = () => new Response('later')\n")
+    await until(() => stderr.includes("mext dev: reloaded"), "reload")
+    assert.equal((await exchange(base, "/later")).body, "later")
+  })
+})

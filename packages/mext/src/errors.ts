@@ -13,6 +13,9 @@ export type BuildIssueCode =
   | "BUNDLE_FAILED"
   | "INVALID_CONFIG"
   | "INVALID_RESOURCE"
+  | "ROUTE_CONFLICT"
+  | "DUPLICATE_ROUTE"
+  | "INVALID_ROUTE"
 
 export interface BuildIssue {
   code: BuildIssueCode

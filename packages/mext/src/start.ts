@@ -10,6 +10,7 @@ import { createMcpFetchHandler, startMcpHttpServer, type McpFetchHandler, type M
 import { redirectStdout, serveMcpStdio } from "./mcp/stdio.ts"
 import { createLazyRegistry, type Registry } from "./registry.ts"
 import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.ts"
+import type { RouteEntry, RouteModule } from "./route.ts"
 import { mextVersion } from "./version.ts"
 
 /**
@@ -47,6 +48,8 @@ export interface LoadedBuild {
   config: MextConfig
   registry: Registry
   instrumentation: Instrumentation
+  /** manifest.routes → lazy RouteEntry (모듈은 처음 요청에서 import) */
+  routes: RouteEntry[]
 }
 
 export interface LoadBuildOptions {
@@ -183,7 +186,19 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
       ? {}
       : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
   const registry = registryFromManifest(manifest, base, options)
-  return { manifest, config, registry, instrumentation }
+  return { manifest, config, registry, instrumentation, routes: routesFromManifest(manifest, base, options) }
+}
+
+/** manifest.routes → RouteEntry. 405 = manifest 의 methods 만, 모듈 (routes[].module) 은 load() 에서 import */
+export function routesFromManifest(manifest: BuildManifest, dir: string | URL, options: LoadBuildOptions = {}): RouteEntry[] {
+  const base = dirUrl(dir)
+  const importModule = options.importModule ?? ((href: string) => import(href))
+  return (manifest.routes ?? []).map((r) => ({
+    path: r.path,
+    file: r.file,
+    methods: r.methods,
+    load: async () => (await importModule(new URL(r.module, base).href)) as RouteModule,
+  }))
 }
 
 /** manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) · 자원 모듈 (resources[].module) 은 load() 에서 import */
@@ -276,6 +291,7 @@ function httpOptions(
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
+    ...(build.routes.length > 0 ? { routes: build.routes } : {}),
     ...mcpDeclarations(config, env),
     server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
     onerror,

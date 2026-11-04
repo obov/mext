@@ -45,6 +45,9 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
       ...manifest.commands.map((c) => [c.id, safetyOf(c), c.scopes.join(", ") || "-"]),
     ]).map((l) => `  ${l}`),
     "",
+    ...(manifest.routes?.length
+      ? [...table([["Route", "Methods"], ...manifest.routes.map((r) => [r.path, r.methods.join(" · ")])]).map((l) => `  ${l}`), ""]
+      : []),
     `Start: node ${dir}/server.js [--stdio]`,
   ]
   const cli = result.cli
@@ -78,12 +81,13 @@ export function buildHelp(): string {
     "",
     "Output (.mext/):",
     ...table([
-      ["manifest.json", "schemaVersion · mextVersion · buildId · manifestHash · namespaces · commands (+ module)"],
+      ["manifest.json", "schemaVersion · mextVersion · buildId · manifestHash · namespaces · commands · routes (+ module)"],
       ["server.js", "node .mext/server.js [--stdio]. PORT · HOST environment variables"],
       ["handler.js", "export default { fetch(request) } (Web Request → Response)"],
       ["config.js", "mext.config.ts bundle (when present)"],
       ["instrumentation.js", "instrumentation.ts bundle (when present)"],
       ["commands/**/*.js", "one module per command"],
+      ["routes/**/*.js", "one module per HTTP route (routes/, when present)"],
       ["chunks/", "shared code"],
       ["cli/", "customer CLI npm package (when mext.config.ts has cli): package.json · bin.js · README.md"],
       ["bin.js", "local bin (cli.local: true, instead of cli/). package.json bin points here"],

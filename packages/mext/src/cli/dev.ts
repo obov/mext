@@ -219,6 +219,8 @@ class DevSupervisor {
   /** 자식이 하나도 없을 때의 로드 오류 (요청에 구조화 오류로 응답) */
   private loadError: string | undefined
   private commandsDir: string
+  /** routes/ (선택, §12.4). 없으면 생성 감지만 */
+  private routesDir: string
   private bound: { host: string; port: number } | undefined
   private warnedServerChange = false
   private seq = 0
@@ -232,6 +234,7 @@ class DevSupervisor {
     this.cwd = cwd
     this.log = log
     this.commandsDir = resolve(cwd, "commands")
+    this.routesDir = resolve(cwd, "routes")
   }
 
   /** 첫 자식 fork. 자식이 보고한 config.server (host · port) 반환. config 로드 실패 = undefined */
@@ -317,8 +320,9 @@ class DevSupervisor {
       this.warnedServerChange = true
       this.log("server.host / server.port changes in mext.config.ts apply after restarting mext dev")
     }
-    if (message.commandsDir !== this.commandsDir) {
+    if (message.commandsDir !== this.commandsDir || message.routesDir !== this.routesDir) {
       this.commandsDir = message.commandsDir
+      this.routesDir = message.routesDir
       if (this.watchers.size > 0) this.watchFiles()
     }
   }
@@ -336,6 +340,7 @@ class DevSupervisor {
     this.flush()
     // commands/ 가 없던 상태에서 생겼으면 감시 시작
     if (this.watchers.size > 0 && !this.watchers.has(this.commandsDir)) this.watchFiles()
+    else if (this.watchers.size > 0 && !this.watchers.has(this.routesDir) && existsSync(this.routesDir)) this.watchFiles()
   }
 
   private onLoadFailed(child: ServerChild, message: string): void {
@@ -456,16 +461,17 @@ class DevSupervisor {
 
   /* -------------------------------------------------------------- 파일 감시 */
 
-  /** commandsDir (recursive) + 프로젝트 루트 (mext.config.ts · instrumentation.ts · commandsDir 생성 · 삭제) */
+  /** commandsDir · routesDir (recursive) + 프로젝트 루트 (mext.config.ts · instrumentation.ts · 두 폴더 생성 · 삭제) */
   watchFiles(): void {
     if (this.closing) return
     for (const w of this.watchers.values()) w.close()
     this.watchers.clear()
     const rootNames = new Set(DEV_WATCHED_ROOT_FILES)
     if (dirname(this.commandsDir) === this.cwd) rootNames.add(basename(this.commandsDir))
+    if (dirname(this.routesDir) === this.cwd) rootNames.add(basename(this.routesDir))
     this.addWatcher(this.cwd, false, (name) => (rootNames.has(name) ? name : undefined))
-    if (existsSync(this.commandsDir)) {
-      this.addWatcher(this.commandsDir, true, (name) => relative(this.cwd, resolve(this.commandsDir, name)))
+    for (const dir of new Set([this.commandsDir, this.routesDir])) {
+      if (existsSync(dir)) this.addWatcher(dir, true, (name) => relative(this.cwd, resolve(dir, name)))
     }
   }
 

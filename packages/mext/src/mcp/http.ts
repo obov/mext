@@ -6,6 +6,7 @@ import type { MextApp } from "../command.ts"
 import { isMextError, type MextError } from "../errors.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
+import { createRouteDispatcher, onceApp, type RouteEntry } from "../route.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
@@ -61,6 +62,8 @@ export interface McpHttpOptions {
    * 클라이언트 (mext login · MCP 클라이언트) 가 인가 서버를 찾는 데 쓴다
    */
   oauth?: OAuthResourceOptions
+  /** routes/ (§12.4). MCP 엔드포인트 밖 경로. Origin 검사 · auth 없음. ctx.app = MCP 와 같은 인스턴스 */
+  routes?: readonly RouteEntry[]
 }
 
 export interface OAuthResourceOptions {
@@ -89,14 +92,17 @@ export interface McpFetchHandler {
 
 /**
  * Streamable HTTP (2026-07-28) 의 transport 무관 처리 (Web Request → Response).
- * 순서: 경로 (404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
+ * 순서: 경로 (routes · 404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
  * SDK 가 요청별 버전 · 헤더 검증 (-32020) · server/discover · Mcp-Param-Command · 2025 레거시 stateless 를 처리.
  * progressToken 있는 2026-07-28 요청 = SSE 응답 (진행률 알림), 그 외 = JSON.
  */
 export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler {
+  // ctx.app = 프로세스당 1회. 명령어 · route 가 공유
+  const app = options.app ? onceApp(options.app) : undefined
+  const routes = options.routes?.length ? createRouteDispatcher({ routes: options.routes, app: onceApp(app) }) : undefined
   const factory = createMcpServerFactory({
     registry: options.registry,
-    ...(options.app ? { app: options.app } : {}),
+    ...(app ? { app } : {}),
     ...(options.tools ? { tools: options.tools } : {}),
     ...(options.name ? { name: options.name } : {}),
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
@@ -120,6 +126,10 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
       if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" })
       return jsonResponse(200, protectedResourceMetadata(oauth, url))
+    }
+    if (routes && url.pathname !== MCP_PATH) {
+      const routed = await routes(request, url)
+      if (routed) return routed
     }
     if (url.pathname !== MCP_PATH) return jsonResponse(404, rpcError(-32_000, `Not found. The MCP endpoint is POST ${MCP_PATH}.`))
     const origin = request.headers.get("origin") ?? undefined

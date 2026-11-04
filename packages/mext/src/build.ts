@@ -4,11 +4,12 @@ import { isBuiltin } from "node:module"
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
-import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolveResourcesDir } from "./config.ts"
+import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
 import { collectRegistry } from "./registry.ts"
 import { collectResources, collectResourceSet, describeResource, resourceEntries } from "./resource.ts"
+import { collectRoutes } from "./route.ts"
 import { collectCommands } from "./scan.ts"
 import { mextVersion } from "./version.ts"
 
@@ -104,6 +105,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
   const { registry, issues: registryIssues } = collectRegistry(scanned)
+  const routesDir = resolveRoutesDir(cwd, config)
+  const routes = await collectRoutes(routesDir)
   const resourcesDir = resolveResourcesDir(cwd, config)
   const scannedResources = await collectResources(resourcesDir)
   const { resources, issues: resourceIssues } = collectResourceSet(scannedResources.inputs, basename(resourcesDir))
@@ -114,6 +117,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...customerCliIssues(config.cli, registry),
     ...scannedResources.issues,
     ...resourceIssues,
+    ...routes.issues,
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
 
@@ -134,6 +138,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     input[name] = join(resourcesDir, entry.file!)
     resourceModuleOf.set(entry.uri, `${name}.js`)
   }
+  for (const route of routes.routes) input[routeModuleName(route.file)] = join(routesDir, route.file)
   const hasConfig = existsSync(join(cwd, CONFIG_FILE))
   if (hasConfig) input.config = join(cwd, CONFIG_FILE)
   const hasInstrumentation = existsSync(join(cwd, INSTRUMENTATION_FILE))
@@ -210,6 +215,13 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     commands: base.commands.map((c) => ({ ...c, module: moduleOf.get(c.id)! })),
     ...(resourceList.length > 0
       ? { resources: resourceList.map((r) => ({ ...describeResource(r), module: resourceModuleOf.get(r.uri)! })) }
+      : {}),
+    ...(routes.routes.length > 0
+      ? {
+          routes: routes.routes
+            .map((r) => ({ path: r.path, file: r.file, methods: r.methods, module: `${routeModuleName(r.file)}.js` }))
+            .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+        }
       : {}),
   }
 
@@ -324,6 +336,14 @@ function cleanOutDir(outDir: string): void {
   for (const name of readdirSync(outDir)) {
     if (!PRESERVED_ENTRIES.has(name)) rmSync(join(outDir, name), { recursive: true, force: true })
   }
+}
+
+/**
+ * route 엔트리 이름 = routes/ 아래 소스 경로, [name] → _name_ (rolldown 이 [ ] 를 바꾸므로 직접 정한다).
+ * `_` 접두 파일 · 폴더는 route 가 아니라 충돌 없음. routes/items/[id].ts → routes/items/_id_
+ */
+function routeModuleName(file: string): string {
+  return `routes/${file.replace(/\.ts$/, "").replace(/\[([^\]/]+)\]/g, "_$1_")}`
 }
 
 /** "@scope/pkg/sub" → "@scope/pkg" · "pkg/sub" → "pkg" */

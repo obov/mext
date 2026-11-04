@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
 import type { ManifestResource } from "./resource.ts"
+import type { RouteMethod } from "./route.ts"
 import { loadRegistry } from "./scan.ts"
 
 export const MANIFEST_SCHEMA_VERSION = 1
@@ -114,6 +115,20 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   commands: BuildManifestCommand[]
   /** MCP 자원 (§12.3). uri 순. 자원이 없으면 생략 */
   resources?: BuildManifestResource[]
+  /** routes/ (§12.4). 경로 순. route 가 없으면 생략. manifestHash 에 포함하지 않는다 (명령어 계약 아님) */
+  routes?: BuildManifestRoute[]
+}
+
+/** .mext/manifest.json 의 route */
+export interface BuildManifestRoute {
+  /** URL 경로 패턴 ("/items/[id]") */
+  path: string
+  /** routes/ 기준 상대 경로 (posix) */
+  file: string
+  /** export 한 메서드. 그 외 = 405 (모듈 import 없음) */
+  methods: RouteMethod[]
+  /** .mext/ 기준 상대 경로. routes/items/[id].ts → "routes/items/[id].js" */
+  module: string
 }
 
 /**

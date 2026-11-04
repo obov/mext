@@ -5,15 +5,16 @@
  */
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { loadConfig, mcpDeclarations, resolveCommandsDir, resolveResourcesDir } from "../config.ts"
+import { loadConfig, mcpDeclarations, resolveCommandsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
+import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 
 /** 자식 → 부모 */
 export type DevChildMessage =
-  | { type: "config"; commandsDir: string; server: { host?: string; port?: number } }
+  | { type: "config"; commandsDir: string; routesDir: string; server: { host?: string; port?: number } }
   | { type: "ready"; port: number; commands: number }
   | { type: "error"; message: string }
 
@@ -36,15 +37,18 @@ async function main(): Promise<void> {
   const instrumentation = await loadProjectInstrumentation(cwd)
   const config = await loadConfig(cwd)
   const commandsDir = resolveCommandsDir(cwd, config)
+  const routesDir = resolveRoutesDir(cwd, config)
   await send({
     type: "config",
     commandsDir,
+    routesDir,
     server: {
       ...(config.server?.host !== undefined ? { host: config.server.host } : {}),
       ...(config.server?.port !== undefined ? { port: config.server.port } : {}),
     },
   })
   const registry = withResources(await loadRegistry(commandsDir), await loadResourceSet(resolveResourcesDir(cwd, config)))
+  const routes = await loadRoutes(routesDir)
   const listener = createMcpHttpHandler({
     registry,
     instrumentation,
@@ -52,6 +56,7 @@ async function main(): Promise<void> {
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
+    ...(routes.length > 0 ? { routes } : {}),
     ...mcpDeclarations(config),
     server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
     onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
