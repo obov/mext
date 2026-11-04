@@ -12,6 +12,7 @@ export type BuildIssueCode =
   | "CLI_UNCONVERTIBLE"
   | "BUNDLE_FAILED"
   | "INVALID_CONFIG"
+  | "INVALID_RESOURCE"
 
 export interface BuildIssue {
   code: BuildIssueCode

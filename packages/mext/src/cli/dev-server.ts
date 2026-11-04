@@ -5,9 +5,10 @@
  */
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { loadConfig, mcpDeclarations, resolveCommandsDir } from "../config.ts"
+import { loadConfig, mcpDeclarations, resolveCommandsDir, resolveResourcesDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
+import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRegistry } from "../scan.ts"
 
 /** 자식 → 부모 */
@@ -43,7 +44,7 @@ async function main(): Promise<void> {
       ...(config.server?.port !== undefined ? { port: config.server.port } : {}),
     },
   })
-  const registry = await loadRegistry(commandsDir)
+  const registry = withResources(await loadRegistry(commandsDir), await loadResourceSet(resolveResourcesDir(cwd, config)))
   const listener = createMcpHttpHandler({
     registry,
     instrumentation,

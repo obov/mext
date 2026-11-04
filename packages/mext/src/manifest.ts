@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
+import type { ManifestResource } from "./resource.ts"
 import { loadRegistry } from "./scan.ts"
 
 export const MANIFEST_SCHEMA_VERSION = 1
@@ -86,6 +87,12 @@ export interface BuildManifestCommand extends ManifestCommand {
   module: string
 }
 
+/** mext build 의 .mext/manifest.json 자원: 자원 메타데이터 + 번들 모듈 경로 */
+export interface BuildManifestResource extends ManifestResource {
+  /** .mext/ 기준 상대 경로 (posix). resources/users/profile.ts → "resources/users/profile.js". default export = defineResource 결과 */
+  module: string
+}
+
 /**
  * .mext/manifest.json (mext build 산출, mext start · handler.js 가 읽는다).
  * namespaces · description = Manifest 와 같음
@@ -95,7 +102,7 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   mextVersion: string
   /** 빌드 식별자 (D3: mextVersion · manifestHash · 번들 코드의 sha256 앞 16자, 같은 입력 = 같은 값) */
   buildId: string
-  /** manifestHash(commands) */
+  /** manifestHash(commands, { resources: 자원 uri }) */
   manifestHash: string
   /** MCP 도구 노출 방식 (mext.config.ts tools, 기본 execute). 고객 CLI 번들 형태의 호출 방식 (§12.2) */
   tools: ToolExposure
@@ -105,15 +112,18 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   instrumentation?: string
   /** ID 순 */
   commands: BuildManifestCommand[]
+  /** MCP 자원 (§12.3). uri 순. 자원이 없으면 생략 */
+  resources?: BuildManifestResource[]
 }
 
 /**
  * 명령어 계약의 지문: ID · 별칭 · positional · 입력 스키마 · 안전성 메타데이터 (readOnly · destructive ·
  * requiresConfirmation · scopes) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
  * 설명 · examples · outputSchema · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
+ * extra.resources = 자원 uri (고정 URI · 템플릿 원문, §12.3). 없거나 비면 명령어만의 값과 같다.
  * 빌드 manifest · 서버 (_meta["dev.mext/manifestHash"]) · 클라이언트가 같은 함수로 계산한다
  */
-export function manifestHash(commands: readonly ManifestCommand[]): string {
+export function manifestHash(commands: readonly ManifestCommand[], extra: { resources?: readonly string[] } = {}): string {
   const normalized = [...commands]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((c) => ({
@@ -126,7 +136,9 @@ export function manifestHash(commands: readonly ManifestCommand[]): string {
       requiresConfirmation: c.requiresConfirmation,
       scopes: [...c.scopes].sort(),
     }))
-  return createHash("sha256").update(canonicalJson(normalized)).digest("hex")
+  const resources = [...(extra.resources ?? [])].sort()
+  const value = resources.length > 0 ? { commands: normalized, resources } : normalized
+  return createHash("sha256").update(canonicalJson(value)).digest("hex")
 }
 
 /** 키 정렬 JSON (배열 순서 유지, undefined 속성 생략) */

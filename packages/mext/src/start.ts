@@ -9,6 +9,7 @@ import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
 import { createMcpFetchHandler, startMcpHttpServer, type McpFetchHandler, type McpHttpOptions } from "./mcp/http.ts"
 import { redirectStdout, serveMcpStdio } from "./mcp/stdio.ts"
 import { createLazyRegistry, type Registry } from "./registry.ts"
+import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.ts"
 import { mextVersion } from "./version.ts"
 
 /**
@@ -185,11 +186,12 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
   return { manifest, config, registry, instrumentation }
 }
 
-/** manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) 은 load() 에서 import */
+/** manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) · 자원 모듈 (resources[].module) 은 load() 에서 import */
 export function registryFromManifest(manifest: BuildManifest, dir: string | URL, options: LoadBuildOptions = {}): Registry {
   const base = dirUrl(dir)
   const importModule = options.importModule ?? ((href: string) => import(href))
-  return createLazyRegistry({
+  const resources = resourcesFromManifest(manifest, base, importModule)
+  const registry = createLazyRegistry({
     commands: manifest.commands.map((c) => ({
       id: c.id,
       command: metadataCommand(c),
@@ -209,6 +211,28 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       ...manifest.namespaces,
     ],
   })
+  return resources ? { ...registry, resources } : registry
+}
+
+/** manifest.resources → lazy ResourceSet. 없거나 비면 undefined (자원 기능 없음) */
+function resourcesFromManifest(
+  manifest: BuildManifest,
+  base: URL,
+  importModule: (href: string) => Promise<unknown>,
+): ResourceSet | undefined {
+  if (!manifest.resources || manifest.resources.length === 0) return undefined
+  return createLazyResourceSet(
+    manifest.resources.map(({ module, ...r }) => ({
+      ...r,
+      async load() {
+        const mod = (await importModule(new URL(module, base).href)) as { default?: unknown } | undefined
+        if (!isResource(mod?.default) || mod.default.uri !== r.uri) {
+          throw new Error(`${module}: default export is not the defineResource result for ${r.uri}`)
+        }
+        return mod.default
+      },
+    })),
+  )
 }
 
 /**

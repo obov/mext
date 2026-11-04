@@ -693,7 +693,7 @@ transport           HTTP · stdio 모두. Mcp-Name = uri · 프롬프트 이름 
 
 Skill (`skills/`) 과 Prompt 는 별개. Skill = 에이전트 작업 지침 파일, Prompt = 고객이 MCP 클라이언트에서 고르는 템플릿.
 
-미구현: 12.3 전체.
+미구현: 12.3 prompts · completion.
 
 ### 12.4 URL 모드 elicitation · Routes
 

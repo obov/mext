@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
-import { CONFIG_FILE, loadConfig, resolveCommandsDir } from "./config.ts"
+import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolveResourcesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
 import { collectRegistry } from "./registry.ts"
+import { collectResources, collectResourceSet, describeResource, resourceEntries } from "./resource.ts"
 import { collectCommands } from "./scan.ts"
 import { mextVersion } from "./version.ts"
 
@@ -103,7 +104,17 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
   const { registry, issues: registryIssues } = collectRegistry(scanned)
-  const issues = [...scanned.issues, ...registryIssues, ...cliBuildIssues(registry), ...customerCliIssues(config.cli, registry)]
+  const resourcesDir = resolveResourcesDir(cwd, config)
+  const scannedResources = await collectResources(resourcesDir)
+  const { resources, issues: resourceIssues } = collectResourceSet(scannedResources.inputs, basename(resourcesDir))
+  const issues = [
+    ...scanned.issues,
+    ...registryIssues,
+    ...cliBuildIssues(registry),
+    ...customerCliIssues(config.cli, registry),
+    ...scannedResources.issues,
+    ...resourceIssues,
+  ]
   if (issues.length > 0) throw new MextBuildError(issues)
 
   // 엔트리 이름 = 출력 경로 (확장자 제외). 명령어 = commands/ 아래 소스 경로 그대로
@@ -114,6 +125,14 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     const name = `commands/${file.replace(/\.ts$/, "")}`
     input[name] = join(commandsDir, file)
     moduleOf.set(entry.id, `${name}.js`)
+  }
+  // 자원 = resources/ 아래 소스 경로 그대로 (§12.3)
+  const resourceList = resourceEntries(resources).sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0))
+  const resourceModuleOf = new Map<string, string>()
+  for (const entry of resourceList) {
+    const name = `resources/${entry.file!.replace(/\.ts$/, "")}`
+    input[name] = join(resourcesDir, entry.file!)
+    resourceModuleOf.set(entry.uri, `${name}.js`)
   }
   const hasConfig = existsSync(join(cwd, CONFIG_FILE))
   if (hasConfig) input.config = join(cwd, CONFIG_FILE)
@@ -176,7 +195,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   }
 
   const base = buildManifest(registry)
-  const hash = manifestHash(base.commands)
+  const hash = manifestHash(base.commands, { resources: resourceList.map((r) => r.uri) })
   const version = mextVersion()
   const manifest: BuildManifest = {
     schemaVersion: MANIFEST_SCHEMA_VERSION,
@@ -189,6 +208,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(base.description !== undefined ? { description: base.description } : {}),
     namespaces: base.namespaces,
     commands: base.commands.map((c) => ({ ...c, module: moduleOf.get(c.id)! })),
+    ...(resourceList.length > 0
+      ? { resources: resourceList.map((r) => ({ ...describeResource(r), module: resourceModuleOf.get(r.uri)! })) }
+      : {}),
   }
 
   const generated: Record<string, string> = {

@@ -14,6 +14,35 @@ export type {
   ProgressUpdate,
   UrlRequest,
 } from "./command.ts"
+export {
+  collectResources,
+  collectResourceSet,
+  createLazyResourceSet,
+  createResourceSet,
+  defineResource,
+  describeResource,
+  isResource,
+  loadResourceSet,
+  matchResource,
+  parseUriTemplate,
+  resourceEntries,
+  withResources,
+} from "./resource.ts"
+export type {
+  LazyResourceInput,
+  ManifestResource,
+  RegisteredResource,
+  Resource,
+  ResourceCompleteContext,
+  ResourceCompleter,
+  ResourceContext,
+  ResourceDefinition,
+  ResourceInput,
+  ResourceListItem,
+  ResourceSet,
+  ResourceVariables,
+  UriTemplatePattern,
+} from "./resource.ts"
 export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
 export type { Principal } from "./principal.ts"
 export {
@@ -57,13 +86,14 @@ export type {
 export { collectCommands, loadRegistry, scanCommands, walkCommands } from "./scan.ts"
 export type { ScannedFile, ScanResult } from "./scan.ts"
 export { buildManifest, describeCommand, generateManifest, MANIFEST_SCHEMA_VERSION, manifestHash } from "./manifest.ts"
-export type { BuildManifest, BuildManifestCommand, Manifest, ManifestCommand, ManifestNamespace } from "./manifest.ts"
+export type { BuildManifest, BuildManifestCommand, BuildManifestResource, Manifest, ManifestCommand, ManifestNamespace } from "./manifest.ts"
 export { BUILD_DIR, BUILD_MANIFEST_FILE, buildProject, HANDLER_JS, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
 export type { BuildOptions, BuildResult, BuildWarning, RolldownModule, RolldownOutputItem } from "./build.ts"
 export { formatBuildSummary, runBuild } from "./cli/build.ts"
 export { mextVersion } from "./version.ts"
 export * from "./mcp/index.ts"
 export { CLI_BUILTIN_COMMANDS, CONFIG_FILE, createApp, defineConfig, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "./config.ts"
+export { resolveResourcesDir } from "./config.ts"
 export { memoryState } from "./state.ts"
 export type { MemoryStateOptions, MextBus, MextState, MextStore } from "./state.ts"
 export type { CliConfig, McpCapabilities, McpConfig, McpConnectHandler, McpConnection, MextConfig } from "./config.ts"

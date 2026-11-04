@@ -16,9 +16,11 @@ import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
+import { resourceEntries } from "../resource.ts"
 import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
+import { installResourceHandlers, RESOURCE_READ_CACHE } from "./resources.ts"
 
 type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof McpServer>[1]>["capabilities"]>
 
@@ -90,9 +92,24 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
     const server = new McpServer(serverInfo, {
       capabilities,
       ...(options.instructions !== undefined && options.instructions !== "" ? { instructions: options.instructions } : {}),
-      cacheHints: { "tools/list": TOOLS_LIST_CACHE, "server/discover": TOOLS_LIST_CACHE },
+      cacheHints: {
+        "tools/list": TOOLS_LIST_CACHE,
+        "server/discover": TOOLS_LIST_CACHE,
+        "resources/list": TOOLS_LIST_CACHE,
+        "resources/templates/list": TOOLS_LIST_CACHE,
+        "resources/read": RESOURCE_READ_CACHE,
+      },
     })
     withDiscoverMeta(server, discoverMeta)
+    if (options.registry.resources) {
+      installResourceHandlers(server, {
+        resources: options.registry.resources,
+        principal,
+        app: getApp,
+        ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier } : {}),
+        ...(options.transport ? { transport: options.transport } : {}),
+      })
+    }
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -112,9 +129,10 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
   }
 }
 
-/** registry 명령어 메타데이터의 manifestHash (빌드 manifest 와 같은 계산) */
+/** registry 명령어 메타데이터 · 자원 uri 의 manifestHash (빌드 manifest 와 같은 계산) */
 export function registryManifestHash(registry: Registry): string {
-  return manifestHash([...registry.commands.values()].map(describeCommand))
+  const resources = registry.resources ? resourceEntries(registry.resources).map((r) => r.uri) : []
+  return manifestHash([...registry.commands.values()].map(describeCommand), { resources })
 }
 
 /** 결과 _meta 에 mext 키 추가 (SDK 의 serverInfo 등 기존 _meta 유지) */

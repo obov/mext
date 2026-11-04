@@ -16,8 +16,10 @@ export const INSTRUMENTATION_FILE = "instrumentation.ts"
 export type Transport = "http" | "stdio" | "local"
 
 export interface CommandErrorInfo {
-  /** 정식 명령어 ID */
+  /** 정식 명령어 ID. 자원 핸들러 (read · list) 오류 = 자원 uri (템플릿 원문) */
   command: string
+  /** 자원 핸들러 오류일 때 자원 uri (템플릿 원문, §12.3) */
+  resource?: string
   transport: Transport
   /** scopes · claims 는 넘기지 않는다 */
   principal: { id: string; kind: Principal["kind"] }
@@ -182,16 +184,30 @@ export function observeCommand<T>(
   signal: () => AbortSignal | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
+  return observeSpan(`mext.command ${command}`, { "mext.command.id": command }, options, signal, fn)
+}
+
+/**
+ * observeCommand 의 일반형 (자원 = `mext.resource <uri 템플릿>`, §12.3).
+ * attributes 에 mext.transport · mext.principal.kind 를 더한다. 실패 · 취소 처리는 observeCommand 와 같다
+ */
+export function observeSpan<T>(
+  name: string,
+  attributes: Record<string, string>,
+  options: ObserveOptions,
+  signal: () => AbortSignal | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
   const otel = options.instrumentation?.otel
   if (!otel) return fn()
   const parent = options.traceContext ? otel.propagation.extract(otel.context.active(), options.traceContext) : otel.context.active()
-  const attributes = {
-    "mext.command.id": command,
+  const all = {
+    ...attributes,
     "mext.transport": options.transport ?? "local",
     "mext.principal.kind": options.principal.kind,
   }
   const tracer = otel.trace.getTracer(TRACER_NAME)
-  return tracer.startActiveSpan(`mext.command ${command}`, { attributes }, parent, async (span) => {
+  return tracer.startActiveSpan(name, { attributes: all }, parent, async (span) => {
     try {
       return await fn()
     } catch (error) {
@@ -221,11 +237,13 @@ export async function reportCommandError(
   command: string,
   options: ObserveOptions,
   signal: AbortSignal | undefined,
+  extra: { resource?: string } = {},
 ): Promise<void> {
   const hook = options.instrumentation?.onCommandError
   if (!hook || isDeclaredError(error) || signal?.aborted) return
   const info: CommandErrorInfo = {
     command,
+    ...extra,
     transport: options.transport ?? "local",
     principal: { id: options.principal.id, kind: options.principal.kind },
   }

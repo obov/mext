@@ -5,10 +5,11 @@ import type { AddressInfo } from "node:net"
 import { basename, dirname, extname, relative, resolve } from "node:path"
 import { Writable } from "node:stream"
 import { fileURLToPath } from "node:url"
-import { CONFIG_FILE, loadConfig, mcpStdioDeclarations, resolveCommandsDir, resolveLocalPrincipal } from "../config.ts"
+import { CONFIG_FILE, loadConfig, mcpStdioDeclarations, resolveCommandsDir, resolveLocalPrincipal, resolveResourcesDir } from "../config.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "../mcp/constants.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { redirectStdout, serveMcpStdio } from "../mcp/stdio.ts"
+import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRegistry } from "../scan.ts"
 import { acquireDevLock, releaseDevLock, updateDevLock, type DevLock } from "./dev-lock.ts"
 import type { DevChildMessage, DevParentMessage } from "./dev-server.ts"
@@ -91,7 +92,10 @@ async function stdio(io: CliIo): Promise<number> {
   try {
     const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
-    const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
+    const registry = withResources(
+      await loadRegistry(resolveCommandsDir(io.cwd, config)),
+      await loadResourceSet(resolveResourcesDir(io.cwd, config)),
+    )
     const principal = await resolveLocalPrincipal(config)
     const server = serveMcpStdio({
       registry,

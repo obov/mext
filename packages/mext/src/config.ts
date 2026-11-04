@@ -12,6 +12,8 @@ import { stateProblem, type MextState } from "./state.ts"
 export interface MextConfig {
   /** 명령어 폴더. 설정 파일 위치 (cwd) 기준. 기본 "commands" */
   commandsDir?: string
+  /** MCP 자원 폴더 (§12.3). 설정 파일 위치 (cwd) 기준. 기본 "resources". 폴더 없음 = 자원 없음 */
+  resourcesDir?: string
   /** ctx.app 팩토리. 실행 프로세스당 1회 */
   app?: () => MextApp | Promise<MextApp>
   /** HTTP 전용. 요청마다 Authorization 헤더로 주체 생성. 잘못된 토큰 = unauthenticated() throw */
@@ -106,7 +108,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -135,6 +137,11 @@ export async function loadConfig(cwd: string = process.cwd()): Promise<MextConfi
 /** commands/ 절대 경로 */
 export function resolveCommandsDir(cwd: string, config: MextConfig): string {
   return resolve(cwd, config.commandsDir ?? "commands")
+}
+
+/** resources/ 절대 경로 */
+export function resolveResourcesDir(cwd: string, config: MextConfig): string {
+  return resolve(cwd, config.resourcesDir ?? "resources")
 }
 
 /** 로컬 실행 주체: config.localPrincipal (값 · 함수) 또는 localPrincipal() */
@@ -214,6 +221,7 @@ function validateConfig(value: unknown): MextConfig {
   const unknown = Object.keys(c).filter((k) => !CONFIG_KEYS.includes(k))
   if (unknown.length > 0) fail(`unknown key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
   if (c.commandsDir !== undefined && typeof c.commandsDir !== "string") fail("commandsDir must be a string")
+  if (c.resourcesDir !== undefined && typeof c.resourcesDir !== "string") fail("resourcesDir must be a string")
   if (c.app !== undefined && typeof c.app !== "function") fail("app must be a function")
   if (c.auth !== undefined && typeof c.auth !== "function") fail("auth must be a function")
   if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split" && c.tools !== "command") {
