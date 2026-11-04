@@ -194,7 +194,7 @@ describe("MCP resources (Streamable HTTP, 런타임 스캔)", () => {
     assert.equal(body.result!._meta["dev.mext/manifestHash"], registryManifestHash(registry))
   })
 
-  test("resources/list: 고정 + 템플릿 list, uri 순, scopes 없는 자원 제외, 캐시 = tools/list 와 같음", async () => {
+  test("resources/list: 고정 + 템플릿 list, uri 순, scopes 없는 자원 제외, 캐시 = tools/list 의 ttlMs + private", async () => {
     const anon = (await rpc(send, server.url, "resources/list")).body.result!
     assert.deepEqual(
       anon.resources.map((r: { uri: string }) => r.uri),
@@ -208,7 +208,10 @@ describe("MCP resources (Streamable HTTP, 런타임 스캔)", () => {
       mimeType: "text/markdown",
     })
     assert.equal(anon.ttlMs, 300_000)
-    assert.equal(anon.cacheScope, "public")
+    assert.equal(anon.cacheScope, "private")
+    const tools = (await rpc(send, server.url, "tools/list")).body.result!
+    assert.equal(tools.ttlMs, 300_000)
+    assert.equal(tools.cacheScope, "public")
 
     const reader = (await rpc(send, server.url, "resources/list", {}, "reader")).body.result!
     const listed = reader.resources.filter((r: { uri: string }) => r.uri.startsWith("users://usr_"))
@@ -218,14 +221,14 @@ describe("MCP resources (Streamable HTTP, 런타임 스캔)", () => {
     ])
   })
 
-  test("resources/templates/list: uriTemplate 순, scopes 없는 템플릿 제외", async () => {
+  test("resources/templates/list: uriTemplate 순, scopes 없는 템플릿 제외, 캐시 = tools/list 의 ttlMs + private", async () => {
     const anon = (await rpc(send, server.url, "resources/templates/list")).body.result!
     assert.deepEqual(
       anon.resourceTemplates.map((t: { uriTemplate: string }) => t.uriTemplate),
       ["notes://a{rest}", "notes://{rest}b", "users://{id}/{section}"],
     )
     assert.equal(anon.ttlMs, 300_000)
-    assert.equal(anon.cacheScope, "public")
+    assert.equal(anon.cacheScope, "private")
     const reader = (await rpc(send, server.url, "resources/templates/list", {}, "reader")).body.result!
     assert.deepEqual(reader.resourceTemplates[2], {
       uriTemplate: "users://{id}/profile",

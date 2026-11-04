@@ -29,6 +29,9 @@ type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof M
 /** tools/list · server/discover 캐시 힌트. 도구 정의는 principal 과 무관하게 고정 → public */
 export const TOOLS_LIST_CACHE = { ttlMs: 300_000, cacheScope: "public" } as const
 
+/** resources/list · templates/list 캐시 힌트. ttlMs = tools/list, 결과가 scopes 로 주체별 필터 → private */
+export const RESOURCE_LIST_CACHE = { ttlMs: TOOLS_LIST_CACHE.ttlMs, cacheScope: "private" } as const
+
 /**
  * progressToken 있는 요청의 주기 progress 간격 (ms). 마지막 알림 후 이 시간 동안 알림이 없으면 보낸다.
  * TS SDK 클라이언트 기본 타임아웃 60초 · 프록시 유휴 타임아웃 (보통 60초) 보다 충분히 짧게
@@ -102,8 +105,8 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
       cacheHints: {
         "tools/list": TOOLS_LIST_CACHE,
         "server/discover": TOOLS_LIST_CACHE,
-        "resources/list": TOOLS_LIST_CACHE,
-        "resources/templates/list": TOOLS_LIST_CACHE,
+        "resources/list": RESOURCE_LIST_CACHE,
+        "resources/templates/list": RESOURCE_LIST_CACHE,
         "resources/read": RESOURCE_READ_CACHE,
       },
     })
