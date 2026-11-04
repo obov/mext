@@ -43,7 +43,7 @@ export function clientManifest(
 /**
  * command 노출 서버의 tools/list → manifest (범용 형태 · stale 번들의 help · 플래그 파싱, §12.2).
  * 명령어 = 도구 (이름 = ID · description · inputSchema · outputSchema) + _meta[COMMAND_META_KEY] (별칭 · 안전성 · scopes ·
- * positional · examples, 없으면 annotations 의 readOnlyHint · destructiveHint). 네임스페이스 = ID 의 상위 경로 (설명 없음)
+ * positional · examples · task, 없으면 annotations 의 readOnlyHint · destructiveHint). 네임스페이스 = ID 의 상위 경로 (설명 없음)
  */
 export function manifestFromTools(tools: readonly RemoteTool[]): ClientManifest {
   const commands: ClientManifestCommand[] = []
@@ -67,6 +67,7 @@ export function manifestFromTools(tools: readonly RemoteTool[]): ClientManifest 
       inputSchema: tool.inputSchema ?? { type: "object" },
     }
     if (isRecord(tool.outputSchema)) command.outputSchema = tool.outputSchema
+    if (isRecord(meta.task) && typeof meta.task.ttlMs === "number") command.task = { ttlMs: meta.task.ttlMs }
     commands.push(command)
     for (let ns = parentNamespace(tool.name); ns !== ""; ns = parentNamespace(ns)) namespaces.add(ns)
   }

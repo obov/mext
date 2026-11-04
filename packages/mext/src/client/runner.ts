@@ -39,6 +39,7 @@ import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
 import { VERSION } from "../version.ts"
 import { openSchema, schemaCacheDir, schemaCacheFile, type FetchedHelp, type Schema, type ToolListing } from "./cache.ts"
 import { manifestFromTools, manifestHelp, type ClientManifest } from "./manifest.ts"
+import { awaitTask, formatTaskStatus, isTaskResult, RemoteTaskError } from "./task.ts"
 
 /**
  * 원격 실행 공용 runner: mext run --url (bin = mext) 과 고객 CLI (bin = cli.bin) 가 같은 코드 경로.
@@ -47,6 +48,7 @@ import { manifestFromTools, manifestHelp, type ClientManifest } from "./manifest
  * 경로 해석 · help · 플래그 파싱 = HelpSource (캐시 · 내장 manifest · 서버 help, client/cache.ts) 의 입력 스키마 (JSON Schema).
  * 로컬 파싱 실패 (UNKNOWN_COMMAND · INVALID_ARGUMENT) = 서버 help 로 1회 재시도. tools/call 결과의 manifestHash 로 drift 감지.
  * 토큰 = <BIN>_TOKEN, 없으면 저장된 토큰 (<bin> login). 출력 · exit code 는 로컬 모드와 같다.
+ * tasks 확장 선언 (§12.6): task 응답 = 종료까지 폴링 (client/task.ts), 결과 처리는 동기와 같다.
  *
  * 이 모듈 (와 import 대상) 은 고객 CLI 번들에 들어간다: Zod · MCP 서버 SDK · 핸들러 · 스캔 · 빌드 코드 import 금지.
  */
@@ -180,7 +182,8 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
     const tool = exposed ? { name: entry.id, inputSchema: command.inputSchema } : commandTool(dispatcherOf(url, await schema.tools()), command)
     const input = planned.input as Record<string, unknown>
     const args = exposed ? input : { command: entry.id, args: input }
-    const result = await s.call((o) =>
+    const onInputRequired = inputHandler(io, lines, yes, json, entry.id, controller.signal)
+    let result = await s.call((o) =>
       s.client.callTool(tool, args, {
         ...o,
         progressToken: "mext-cli",
@@ -191,9 +194,19 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
           if (typeof params.message === "string") update.message = params.message
           io.stderr.write(formatProgress(update))
         },
-        onInputRequired: inputHandler(io, lines, yes, json, entry.id, controller.signal),
+        onInputRequired,
       }),
     )
+    // tasks 확장 (§12.6): 종료까지 폴링 → completed result = 동기 결과와 같은 경로 (출력 · exit code)
+    if (isTaskResult(result)) {
+      result = await awaitTask(result, {
+        client: s.client,
+        call: (fn) => s.call(fn),
+        signal: controller.signal,
+        onInputRequired,
+        onStatus: (message) => io.stderr.write(formatTaskStatus(message)),
+      })
+    }
     // drift: 이번 결과는 그대로, 다르면 캐시 stale (다음 실행에서 서버 help)
     schema.observe(metaHash(result))
     if (result.isError === true) throw toolError(result, ctx)
@@ -628,10 +641,14 @@ function errorBody(error: unknown): Record<string, unknown> {
     error instanceof RemoteTransportError ||
     error instanceof RemoteRpcError ||
     error instanceof RemoteInputRequiredError ||
+    error instanceof RemoteTaskError ||
     error instanceof OAuthFlowError
   ) {
     const body: Record<string, unknown> = { code: "REMOTE_ERROR", message: error.message }
     if (error instanceof RemoteRpcError) body.rpc = { code: error.code, status: error.status, data: error.data }
+    if (error instanceof RemoteTaskError) {
+      body.task = { taskId: error.taskId, status: error.status, ...(error.error ? { error: error.error } : {}) }
+    }
     return body
   }
   return errorJson(error)

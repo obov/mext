@@ -188,6 +188,25 @@ describe("tasks 확장: 선언 · 생성 · 결과", () => {
     assert.equal(done.result.structuredContent.error.code, "DEPLOY_FAILED")
   })
 
+  test("command 노출 + outputSchema: CreateTaskResult 는 SDK output 검증 대상 아님, 완료 result = 동기 결과", async () => {
+    const command = await startServer({ state: memoryState(), tools: "command" })
+    try {
+      const call = (capabilities?: Record<string, unknown>) =>
+        rpc(httpFetch, command.url, "tools/call", { name: "jobs.deploy", arguments: { env: "prod" } }, capabilities ? { capabilities } : {})
+      const { body } = await call()
+      assert.equal(body.result.resultType, "task", JSON.stringify(body))
+      assert.equal(body.result.isError, undefined)
+      const done = await pollTask(command.url, body.result.taskId, (t) => t.status === "completed")
+      const { body: sync } = await call({ elicitation: {} })
+      const { _meta: _t, ...taskResult } = done.result
+      const { _meta: _s, ...syncResult } = sync.result
+      assert.deepEqual(taskResult, syncResult)
+      assert.deepEqual(taskResult.structuredContent, { env: "prod", deployed: true })
+    } finally {
+      await command.close()
+    }
+  })
+
   test("ctx.progress = statusMessage (message 없으면 progress)", async () => {
     const { result: created } = await callTool(server.url, "jobs.hang", {})
     const running = await pollTask(server.url, created.taskId, (t) => t.statusMessage !== undefined)

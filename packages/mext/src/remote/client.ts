@@ -5,6 +5,8 @@ import { VERSION } from "../version.ts"
  * 요청마다 POST 1회: _meta envelope (버전 · clientInfo · clientCapabilities) + MCP-Protocol-Version · Mcp-Method ·
  * Mcp-Name · Mcp-Param-* 헤더. 응답 = application/json 또는 text/event-stream (progress 알림 → onNotification).
  * MRTR (InputRequiredResult) 재시도 루프는 callTool 의 onInputRequired 가 담당.
+ * tasks 확장 (§12.6) 선언: tools/call 이 CreateTaskResult (resultType "task") 를 그대로 돌려주고, 폴링 · 답 · 취소 =
+ * getTask · updateTask · cancelTask (Mcp-Name = taskId). 폴링 루프는 client/task.ts
  */
 
 export const PROTOCOL_VERSION = "2026-07-28"
@@ -15,8 +17,14 @@ export const META_KEYS = {
   clientCapabilities: "io.modelcontextprotocol/clientCapabilities",
 } as const
 
-/** 클라이언트가 처리하는 입력 요청 = elicitation form · url (sampling · roots 없음) */
-export const CLIENT_CAPABILITIES = { elicitation: { form: {}, url: {} } } as const
+/** tasks 확장 ID (mcp/tasks.ts TASKS_EXTENSION 과 같은 값. 이 모듈은 서버 SDK 를 import 하지 않는다) */
+export const TASKS_EXTENSION_ID = "io.modelcontextprotocol/tasks"
+
+/** 클라이언트가 처리하는 입력 요청 = elicitation form · url (sampling · roots 없음) + tasks 확장 (폴링 · 답 · 취소) */
+export const CLIENT_CAPABILITIES = {
+  elicitation: { form: {}, url: {} },
+  extensions: { [TASKS_EXTENSION_ID]: {} },
+} as const
 
 /** MRTR 재시도 상한 (같은 요청의 input_required 연속 횟수) */
 export const MAX_INPUT_ROUNDS = 8
@@ -130,6 +138,12 @@ export interface RemoteClient {
   listTools(options?: RequestOptions): Promise<RemoteTool[]>
   listToolsResult(options?: RequestOptions): Promise<ToolsListResult>
   callTool(tool: RemoteTool, args: Record<string, unknown>, options?: CallToolOptions): Promise<CallToolResult>
+  /** tasks/get (Mcp-Name = taskId) */
+  getTask(taskId: string, options?: RequestOptions): Promise<Record<string, unknown>>
+  /** tasks/update { taskId, inputResponses } */
+  updateTask(taskId: string, inputResponses: InputResponses, options?: RequestOptions): Promise<void>
+  /** tasks/cancel { taskId } */
+  cancelTask(taskId: string, options?: RequestOptions): Promise<void>
 }
 
 export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
@@ -256,12 +270,23 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
     }
   }
 
+  /** tasks/* = Mcp-Name 헤더 = taskId (SDK 검증, 없으면 400) */
+  const taskRequest = (method: string, taskId: string, params: Record<string, unknown>, opts: RequestOptions = {}) =>
+    request(method, { taskId, ...params }, opts, { "Mcp-Name": taskId })
+
   return {
     url: options.url,
     request: (method, params, opts) => request(method, params, opts),
     listTools: async (opts) => (await listToolsResult(opts)).tools,
     listToolsResult,
     callTool,
+    getTask: (taskId, opts) => taskRequest("tasks/get", taskId, {}, opts),
+    updateTask: async (taskId, inputResponses, opts) => {
+      await taskRequest("tasks/update", taskId, { inputResponses }, opts)
+    },
+    cancelTask: async (taskId, opts) => {
+      await taskRequest("tasks/cancel", taskId, {}, opts)
+    },
   }
 }
 

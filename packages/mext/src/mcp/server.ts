@@ -134,7 +134,10 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
       },
     })
     withDiscoverMeta(server, discoverMeta)
-    if (tasks) rethrowStoreErrors(server)
+    if (tasks) {
+      rethrowStoreErrors(server)
+      skipTaskOutputValidation(server)
+    }
     const handlerOptions = {
       principal,
       app: getApp,
@@ -198,6 +201,21 @@ function rethrowStoreErrors(server: McpServer): void {
   target.createToolError = function (this: unknown, message: string) {
     if (message === STORE_ERROR_SENTINEL) throw new ProtocolError(ProtocolErrorCode.InternalError, "State store error")
     return original.call(server, message)
+  }
+}
+
+/**
+ * McpServer 는 outputSchema 가 있는 도구 (command 노출) 의 결과에 structuredContent 를 요구한다 (validateToolOutput).
+ * CreateTaskResult (resultType "task") 는 structuredContent 가 없으므로 검증을 건너뛴다. 완료 result 는 tasks/get 으로
+ * 전달되고 mext 가 output 을 이미 검증했다 (invoke). createToolError 와 같은 인스턴스 seam (공개 API 에 옵션 없음)
+ */
+function skipTaskOutputValidation(server: McpServer): void {
+  const target = server as unknown as { validateToolOutput?: (tool: unknown, result: unknown, name: string) => Promise<void> }
+  const original = target.validateToolOutput
+  if (typeof original !== "function") return
+  target.validateToolOutput = function (this: unknown, tool: unknown, result: unknown, name: string) {
+    if ((result as { resultType?: unknown } | undefined)?.resultType === "task") return Promise.resolve()
+    return original.call(server, tool, result, name)
   }
 }
 

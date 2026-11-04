@@ -14,6 +14,7 @@ import {
   errorResult,
   help,
   loadRegistry,
+  memoryState,
   mextVersion,
   registryManifestHash,
   runCli,
@@ -24,10 +25,13 @@ import {
   type CustomerCliConfig,
   type McpHttpOptions,
   type McpHttpServer,
+  type MextState,
+  type MextStore,
   type Principal,
   type Registry,
 } from "@obov/mext"
 import { state as waitState } from "./fixtures/mcp/commands/jobs/wait.ts"
+import { state as tasksState } from "./fixtures/tasks/state.ts"
 
 const VERSION = "2026-07-28"
 const basicDir = join(import.meta.dirname, "fixtures/cli/basic")
@@ -519,7 +523,10 @@ describe("InputRequiredResult (MRTR) → 프롬프트 → inputResponses 재시�
     assert.equal(retry.headers["mcp-name"], "execute")
     const meta = retry.params._meta as Record<string, unknown>
     assert.equal(meta["io.modelcontextprotocol/protocolVersion"], VERSION)
-    assert.deepEqual(meta["io.modelcontextprotocol/clientCapabilities"], { elicitation: { form: {}, url: {} } })
+    assert.deepEqual(meta["io.modelcontextprotocol/clientCapabilities"], {
+      elicitation: { form: {}, url: {} },
+      extensions: { "io.modelcontextprotocol/tasks": {} },
+    })
   })
 
   test("TTY 없음 + --yes 없음 = INPUT_UNAVAILABLE (exit 2)", async () => {
@@ -809,6 +816,206 @@ describe("MRTR: 원격 CLI ↔ startMcpHttpServer", () => {
       assert.equal(r.code, 2)
       const e = json(r.stderr.slice(r.stderr.indexOf("{"))) as { code: string; url: string } // 앞 = 진행률 줄
       assert.deepEqual([e.code, e.url], ["INPUT_UNAVAILABLE", "https://example.test/connect/github"])
+    }
+  })
+})
+
+// ---------------------------------------------------------------- tasks 확장 (§12.6)
+
+/** memoryState + 생성된 taskId 기록 (store 키 mext:task:<taskId>) */
+function recordingState() {
+  const inner = memoryState()
+  const ids: string[] = []
+  const store: MextStore = {
+    get: (key) => inner.store.get(key),
+    delete: (key) => inner.store.delete(key),
+    async set(key, value, options) {
+      const m = /^mext:task:([^:]+)$/.exec(key)
+      if (m && !ids.includes(m[1]!)) ids.push(m[1]!)
+      return inner.store.set(key, value, options)
+    },
+  }
+  const state: MextState = { store, bus: inner.bus }
+  /** 서버의 task 레코드 status. 기대 값이 될 때까지 기다린다 */
+  const status = async (taskId: string, expected: string): Promise<string | undefined> => {
+    let last: string | undefined
+    for (let i = 0; i < 200; i++) {
+      const raw = await inner.store.get(`mext:task:${taskId}`)
+      last = raw === undefined ? undefined : (JSON.parse(raw) as { status: string }).status
+      if (last === expected) break
+      await new Promise((res) => setTimeout(res, 10))
+    }
+    return last
+  }
+  return { state, ids, status }
+}
+
+describe("tasks 확장: mext run --url · 고객 CLI = 폴링 · 프롬프트 · SIGINT tasks/cancel", () => {
+  const tasksDir = join(import.meta.dirname, "fixtures/tasks")
+  /** 테스트 간격 (pollIntervalMs = 서버가 CreateTaskResult · tasks/get 으로 알려 주는 값) */
+  const timing = { pollIntervalMs: 20, heartbeatMs: 30, lostAfterMs: 2_000, storePollMs: 20, shutdownMs: 500 }
+  let registry: Registry
+  let rec: ReturnType<typeof recordingState>
+  let sync: McpHttpServer
+  let tasks: McpHttpServer
+  let command: McpHttpServer
+  before(async () => {
+    registry = await loadRegistry(join(tasksDir, "commands"))
+    rec = recordingState()
+    const base = { registry, auth: tokenAuth(baseTokens()), server: { port: 0 }, taskTiming: timing }
+    sync = await startMcpHttpServer(base) // state 없음 = 동기
+    tasks = await startMcpHttpServer({ ...base, state: rec.state })
+    command = await startMcpHttpServer({ ...base, state: rec.state, tools: "command" })
+  })
+  after(async () => {
+    await sync.close()
+    await tasks.close()
+    await command.close()
+  })
+  const admin = { MEXT_TOKEN: "admin" }
+  /** 동기 진행 표시 "[1/2] msg" → task 진행 표시 (D4: statusMessage 그대로) */
+  const statusLines = (stderr: string): string => stderr.replace(/^\[\d+(?:\/\d+)?\] /gm, "")
+
+  async function customer(url: string, argv: string[], bundled: boolean, io: MextIo = {}): Promise<Run> {
+    let stdout = ""
+    let stderr = ""
+    const config: CustomerCliConfig = {
+      bin: "myapp",
+      url,
+      version: "1.0.0",
+      packageName: "myapp",
+      mextVersion: mextVersion(),
+      manifestHash: registryManifestHash(registry),
+      ...(bundled ? { manifest: clientManifest(buildManifest(registry)) } : {}),
+    }
+    const code = await runCustomerCli(config, argv, {
+      cwd: tasksDir,
+      isTTY: io.isTTY === true,
+      env: { MYAPP_TOKEN: "admin" },
+      stdin: Readable.from(io.input === undefined ? [] : [io.input]),
+      stdout: { write: (s: string) => (stdout += s) },
+      stderr: { write: (s: string) => (stderr += s) },
+    })
+    return { code, stdout, stderr }
+  }
+
+  test("task 명령어 --json · 사람용 · 오류 결과 = 동기 결과 (execute · command 노출, mext run --url · 고객 CLI)", async () => {
+    const cases: { argv: string[]; task: boolean }[] = [
+      { argv: ["jobs", "deploy", "--env", "prod", "--json"], task: true },
+      { argv: ["jobs", "deploy", "--env", "prod"], task: true },
+      { argv: ["jobs", "deploy", "--env", "prod", "--fail", "--json"], task: true },
+      { argv: ["jobs", "remove", "--id", "j1", "--yes", "--json"], task: true },
+      { argv: ["jobs", "remove", "--id", "j1", "--json"], task: false }, // 확인 (MRTR) 실패 = task 생성 전
+      { argv: ["jobs", "status", "--id", "x", "--json"], task: false },
+    ]
+    for (const { argv, task } of cases) {
+      const label = argv.join(" ")
+      const expected = await mext(["run", "--url", sync.url, ...argv], { env: admin })
+      const runs: [string, () => Promise<Run>][] = [
+        ["mext run --url (execute)", () => mext(["run", "--url", tasks.url, ...argv], { env: admin })],
+        ["mext run --url (command)", () => mext(["run", "--url", command.url, ...argv], { env: admin })],
+        ["고객 CLI 번들", () => customer(tasks.url, argv, true)],
+        ["고객 CLI 범용 (command)", () => customer(command.url, argv, false)],
+      ]
+      for (const [kind, run] of runs) {
+        const before = rec.ids.length
+        const r = await run()
+        assert.equal(rec.ids.length - before, task ? 1 : 0, `${kind}: ${label} task 생성`)
+        assert.equal(r.code, expected.code, `${kind}: ${label}\n${r.stderr}`)
+        assert.equal(r.stdout, expected.stdout, `${kind}: ${label}`)
+        const want = kind.startsWith("고객") ? expected.stderr.replaceAll("mext run --url " + sync.url, "myapp") : expected.stderr
+        assert.equal(r.stderr, task ? statusLines(want) : want, `${kind}: ${label}`)
+        if (task) assert.equal(await rec.status(rec.ids.at(-1)!, "completed"), "completed")
+      }
+    }
+    // help --json 의 task (command 노출 = tools/list _meta) = execute 방식 서버 help
+    const helpArgv = ["jobs", "deploy", "--help", "--json"]
+    const help = json((await mext(["run", "--url", sync.url, ...helpArgv], { env: admin })).stdout) as { task?: unknown }
+    assert.deepEqual(help.task, { ttlMs: 3_600_000 })
+    assert.deepEqual(json((await mext(["run", "--url", command.url, ...helpArgv], { env: admin })).stdout), help)
+    const done = await mext(["run", "--url", tasks.url, "jobs", "deploy", "--env", "prod", "--json"], { env: admin })
+    assert.deepEqual(json(done.stdout), { env: "prod", deployed: true })
+    assert.equal(done.stderr, "deploying prod\n")
+  })
+
+  test("input_required = 동기 MRTR 과 같은 프롬프트 → tasks/update (재실행 없음), TTY 없음 = INPUT_UNAVAILABLE + task 취소", async () => {
+    const tty = { env: admin, isTTY: true, input: "Ada\ny\n" }
+    const expected = await mext(["run", "--url", sync.url, "jobs", "wait", "--json"], tty)
+    assert.equal(expected.code, 0, expected.stderr)
+    const started = tasksState.waitStarted
+    const before = rec.ids.length
+    const r = await mext(["run", "--url", tasks.url, "jobs", "wait", "--json"], tty)
+    assert.deepEqual(r, expected)
+    assert.deepEqual(json(r.stdout), { greeting: "hello Ada" })
+    assert.equal(rec.ids.length, before + 1)
+    assert.equal(tasksState.waitStarted, started + 1) // task = ask 이전 코드 1회
+
+    const noTty = await mext(["run", "--url", tasks.url, "jobs", "wait", "--json"], { env: admin })
+    assert.deepEqual(noTty, await mext(["run", "--url", sync.url, "jobs", "wait", "--json"], { env: admin }))
+    assert.equal(noTty.code, 2)
+    assert.equal((json(noTty.stderr) as { code: string }).code, "INPUT_UNAVAILABLE")
+    // 종료 상태 전에 빠져나감 = tasks/cancel
+    assert.equal(await rec.status(rec.ids.at(-1)!, "cancelled"), "cancelled")
+  })
+
+  test("failed (TASK_LOST) = REMOTE_ERROR exit 1 · tasks/* 의 Mcp-Name = taskId", async () => {
+    const calls: { method: string; name: string | undefined; params: Record<string, unknown> }[] = []
+    const stub = createServer(async (req, res) => {
+      let body = ""
+      for await (const chunk of req) body += chunk
+      const msg = JSON.parse(body) as { id: number; method: string; params: Record<string, unknown> }
+      calls.push({ method: msg.method, name: req.headers["mcp-name"] as string | undefined, params: msg.params })
+      const reply = (r: unknown) => {
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...(isError(r) ? { error: r.error } : { result: r }) }))
+      }
+      const isError = (r: unknown): r is { error: unknown } => typeof r === "object" && r !== null && "error" in r && !("taskId" in r)
+      if (msg.method === "tools/list") return reply({ tools: [{ name: "execute", inputSchema: dispatcherInputSchema() }] })
+      if (msg.method === "server/discover") return reply({ error: { code: -32601, message: "Method not found" } })
+      const view = { taskId: "t1", ttlMs: 1_000, pollIntervalMs: 1 }
+      if (msg.method === "tools/call") {
+        const { command, args } = msg.params.arguments as { command: string; args?: Record<string, unknown> }
+        if (command === "help") return reply({ structuredContent: help(registry, args?.target as string | undefined) })
+        return reply({ resultType: "task", status: "working", ...view })
+      }
+      const error = { code: -32603, message: "Task lost: the executing process stopped.", data: { code: "TASK_LOST" } }
+      reply({ ...view, status: calls.filter((c) => c.method === "tasks/get").length < 2 ? "working" : "failed", error })
+    })
+    await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve))
+    try {
+      const url = `http://127.0.0.1:${(stub.address() as AddressInfo).port}/mcp`
+      const r = await mext(["run", "--url", url, "jobs", "deploy", "--env", "prod", "--json"])
+      assert.equal(r.code, 1)
+      const e = json(r.stderr) as { code: string; task: { taskId: string; status: string; error: { data: { code: string } } } }
+      assert.equal(e.code, "REMOTE_ERROR")
+      assert.deepEqual([e.task.taskId, e.task.status, e.task.error.data.code], ["t1", "failed", "TASK_LOST"])
+      const gets = calls.filter((c) => c.method === "tasks/get")
+      assert.equal(gets.length, 2)
+      for (const c of gets) assert.deepEqual([c.name, c.params.taskId], ["t1", "t1"])
+      // 종료 상태 = 취소 요청 없음
+      assert.equal(calls.some((c) => c.method === "tasks/cancel"), false)
+    } finally {
+      await closeServer(stub)
+    }
+  })
+
+  test("SIGINT = tasks/cancel → 서버 task cancelled · exit 130", async () => {
+    for (const url of [tasks.url, command.url]) {
+      const controller = new AbortController()
+      const aborted = tasksState.aborted
+      const before = rec.ids.length
+      const r = await mext(["run", "--url", url, "jobs", "hang", "--json"], {
+        env: admin,
+        signal: controller.signal,
+        onStderr: (s) => {
+          if (s === "3\n") controller.abort() // statusMessage (progress 3) 표시 후
+        },
+      })
+      assert.equal(r.code, 130, r.stderr)
+      assert.equal(r.stderr, `3\n${JSON.stringify({ code: "INTERRUPTED", message: "Interrupted." }, null, 2)}\n`)
+      assert.equal(rec.ids.length, before + 1)
+      assert.equal(await rec.status(rec.ids.at(-1)!, "cancelled"), "cancelled")
+      assert.equal(tasksState.aborted, aborted + 1)
     }
   })
 })
