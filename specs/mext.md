@@ -606,8 +606,6 @@ bus 없음    인스턴스 간 즉시 전달 대신 store 폴링 (1초). resourc
 store 예외  그 요청 실패 (JSON-RPC -32603) + stderr 1줄
 ```
 
-미구현: 12.1 의 state (MextStore · MextBus · memoryState · state 검증).
-
 ### 12.2 명령어별 도구 (outputSchema)
 
 `tools: "command"` = 명령어 1개 = 도구 1개.

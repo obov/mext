@@ -6,6 +6,7 @@ import type { MextApp } from "./command.ts"
 import { isSegment } from "./ids.ts"
 import type { OAuthResourceOptions } from "./mcp/http.ts"
 import { localPrincipal, type Principal } from "./principal.ts"
+import { stateProblem, type MextState } from "./state.ts"
 
 /** mext.config.ts 의 default export */
 export interface MextConfig {
@@ -31,6 +32,11 @@ export interface MextConfig {
    * 다중 인스턴스 · 재시작을 넘는 ctx.ask 재시도에 필요
    */
   secret?: string
+  /**
+   * 도입 프로젝트가 주입하는 저장소 · 메시지 버스 (§12.1). 없으면 stateless.
+   * 단일 프로세스 = memoryState(), 다중 인스턴스 = 도입 프로젝트가 구현한 { store, bus }
+   */
+  state?: MextState
 }
 
 /** mext.config.ts 의 mcp (§6 서버 선언 · 서버 발신 알림) */
@@ -100,7 +106,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -224,6 +230,10 @@ function validateConfig(value: unknown): MextConfig {
   }
   if (c.secret !== undefined && (typeof c.secret !== "string" || Buffer.byteLength(c.secret) < SECRET_MIN_BYTES)) {
     fail(`secret must be a string of at least ${SECRET_MIN_BYTES} bytes`)
+  }
+  if (c.state !== undefined) {
+    const problem = stateProblem(c.state)
+    if (problem !== undefined) fail(problem)
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)
   if (c.mcp !== undefined) validateMcp(c.mcp, fail)
