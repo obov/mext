@@ -43,6 +43,34 @@ export type {
   ResourceVariables,
   UriTemplatePattern,
 } from "./resource.ts"
+export {
+  collectPrompts,
+  collectPromptSet,
+  createLazyPromptSet,
+  createPromptSet,
+  definePrompt,
+  describePrompt,
+  isPrompt,
+  loadPromptSet,
+  promptArguments,
+  withPrompts,
+} from "./prompt.ts"
+export type {
+  LazyPromptInput,
+  ManifestPrompt,
+  Prompt,
+  PromptArgs,
+  PromptArgument,
+  PromptCompleteContext,
+  PromptCompleter,
+  PromptContext,
+  PromptDefinition,
+  PromptInput,
+  PromptMessage,
+  PromptResult,
+  PromptSet,
+  RegisteredPrompt,
+} from "./prompt.ts"
 export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
 export type { Principal } from "./principal.ts"
 export {
@@ -56,7 +84,7 @@ export {
   unauthenticated,
 } from "./errors.ts"
 export type { ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
-export { authorize, confirmationMessage, createContext, findCommand, invoke, OutputValidationError, parseInput } from "./invoke.ts"
+export { authorize, confirmationMessage, createContext, findCommand, invalidArgument, invoke, OutputValidationError, parseInput } from "./invoke.ts"
 export type { AskHandler, AskHandlerRequest, InvokeOptions, InvokeResult } from "./invoke.ts"
 export {
   findInstrumentation,
@@ -87,6 +115,7 @@ export { collectCommands, loadRegistry, scanCommands, walkCommands } from "./sca
 export type { ScannedFile, ScanResult } from "./scan.ts"
 export { buildManifest, describeCommand, generateManifest, MANIFEST_SCHEMA_VERSION, manifestHash } from "./manifest.ts"
 export type { BuildManifest, BuildManifestCommand, BuildManifestResource, BuildManifestRoute, Manifest, ManifestCommand, ManifestNamespace } from "./manifest.ts"
+export type { BuildManifestPrompt } from "./manifest.ts"
 export { collectRoutes, loadRoutes, ROUTE_METHODS, walkRoutes } from "./route.ts"
 export type { RouteContext, RouteEntry, RouteHandler, RouteMethod, RouteModule, ScannedRoute } from "./route.ts"
 export { BUILD_DIR, BUILD_MANIFEST_FILE, buildProject, HANDLER_JS, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
@@ -96,6 +125,7 @@ export { mextVersion } from "./version.ts"
 export * from "./mcp/index.ts"
 export { CLI_BUILTIN_COMMANDS, CONFIG_FILE, createApp, defineConfig, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "./config.ts"
 export { resolveResourcesDir } from "./config.ts"
+export { resolvePromptsDir } from "./config.ts"
 export { resolveRoutesDir } from "./config.ts"
 export { memoryState } from "./state.ts"
 export type { MemoryStateOptions, MextBus, MextState, MextStore } from "./state.ts"

@@ -202,7 +202,8 @@ export function confirmationMessage(entry: RegisteredCommand, input: unknown): s
   return `Run ${entry.id} with ${args}?${entry.command.destructive ? " This command is destructive." : ""}`
 }
 
-function invalidArgument(
+/** INVALID_ARGUMENT (missing_fields · issues · expected_schema · examples). 프롬프트 인자 (§12.3) 도 사용 */
+export function invalidArgument(
   command: string,
   raw: unknown,
   zodIssues: readonly z.core.$ZodIssue[],

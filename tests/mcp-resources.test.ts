@@ -188,7 +188,8 @@ describe("MCP resources (Streamable HTTP, 런타임 스캔)", () => {
   test("capability resources { subscribe: false, listChanged: false } · manifestHash 에 자원 uri", async () => {
     const { body } = await rpc(send, server.url, "server/discover")
     assert.deepEqual(body.result!.capabilities.resources, { subscribe: false, listChanged: false })
-    assert.equal(body.result!.capabilities.completions, undefined)
+    // users://{id}/profile 의 complete = completions 선언 (§12 표)
+    assert.deepEqual(body.result!.capabilities.completions, {})
     const commandsOnly = manifestHash([...registry.commands.values()].map(describeCommand))
     assert.notEqual(registryManifestHash(registry), commandsOnly)
     assert.equal(body.result!._meta["dev.mext/manifestHash"], registryManifestHash(registry))

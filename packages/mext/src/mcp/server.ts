@@ -20,6 +20,7 @@ import { resourceEntries } from "../resource.ts"
 import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
+import { installCompletionHandler, installPromptHandlers } from "./prompts.ts"
 import { installResourceHandlers, RESOURCE_READ_CACHE } from "./resources.ts"
 import { installSubscriptions, resourceUpdatedFn } from "./subscriptions.ts"
 import type { MextState } from "../state.ts"
@@ -108,18 +109,23 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
         "resources/list": RESOURCE_LIST_CACHE,
         "resources/templates/list": RESOURCE_LIST_CACHE,
         "resources/read": RESOURCE_READ_CACHE,
+        "prompts/list": TOOLS_LIST_CACHE,
       },
     })
     withDiscoverMeta(server, discoverMeta)
-    if (options.registry.resources) {
-      installResourceHandlers(server, {
-        resources: options.registry.resources,
-        principal,
-        app: getApp,
-        ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier } : {}),
-        ...(options.transport ? { transport: options.transport } : {}),
-      })
+    const handlerOptions = {
+      principal,
+      app: getApp,
+      ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier } : {}),
+      ...(options.transport ? { transport: options.transport } : {}),
     }
+    if (options.registry.resources) installResourceHandlers(server, { ...handlerOptions, resources: options.registry.resources })
+    if (options.registry.prompts) installPromptHandlers(server, { ...handlerOptions, prompts: options.registry.prompts })
+    installCompletionHandler(server, {
+      ...handlerOptions,
+      ...(options.registry.prompts ? { prompts: options.registry.prompts } : {}),
+      ...(options.registry.resources ? { resources: options.registry.resources } : {}),
+    })
     installSubscriptions(server, {
       state: options.state,
       resources: options.registry.resources,
@@ -147,10 +153,11 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
   }
 }
 
-/** registry 명령어 메타데이터 · 자원 uri 의 manifestHash (빌드 manifest 와 같은 계산) */
+/** registry 명령어 메타데이터 · 자원 uri · 프롬프트 이름 · 스키마의 manifestHash (빌드 manifest 와 같은 계산) */
 export function registryManifestHash(registry: Registry): string {
   const resources = registry.resources ? resourceEntries(registry.resources).map((r) => r.uri) : []
-  return manifestHash([...registry.commands.values()].map(describeCommand), { resources })
+  const prompts = [...(registry.prompts?.values() ?? [])].map((p) => ({ name: p.name, argsSchema: p.argsSchema }))
+  return manifestHash([...registry.commands.values()].map(describeCommand), { resources, prompts })
 }
 
 /** 결과 _meta 에 mext 키 추가 (SDK 의 serverInfo 등 기존 _meta 유지) */

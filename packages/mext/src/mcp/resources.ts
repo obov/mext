@@ -55,7 +55,7 @@ async function listResources(options: ResourceHandlerOptions, ctx: ServerContext
   }
   for (const entry of options.resources.templates) {
     if (!entry.list || !permitted(entry, options.principal)) continue
-    const listed = await run(options, entry, ctx, async (rctx) => {
+    const listed = await runResourceHandler(options, entry, ctx, async (rctx) => {
       const resource = await entry.load()
       const result = await resource.list!(rctx)
       if (!Array.isArray(result)) throw new TypeError(`${entry.uri}: list must return an array`)
@@ -87,7 +87,7 @@ async function readResource(options: ResourceHandlerOptions, uri: string, ctx: S
       held_scopes: [...options.principal.scopes],
     })
   }
-  return run(options, entry, ctx, async (rctx) => {
+  return runResourceHandler(options, entry, ctx, async (rctx) => {
     const resource = await entry.load()
     return contents(uri, entry, await resource.read(variables, rctx))
   })
@@ -103,13 +103,27 @@ function contents(uri: string, entry: RegisteredResource, value: unknown): Resou
   return { uri, mimeType: entry.mimeType ?? "application/json", text }
 }
 
-/**
- * 자원 핸들러 (read · list) 1회: `mext.resource <uri 템플릿>` span + 오류 변환.
- * MextError · CommandError = -32000 + data 본문, 그 외 = onCommandError 보고 후 -32603. 취소 = 그대로 전파
- */
-async function run<T>(
-  options: ResourceHandlerOptions,
+/** 자원 핸들러 (read · list · complete) 1회: `mext.resource <uri 템플릿>` span + 오류 변환 (runHandler) */
+export function runResourceHandler<T>(
+  options: HandlerRunOptions,
   entry: RegisteredResource,
+  ctx: ServerContext,
+  fn: (rctx: ResourceContext) => Promise<T>,
+): Promise<T> {
+  const target = { span: `mext.resource ${entry.uri}`, attributes: { "mext.resource.uri": entry.uri }, name: entry.uri, info: { resource: entry.uri } }
+  return runHandler(options, target, ctx, fn)
+}
+
+/** runHandler 의 옵션 (자원 · 프롬프트 핸들러 공통) */
+export type HandlerRunOptions = Omit<ResourceHandlerOptions, "resources">
+
+/**
+ * MCP 핸들러 (자원 · 프롬프트, §12.3) 1회: span + 오류 변환.
+ * MextError · CommandError = -32000 + data 본문, 그 외 = onCommandError 보고 후 -32603. 취소 · ProtocolError = 그대로 전파
+ */
+export async function runHandler<T>(
+  options: HandlerRunOptions,
+  target: { span: string; attributes: Record<string, string>; name: string; info: { resource?: string; prompt?: string } },
   ctx: ServerContext,
   fn: (rctx: ResourceContext) => Promise<T>,
 ): Promise<T> {
@@ -122,12 +136,12 @@ async function run<T>(
     ...(traceContext ? { traceContext } : {}),
   }
   try {
-    return await observeSpan(`mext.resource ${entry.uri}`, { "mext.resource.uri": entry.uri }, observe, () => signal, async () => {
+    return await observeSpan(target.span, target.attributes, observe, () => signal, async () => {
       const rctx: ResourceContext = { principal: options.principal, signal, app: await options.app() }
       try {
         return await fn(rctx)
       } catch (error) {
-        await reportCommandError(error, entry.uri, observe, signal, { resource: entry.uri })
+        await reportCommandError(error, target.name, observe, signal, target.info)
         throw error
       }
     })

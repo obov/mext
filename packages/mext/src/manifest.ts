@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
+import type { ManifestPrompt } from "./prompt.ts"
 import type { ManifestResource } from "./resource.ts"
 import type { RouteMethod } from "./route.ts"
 import { loadRegistry } from "./scan.ts"
@@ -94,6 +95,12 @@ export interface BuildManifestResource extends ManifestResource {
   module: string
 }
 
+/** mext build 의 .mext/manifest.json 프롬프트: 프롬프트 메타데이터 + 번들 모듈 경로 */
+export interface BuildManifestPrompt extends ManifestPrompt {
+  /** .mext/ 기준 상대 경로 (posix). prompts/github/review.ts → "prompts/github/review.js". default export = definePrompt 결과 */
+  module: string
+}
+
 /**
  * .mext/manifest.json (mext build 산출, mext start · handler.js 가 읽는다).
  * namespaces · description = Manifest 와 같음
@@ -103,7 +110,7 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   mextVersion: string
   /** 빌드 식별자 (D3: mextVersion · manifestHash · 번들 코드의 sha256 앞 16자, 같은 입력 = 같은 값) */
   buildId: string
-  /** manifestHash(commands, { resources: 자원 uri }) */
+  /** manifestHash(commands, { resources: 자원 uri, prompts: 이름 · argsSchema }) */
   manifestHash: string
   /** MCP 도구 노출 방식 (mext.config.ts tools, 기본 execute). 고객 CLI 번들 형태의 호출 방식 (§12.2) */
   tools: ToolExposure
@@ -115,6 +122,8 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   commands: BuildManifestCommand[]
   /** MCP 자원 (§12.3). uri 순. 자원이 없으면 생략 */
   resources?: BuildManifestResource[]
+  /** MCP 프롬프트 (§12.3). 이름 순. 프롬프트가 없으면 생략 */
+  prompts?: BuildManifestPrompt[]
   /** routes/ (§12.4). 경로 순. route 가 없으면 생략. manifestHash 에 포함하지 않는다 (명령어 계약 아님) */
   routes?: BuildManifestRoute[]
 }
@@ -135,10 +144,14 @@ export interface BuildManifestRoute {
  * 명령어 계약의 지문: ID · 별칭 · positional · 입력 스키마 · 안전성 메타데이터 (readOnly · destructive ·
  * requiresConfirmation · scopes) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
  * 설명 · examples · outputSchema · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
- * extra.resources = 자원 uri (고정 URI · 템플릿 원문, §12.3). 없거나 비면 명령어만의 값과 같다.
+ * extra.resources = 자원 uri (고정 URI · 템플릿 원문, §12.3), extra.prompts = 프롬프트 이름 · args JSON Schema (§12.3).
+ * 둘 다 없거나 비면 명령어만의 값과 같다.
  * 빌드 manifest · 서버 (_meta["dev.mext/manifestHash"]) · 클라이언트가 같은 함수로 계산한다
  */
-export function manifestHash(commands: readonly ManifestCommand[], extra: { resources?: readonly string[] } = {}): string {
+export function manifestHash(
+  commands: readonly ManifestCommand[],
+  extra: { resources?: readonly string[]; prompts?: readonly { name: string; argsSchema?: JsonSchema | undefined }[] } = {},
+): string {
   const normalized = [...commands]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((c) => ({
@@ -152,7 +165,13 @@ export function manifestHash(commands: readonly ManifestCommand[], extra: { reso
       scopes: [...c.scopes].sort(),
     }))
   const resources = [...(extra.resources ?? [])].sort()
-  const value = resources.length > 0 ? { commands: normalized, resources } : normalized
+  const prompts = [...(extra.prompts ?? [])]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((p) => ({ name: p.name, argsSchema: p.argsSchema }))
+  const value =
+    resources.length > 0 || prompts.length > 0
+      ? { commands: normalized, ...(resources.length > 0 ? { resources } : {}), ...(prompts.length > 0 ? { prompts } : {}) }
+      : normalized
   return createHash("sha256").update(canonicalJson(value)).digest("hex")
 }
 

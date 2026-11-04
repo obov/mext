@@ -55,6 +55,8 @@ export {
   subscriptionPermitted,
 } from "./subscriptions.ts"
 export type { ResourceUpdates, SubscriptionOptions } from "./subscriptions.ts"
+export { COMPLETION_MAX_VALUES, installCompletionHandler, installPromptHandlers } from "./prompts.ts"
+export type { CompletionHandlerOptions, PromptHandlerOptions } from "./prompts.ts"
 export { mcpInstallText } from "./install.ts"
 export type { McpInstallOptions } from "./install.ts"
 export { redirectStdout, serveMcpStdio } from "./stdio.ts"

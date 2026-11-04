@@ -5,16 +5,25 @@
  */
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { loadConfig, mcpDeclarations, resolveCommandsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
+import { loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
+import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 
 /** 자식 → 부모 */
 export type DevChildMessage =
-  | { type: "config"; commandsDir: string; routesDir: string; server: { host?: string; port?: number } }
+  | {
+      type: "config"
+      commandsDir: string
+      routesDir: string
+      /** 감시 대상 (§10). resources/ · prompts/ */
+      resourcesDir: string
+      promptsDir: string
+      server: { host?: string; port?: number }
+    }
   | { type: "ready"; port: number; commands: number }
   | { type: "error"; message: string }
 
@@ -38,16 +47,23 @@ async function main(): Promise<void> {
   const config = await loadConfig(cwd)
   const commandsDir = resolveCommandsDir(cwd, config)
   const routesDir = resolveRoutesDir(cwd, config)
+  const resourcesDir = resolveResourcesDir(cwd, config)
+  const promptsDir = resolvePromptsDir(cwd, config)
   await send({
     type: "config",
     commandsDir,
     routesDir,
+    resourcesDir,
+    promptsDir,
     server: {
       ...(config.server?.host !== undefined ? { host: config.server.host } : {}),
       ...(config.server?.port !== undefined ? { port: config.server.port } : {}),
     },
   })
-  const registry = withResources(await loadRegistry(commandsDir), await loadResourceSet(resolveResourcesDir(cwd, config)))
+  const registry = withPrompts(
+    withResources(await loadRegistry(commandsDir), await loadResourceSet(resourcesDir)),
+    await loadPromptSet(promptsDir),
+  )
   const routes = await loadRoutes(routesDir)
   const listener = createMcpHttpHandler({
     registry,

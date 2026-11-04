@@ -4,9 +4,10 @@ import { isBuiltin } from "node:module"
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
-import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
+import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
+import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
 import { collectRegistry } from "./registry.ts"
 import { collectResources, collectResourceSet, describeResource, resourceEntries } from "./resource.ts"
 import { collectRoutes } from "./route.ts"
@@ -110,6 +111,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const resourcesDir = resolveResourcesDir(cwd, config)
   const scannedResources = await collectResources(resourcesDir)
   const { resources, issues: resourceIssues } = collectResourceSet(scannedResources.inputs, basename(resourcesDir))
+  const promptsDir = resolvePromptsDir(cwd, config)
+  const scannedPrompts = await collectPrompts(promptsDir)
+  const { prompts, issues: promptIssues } = collectPromptSet(scannedPrompts.inputs, basename(promptsDir))
   const issues = [
     ...scanned.issues,
     ...registryIssues,
@@ -117,6 +121,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...customerCliIssues(config.cli, registry),
     ...scannedResources.issues,
     ...resourceIssues,
+    ...scannedPrompts.issues,
+    ...promptIssues,
     ...routes.issues,
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
@@ -137,6 +143,14 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     const name = `resources/${entry.file!.replace(/\.ts$/, "")}`
     input[name] = join(resourcesDir, entry.file!)
     resourceModuleOf.set(entry.uri, `${name}.js`)
+  }
+  // 프롬프트 = prompts/ 아래 소스 경로 그대로 (§12.3)
+  const promptList = [...prompts.values()]
+  const promptModuleOf = new Map<string, string>()
+  for (const entry of promptList) {
+    const name = `prompts/${entry.file!.replace(/\.ts$/, "")}`
+    input[name] = join(promptsDir, entry.file!)
+    promptModuleOf.set(entry.name, `${name}.js`)
   }
   for (const route of routes.routes) input[routeModuleName(route.file)] = join(routesDir, route.file)
   const hasConfig = existsSync(join(cwd, CONFIG_FILE))
@@ -200,7 +214,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   }
 
   const base = buildManifest(registry)
-  const hash = manifestHash(base.commands, { resources: resourceList.map((r) => r.uri) })
+  const hash = manifestHash(base.commands, {
+    resources: resourceList.map((r) => r.uri),
+    prompts: promptList.map((p) => ({ name: p.name, argsSchema: p.argsSchema })),
+  })
   const version = mextVersion()
   const manifest: BuildManifest = {
     schemaVersion: MANIFEST_SCHEMA_VERSION,
@@ -215,6 +232,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     commands: base.commands.map((c) => ({ ...c, module: moduleOf.get(c.id)! })),
     ...(resourceList.length > 0
       ? { resources: resourceList.map((r) => ({ ...describeResource(r), module: resourceModuleOf.get(r.uri)! })) }
+      : {}),
+    ...(promptList.length > 0
+      ? { prompts: promptList.map((p) => ({ ...describePrompt(p), module: promptModuleOf.get(p.name)! })) }
       : {}),
     ...(routes.routes.length > 0
       ? {

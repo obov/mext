@@ -13,6 +13,7 @@ export type BuildIssueCode =
   | "BUNDLE_FAILED"
   | "INVALID_CONFIG"
   | "INVALID_RESOURCE"
+  | "INVALID_PROMPT"
   | "ROUTE_CONFLICT"
   | "DUPLICATE_ROUTE"
   | "INVALID_ROUTE"

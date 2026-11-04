@@ -5,10 +5,19 @@ import type { AddressInfo } from "node:net"
 import { basename, dirname, extname, relative, resolve } from "node:path"
 import { Writable } from "node:stream"
 import { fileURLToPath } from "node:url"
-import { CONFIG_FILE, loadConfig, mcpStdioDeclarations, resolveCommandsDir, resolveLocalPrincipal, resolveResourcesDir } from "../config.ts"
+import {
+  CONFIG_FILE,
+  loadConfig,
+  mcpStdioDeclarations,
+  resolveCommandsDir,
+  resolveLocalPrincipal,
+  resolvePromptsDir,
+  resolveResourcesDir,
+} from "../config.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "../mcp/constants.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { redirectStdout, serveMcpStdio } from "../mcp/stdio.ts"
+import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRegistry } from "../scan.ts"
 import { acquireDevLock, releaseDevLock, updateDevLock, type DevLock } from "./dev-lock.ts"
@@ -92,9 +101,9 @@ async function stdio(io: CliIo): Promise<number> {
   try {
     const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
-    const registry = withResources(
-      await loadRegistry(resolveCommandsDir(io.cwd, config)),
-      await loadResourceSet(resolveResourcesDir(io.cwd, config)),
+    const registry = withPrompts(
+      withResources(await loadRegistry(resolveCommandsDir(io.cwd, config)), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
+      await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
     const principal = await resolveLocalPrincipal(config)
     const server = serveMcpStdio({
@@ -219,8 +228,8 @@ class DevSupervisor {
   /** 자식이 하나도 없을 때의 로드 오류 (요청에 구조화 오류로 응답) */
   private loadError: string | undefined
   private commandsDir: string
-  /** routes/ (선택, §12.4). 없으면 생성 감지만 */
-  private routesDir: string
+  /** routes/ · resources/ · prompts/ (선택, §10 · §12.3 · §12.4). 없으면 생성 감지만 */
+  private optionalDirs: readonly string[]
   private bound: { host: string; port: number } | undefined
   private warnedServerChange = false
   private seq = 0
@@ -234,7 +243,7 @@ class DevSupervisor {
     this.cwd = cwd
     this.log = log
     this.commandsDir = resolve(cwd, "commands")
-    this.routesDir = resolve(cwd, "routes")
+    this.optionalDirs = ["routes", "resources", "prompts"].map((name) => resolve(cwd, name))
   }
 
   /** 첫 자식 fork. 자식이 보고한 config.server (host · port) 반환. config 로드 실패 = undefined */
@@ -320,9 +329,10 @@ class DevSupervisor {
       this.warnedServerChange = true
       this.log("server.host / server.port changes in mext.config.ts apply after restarting mext dev")
     }
-    if (message.commandsDir !== this.commandsDir || message.routesDir !== this.routesDir) {
+    const optionalDirs = [message.routesDir, message.resourcesDir, message.promptsDir]
+    if (message.commandsDir !== this.commandsDir || optionalDirs.some((dir, i) => dir !== this.optionalDirs[i])) {
       this.commandsDir = message.commandsDir
-      this.routesDir = message.routesDir
+      this.optionalDirs = optionalDirs
       if (this.watchers.size > 0) this.watchFiles()
     }
   }
@@ -340,7 +350,7 @@ class DevSupervisor {
     this.flush()
     // commands/ 가 없던 상태에서 생겼으면 감시 시작
     if (this.watchers.size > 0 && !this.watchers.has(this.commandsDir)) this.watchFiles()
-    else if (this.watchers.size > 0 && !this.watchers.has(this.routesDir) && existsSync(this.routesDir)) this.watchFiles()
+    else if (this.watchers.size > 0 && this.optionalDirs.some((dir) => !this.watchers.has(dir) && existsSync(dir))) this.watchFiles()
   }
 
   private onLoadFailed(child: ServerChild, message: string): void {
@@ -462,16 +472,16 @@ class DevSupervisor {
 
   /* -------------------------------------------------------------- 파일 감시 */
 
-  /** commandsDir · routesDir (recursive) + 프로젝트 루트 (mext.config.ts · instrumentation.ts · 두 폴더 생성 · 삭제) */
+  /** commandsDir · routes · resources · prompts (recursive) + 프로젝트 루트 (mext.config.ts · instrumentation.ts · 폴더 생성 · 삭제) */
   watchFiles(): void {
     if (this.closing) return
     for (const w of this.watchers.values()) w.close()
     this.watchers.clear()
     const rootNames = new Set(DEV_WATCHED_ROOT_FILES)
     if (dirname(this.commandsDir) === this.cwd) rootNames.add(basename(this.commandsDir))
-    if (dirname(this.routesDir) === this.cwd) rootNames.add(basename(this.routesDir))
+    for (const dir of this.optionalDirs) if (dirname(dir) === this.cwd) rootNames.add(basename(dir))
     this.addWatcher(this.cwd, false, (name) => (rootNames.has(name) ? name : undefined))
-    for (const dir of new Set([this.commandsDir, this.routesDir])) {
+    for (const dir of new Set([this.commandsDir, ...this.optionalDirs])) {
       if (existsSync(dir)) this.addWatcher(dir, true, (name) => relative(this.cwd, resolve(dir, name)))
     }
   }

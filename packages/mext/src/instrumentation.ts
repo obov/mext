@@ -16,10 +16,12 @@ export const INSTRUMENTATION_FILE = "instrumentation.ts"
 export type Transport = "http" | "stdio" | "local"
 
 export interface CommandErrorInfo {
-  /** 정식 명령어 ID. 자원 핸들러 (read · list) 오류 = 자원 uri (템플릿 원문) */
+  /** 정식 명령어 ID. 자원 핸들러 (read · list · complete) 오류 = 자원 uri (템플릿 원문), 프롬프트 핸들러 오류 = 프롬프트 이름 */
   command: string
   /** 자원 핸들러 오류일 때 자원 uri (템플릿 원문, §12.3) */
   resource?: string
+  /** 프롬프트 핸들러 (render · complete) 오류일 때 프롬프트 이름 (§12.3) */
+  prompt?: string
   transport: Transport
   /** scopes · claims 는 넘기지 않는다 */
   principal: { id: string; kind: Principal["kind"] }
@@ -237,7 +239,7 @@ export async function reportCommandError(
   command: string,
   options: ObserveOptions,
   signal: AbortSignal | undefined,
-  extra: { resource?: string } = {},
+  extra: { resource?: string; prompt?: string } = {},
 ): Promise<void> {
   const hook = options.instrumentation?.onCommandError
   if (!hook || isDeclaredError(error) || signal?.aborted) return

@@ -2,6 +2,7 @@ import * as z from "zod"
 import { isCommand, type Command } from "./command.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment, parentNamespace, RESERVED_ROOT_SEGMENTS } from "./ids.ts"
+import type { PromptSet } from "./prompt.ts"
 import type { ResourceSet } from "./resource.ts"
 
 export type JsonSchema = Record<string, unknown>
@@ -64,6 +65,8 @@ export interface Registry {
   readonly namespaces: ReadonlyMap<string, NamespaceInfo>
   /** MCP 자원 (resources/, §12.3). 없음 = 기능 없음 (capability 미선언). 명령어 Map 과 별개 */
   readonly resources?: ResourceSet
+  /** MCP 프롬프트 (prompts/, §12.3). 없음 = 기능 없음 (capability 미선언). 이름 순 */
+  readonly prompts?: PromptSet
 }
 
 /** 명령어 목록에서 Registry 생성. ID · 별칭 · 스키마 규칙 위반은 MextBuildError */

@@ -9,6 +9,7 @@ import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
 import { createMcpFetchHandler, startMcpHttpServer, type McpFetchHandler, type McpHttpOptions } from "./mcp/http.ts"
 import { redirectStdout, serveMcpStdio } from "./mcp/stdio.ts"
 import { createLazyRegistry, type Registry } from "./registry.ts"
+import { createLazyPromptSet, isPrompt, type PromptSet } from "./prompt.ts"
 import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.ts"
 import type { RouteEntry, RouteModule } from "./route.ts"
 import { mextVersion } from "./version.ts"
@@ -201,11 +202,15 @@ export function routesFromManifest(manifest: BuildManifest, dir: string | URL, o
   }))
 }
 
-/** manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) · 자원 모듈 (resources[].module) 은 load() 에서 import */
+/**
+ * manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) · 자원 모듈 (resources[].module) ·
+ * 프롬프트 모듈 (prompts[].module) 은 load() 에서 import
+ */
 export function registryFromManifest(manifest: BuildManifest, dir: string | URL, options: LoadBuildOptions = {}): Registry {
   const base = dirUrl(dir)
   const importModule = options.importModule ?? ((href: string) => import(href))
   const resources = resourcesFromManifest(manifest, base, importModule)
+  const prompts = promptsFromManifest(manifest, base, importModule)
   const registry = createLazyRegistry({
     commands: manifest.commands.map((c) => ({
       id: c.id,
@@ -226,7 +231,26 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       ...manifest.namespaces,
     ],
   })
-  return resources ? { ...registry, resources } : registry
+  return { ...registry, ...(resources ? { resources } : {}), ...(prompts ? { prompts } : {}) }
+}
+
+/** manifest.prompts → lazy PromptSet. 없거나 비면 undefined (프롬프트 기능 없음) */
+function promptsFromManifest(
+  manifest: BuildManifest,
+  base: URL,
+  importModule: (href: string) => Promise<unknown>,
+): PromptSet | undefined {
+  if (!manifest.prompts || manifest.prompts.length === 0) return undefined
+  return createLazyPromptSet(
+    manifest.prompts.map(({ module, ...p }) => ({
+      ...p,
+      async load() {
+        const mod = (await importModule(new URL(module, base).href)) as { default?: unknown } | undefined
+        if (!isPrompt(mod?.default)) throw new Error(`${module}: default export is not a definePrompt result (prompt ${p.name})`)
+        return mod.default
+      },
+    })),
+  )
 }
 
 /** manifest.resources → lazy ResourceSet. 없거나 비면 undefined (자원 기능 없음) */
