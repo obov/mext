@@ -8,8 +8,12 @@
 ```text
 commands/**/*.ts ─► Scanner / Manifest ─► Command Registry ─┬─► CLI Adapter   mext run · myapp users get --id usr_123
                                                             └─► MCP Adapter   POST /mcp (Streamable HTTP)
-skills/  (선택. Registry 와 무관)
+resources/ · prompts/  (선택. MCP 전용, §12)
+routes/                (선택. HTTP 경로, §12.4)
+skills/                (선택. Registry 와 무관)
 ```
+
+기본은 stateless. 상태가 필요한 기능 (tasks · 자원 구독) 은 도입 프로젝트가 주입한 저장소로 켠다 (§12.1).
 
 ## 1. 용어
 
@@ -18,6 +22,10 @@ Command         실행 계약. 입력 스키마 · 핸들러 · 설명 · 안전
 Registry        스캔된 Command 의 집합. 어댑터의 유일한 입력
 Adapter         Registry 를 인터페이스로 노출 (CLI · MCP). 비즈니스 로직 없음
 Skill           에이전트용 작업 지침. 실행 어댑터 아님
+Resource        MCP 자원. URI 로 읽는 데이터 (resources/read). MCP 전용 (§12.3)
+Prompt          MCP 프롬프트 템플릿 (prompts/get). 고객이 골라 쓴다. Skill 과 별개 (§12.3)
+Route           MCP 엔드포인트 밖의 HTTP 경로 처리기. URL 모드 elicitation 의 연결 페이지 · callback 등 (§12.4)
+State           도입 프로젝트가 주입하는 저장소 (store) · 메시지 버스 (bus). 없으면 stateless (§12.1)
 도입 프로젝트   mext 를 의존성으로 설치해 자신의 CLI · MCP 서버를 만드는 프로젝트
 고객            도입 프로젝트가 배포한 CLI · MCP 서버를 쓰는 사용자 · 에이전트
 mext CLI        운영자 (도입 프로젝트 개발자) 도구. 로컬 실행 · 서버 실행 · 빌드 · 배포된 앱 원격 테스트
@@ -60,6 +68,9 @@ my-project/
 │   └── users/
 │       ├── _index.md            # 네임스페이스 설명 (선택)
 │       └── get.ts
+├── resources/                   # 선택. MCP 자원 (§12.3)
+├── prompts/                     # 선택. MCP 프롬프트 (§12.3)
+├── routes/                      # 선택. HTTP 경로 (§12.4)
 ├── skills/                      # 선택. Command 와 별개
 ├── instrumentation.ts           # 선택. OpenTelemetry 등록 (§11)
 ├── mext.config.ts
@@ -114,8 +125,9 @@ export default defineCommand({
 ```text
 description            필수. help · MCP 설명의 원본
 input                  필수. Zod 스키마. 검증 · CLI 플래그 · help · MCP inputSchema (JSON Schema 2020-12) 의 원본
-output                 선택. MCP outputSchema 의 원본
+output                 선택. MCP outputSchema 의 원본 (tools: "command", §12.2). 있으면 모든 어댑터가 반환값을 검증
 readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
+task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -131,6 +143,10 @@ ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에�
 ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (CLI 는 SIGINT 에서 스트림을 닫는다), CLI 로컬 = SIGINT, MCP stdio = notifications/cancelled
 ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
+                 kind = confirm (boolean) · input (schema 로 검증된 값) · url (boolean, §12.4)
+                 task 실행 중 = 재실행 없이 대기, tasks/update 로 답 수신 (§12.6)
+ctx.resourceUpdated(uri)
+                 자원 갱신 알림 (§12.5). 구독 없음 · 로컬 CLI 실행 = no-op
 ```
 
 구조화 오류
@@ -195,6 +211,8 @@ camelCase 키                  --kebab-case
 ```
 
 TTY 없는 CLI 에서 `ctx.ask()` = 즉시 오류. `--yes` 가 있으면 확인 요청을 승인으로 처리.
+url 요청 (§12.4) 에는 `--yes` 를 적용하지 않는다. 원격 실행에서 서버가 task 를 돌려주면 종료까지 대기 (§12.6).
+원격 실행은 서버의 도구 노출 방식 (§6) 에 맞춰 호출한다. 번들 형태 = manifest 의 `tools`, 범용 = server/discover `_meta["dev.mext/tools"]`.
 
 ## 5. CLI 어댑터
 
@@ -343,7 +361,7 @@ Registry 실행 · help · 노출 방식은 transport 에 의존하지 않는다
 transport
 
 ```text
-엔드포인트     POST /mcp 하나. GET · DELETE = 405
+엔드포인트     POST /mcp 하나. GET · DELETE = 405. 그 외 경로 = routes/ (§12.4), 없으면 404
 상태           stateless. initialize · 세션 없음. Mcp-Session-Id · Last-Event-ID 는 무시
 버전           요청 _meta 의 io.modelcontextprotocol/protocolVersion 으로 요청별 처리
                미지원 버전 = 400 + UnsupportedProtocolVersionError
@@ -352,6 +370,7 @@ discover       server/discover 구현
 응답           진행률 없는 요청 = application/json, 진행률 있는 요청 = text/event-stream (X-Accel-Buffering: no)
 취소           SSE 응답 스트림 종료 = 취소. ctx.signal abort, 이후 메시지 전송 없음
 목록           tools/list 에 ttlMs · cacheScope, 정렬 순서 고정
+서명 키        MRTR requestState 서명 = secret (§12.1). 다중 인스턴스 · 재시작을 넘는 재시도는 secret 공유가 필요
 ```
 
 보안
@@ -404,6 +423,7 @@ stdioEra       auto = 2026-07-28 · 2025 모두 (SDK serveStdio 판별). legacy 
 ```
 
 사용하지 않는 기능 = Roots · Sampling · Logging (2026-07-28 Deprecated). 로그는 stderr · OpenTelemetry (§11).
+그 외 2026-07-28 Active 기능 (resources · prompts · completion · subscriptions/listen · outputSchema · URL 모드 elicitation · tasks 확장) = §12.
 
 help 탐색. `command: "help"` + `args.target`.
 
@@ -421,13 +441,15 @@ help 를 거치지 않은 유효한 호출도 실행한다. 검증은 서버가 
 execute (기본)     도구 1개. 모든 명령어 · help
 split              query (readOnly 명령어 · help, readOnlyHint: true) + mutate (그 외, destructiveHint: true)
                    readOnly 아닌 명령어를 query 로 호출하면 PERMISSION_DENIED
+command            명령어 1개 = 도구 1개. 도구별 inputSchema · outputSchema · annotations (§12.2)
 ```
 
 노출 방식은 `mext.config.ts` 에서 고른다.
 dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
 
 2025-11-25 이하 클라이언트 요청은 SDK `isLegacyRequest` 로 판별해 stateless 로 응답한다.
-tasks 확장 미사용. 오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
+오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
+tasks 확장 조건 (§12.6) 이 맞으면 동기 응답 대신 task 로 실행한다.
 
 ## 7. Skill
 
@@ -443,7 +465,10 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 03-auth-confirm    login · 원격 CLI (mext run --url · myapp) 와 MCP 의 같은 auth · scopes 검사 · destructive 명령어 확인 (MRTR) · 고객 CLI 빌드
 04-long-running    ctx.progress · ctx.signal 취소 · instrumentation.ts (register · onCommandError)
 05-local-bin       cli.local 로컬 bin (사용자 PC 파일 처리) · CommandError · cli.errors · <bin> mcp serve
+06-resources       resources · prompts · completion · tools: "command" (outputSchema). stateless
+07-stateful        state (memoryState) · tasks · subscriptions/listen · URL 모드 elicitation · routes
 ```
+미구현: 06-resources · 07-stateful.
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
 모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.
@@ -473,7 +498,9 @@ mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 �
 `mext dev`
 
 ```text
-감시          commandsDir/** · mext.config.ts · instrumentation.ts (fs.watch recursive, debounce 100ms)
+감시          commandsDir/** · resourcesDir/** · promptsDir/** · routesDir/** · mext.config.ts · instrumentation.ts
+              (fs.watch recursive, debounce 100ms)
+state         재시작 = 새 자식의 새 state. memoryState 의 실행 중 task · 구독은 유지되지 않는다
 재시작        변경 시 서버 자식 프로세스 교체. ESM 모듈 캐시 무효화 대신 프로세스 교체
 소켓          부모가 listen 소켓 · HTTP 연결 유지, 요청마다 현재 자식으로 중계. 재시작 중 연결 거부 없음
 재시작 중     새 자식 준비까지 요청 대기 후 새 자식이 처리. 진행 중 요청은 이전 자식이 끝까지 처리 후 종료
@@ -486,12 +513,17 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 
 ```text
 .mext/
-├── manifest.json        schemaVersion · mextVersion · buildId · manifestHash · namespaces · commands (+ 모듈 경로)
+├── manifest.json        schemaVersion · mextVersion · buildId · manifestHash · tools · namespaces · commands
+│                        · resources · prompts · routes (+ 모듈 경로)
 ├── server.js            운영 엔트리. node .mext/server.js [--stdio] = mext start. PORT · HOST 환경변수
-├── handler.js           export default { fetch(request) } (Web Request → Response). 다른 런타임 · 플랫폼 연결용
+├── handler.js           export default { fetch(request, ...rest) } (Web Request → Response). 다른 런타임 · 플랫폼 연결용
+│                        rest 중 waitUntil 함수를 가진 객체 = 응답 후 실행 유지 수단 (tasks, §12.6)
 ├── config.js            mext.config.ts 번들
 ├── instrumentation.js   instrumentation.ts 가 있을 때
 ├── commands/**/*.js     명령어별 모듈. 실행 시 해당 모듈만 import
+├── resources/**/*.js    자원 · 프롬프트 · 경로 모듈 (같은 방식, §12)
+├── prompts/**/*.js
+├── routes/**/*.js
 ├── chunks/              공유 코드
 ├── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때, §5)
 ├── bin.js               로컬 bin (cli.local 일 때 cli/ 대신, §5)
@@ -516,3 +548,249 @@ export function onCommandError(error, info) {} // 핸들러 오류. info = { com
 register 는 설정 · 명령어 모듈 import 전에 await. 핸들러 오류 = 핸들러가 던진 MextError · CommandError 외 예외 (응답 `EXECUTION_ERROR`). 검증 · 권한 등 MextError · 취소 · MRTR 입력 대기는 보고하지 않는다. onCommandError 는 응답 전에 await, 그 자체의 예외는 stderr 출력만 (응답 불변).
 span = `@opentelemetry/api` (선택 peer) 가 있으면 명령어 실행마다 `mext.command <id>`. 속성 `mext.command.id` · `mext.transport` (http · stdio · local) · `mext.principal.kind`. 인자 · 결과 · 토큰은 기록하지 않는다. 없으면 no-op. OpenTelemetry SDK 설정은 `register()` 에서 도입 프로젝트가 한다.
 실패 span = status ERROR + `mext.error.code` (MextError · CommandError code · `EXECUTION_ERROR`). exception 이벤트는 핸들러 오류만. MCP `params._meta` 의 `traceparent` · `tracestate` = 부모 trace context (등록된 propagator 로 해석).
+
+## 12. 상태 · MCP 확장 기능
+
+기준: MCP 2026-07-28 의 Active 기능 전부. Deprecated (Roots · Sampling · Logging) 는 제외 (§6).
+
+```text
+기능                        필요 조건                                  조건 없음
+tools · MRTR (form · url)   없음. 다중 인스턴스 = secret 공유          -
+resources · prompts         resources/ · prompts/ 파일                capability 미선언
+completion                  complete 를 가진 프롬프트 · 자원 템플릿     capability 미선언
+outputSchema                tools: "command" + output                 미선언
+subscriptions/listen        없음                                      -
+  resourceSubscriptions     state + subscribe: true 자원              ack 에서 제외
+tasks 확장                  state.store + task 명령어                 동기 실행 (progress keepalive)
+```
+
+resources · prompts · completion · routes = MCP · HTTP 전용. CLI 에는 노출하지 않는다.
+
+### 12.1 상태 (State)
+
+```text
+기본       stateless. 서버 메모리 · 저장소 없이 어느 인스턴스든 같은 요청에 같은 응답
+           다중 인스턴스 · 재시작 = secret 공유만 필요
+stateful   mext.config.ts 의 state 에 도입 프로젝트가 만든 store · bus 를 주입
+           mext 는 인터페이스와 memoryState() (단일 프로세스용) 만 제공. Redis · DB 어댑터는 도입 프로젝트가 구현
+           mext 는 저장소 패키지에 의존하지 않는다
+```
+
+```ts
+// mext.config.ts
+secret: process.env.APP_SECRET,               // 선택. 32바이트 이상
+state: memoryState(),                         // 단일 프로세스 (dev · stdio · 인스턴스 1개)
+state: { store: redisStore, bus: redisBus },  // 다중 인스턴스 (도입 프로젝트 구현)
+```
+
+```ts
+interface MextStore {
+  get(key: string): Promise<string | undefined>
+  set(key: string, value: string, options: { ttlMs: number }): Promise<void>   // ttlMs 후 만료
+  delete(key: string): Promise<void>
+}
+
+interface MextBus {   // 선택
+  publish(channel: string, message: string): Promise<void>
+  subscribe(channel: string, onMessage: (message: string) => void): Promise<() => Promise<void>>   // 반환 = 해제
+}
+```
+
+```text
+secret      config.secret > MEXT_SECRET 환경변수 > 프로세스별 임의 키. 용도 = MRTR requestState 서명
+            mext start (HTTP) 에서 임의 키 = 시작 시 stderr 경고 1줄 (다중 인스턴스 · 재시작 시 2번째 이후 ask 재시도 실패)
+값          문자열. mext 가 JSON 직렬화. 키 접두 "mext:" (도입 프로젝트 키와 분리)
+동시성      키마다 writer 하나 (task 상태 = 실행 프로세스, 답 · 취소 = 요청을 받은 프로세스). compare-and-set 불필요
+bus 없음    인스턴스 간 즉시 전달 대신 store 폴링 (1초). resourceSubscriptions = 같은 프로세스 스트림만
+검증        state 형식 (store 의 get · set · delete, bus 의 publish · subscribe 함수) = 설정 로드 시 검사, 틀리면 설정 오류
+store 예외  그 요청 실패 (JSON-RPC -32603) + stderr 1줄
+```
+
+미구현: 12.1 전체.
+
+### 12.2 명령어별 도구 (outputSchema)
+
+`tools: "command"` = 명령어 1개 = 도구 1개.
+
+```text
+도구 이름      명령어 ID (users.get). 별칭은 도구가 아님
+inputSchema    input 의 JSON Schema 2020-12
+outputSchema   output 이 있을 때. structuredContent = 핸들러 반환값
+annotations    title · readOnlyHint · destructiveHint 를 명령어별로 (dispatcher 와 같은 계산)
+help           도구 없음. tools/list 가 목록 · 스키마 · 설명
+x-mcp-header   없음 (도구 이름이 Mcp-Name 으로 전달)
+output 검증    output 이 있으면 모든 어댑터 · 노출 방식에서 반환값 safeParse. 실패 = EXECUTION_ERROR (onCommandError 보고)
+               오류 결과 (isError) 는 검증하지 않는다
+CLI 원격       도구 이름 = 명령어 ID 로 호출. help · 플래그 파싱 = 번들 manifest 또는 tools/list
+manifest       tools (노출 방식) 기록. server/discover _meta["dev.mext/tools"] 로 전달
+```
+
+미구현: 12.2 전체.
+
+### 12.3 Resources · Prompts · Completion
+
+파일 규칙
+
+```text
+resources/**/*.ts   파일 하나 = 자원 하나 (defineResource). 식별자 = uri. 폴더 = 정리용
+prompts/**/*.ts     파일 하나 = 프롬프트 하나 (definePrompt). 이름 = 점 구분 경로 (prompts/github/review.ts → github.review)
+공통               private · 제외 · kebab-case 세그먼트 · 최상위 부수효과 금지 = §3 과 같음
+폴더 설정          resourcesDir · promptsDir. 기본 "resources" · "prompts". 폴더 없음 = 기능 없음
+중복               같은 uri · 같은 템플릿 · 같은 프롬프트 이름 = 빌드 오류
+```
+
+```ts
+// resources/users/profile.ts
+import { defineResource } from "@obov/mext"
+
+export default defineResource({
+  uri: "users://{id}/profile",          // 고정 URI 또는 RFC 6570 level 1 템플릿 ({var})
+  title: "User profile",                // 선택
+  description: "User profile as JSON",
+  mimeType: "application/json",         // 선택
+  scopes: ["users:read"],               // 선택. 명령어 scopes 와 같은 검사
+  subscribe: true,                      // 선택. resourceSubscriptions 대상 (§12.5)
+  list: async (ctx) => [{ uri: "users://usr_1/profile", name: "usr_1" }],   // 선택. 템플릿의 구체 URI → resources/list
+  complete: { id: async (value, ctx) => ["usr_1", "usr_2"] },               // 선택. completion/complete
+  async read({ id }, ctx) {
+    return ctx.app.db.users.findById(id)
+  },
+})
+```
+
+```ts
+// prompts/github/review.ts → github.review
+import { z } from "zod"
+import { definePrompt } from "@obov/mext"
+
+export default definePrompt({
+  title: "Review PR",                   // 선택
+  description: "Review a pull request",
+  args: z.object({ pr: z.string().describe("PR number"), focus: z.string().optional() }),   // 문자열 필드만
+  complete: { pr: async (value, ctx) => ["101", "102"] },   // 선택
+  scopes: ["repo:read"],                // 선택
+  async render({ pr, focus }, ctx) {
+    return `Review PR #${pr}${focus ? ` focusing on ${focus}` : ""}`
+  },
+})
+```
+
+```text
+ctx                 principal · signal · app (ask · progress 없음). complete 의 ctx 는 + arguments (이미 정한 다른 인자)
+read 반환           string = text · Uint8Array = blob (base64) · 그 외 = JSON text (mimeType 기본 application/json)
+resources/list      고정 URI 자원 + list 결과. 정렬 = uri. scopes 없는 자원 제외
+templates/list      템플릿 자원. 정렬 = uriTemplate
+read 매칭           고정 URI 우선, 다음 템플릿 (리터럴 문자 수가 많은 순, 같으면 파일 경로 순). 변수 = 비어 있지 않은 "/" 없는 문자열
+render 반환         string = user 메시지 1개 · PromptMessage[] = 그대로
+prompts/get 인자    args safeParse. 실패 = -32602 + data INVALID_ARGUMENT 본문
+prompt arguments    args 의 필드 → name · description (.describe) · required. 문자열 아닌 필드 = 빌드 오류
+completion          ref/prompt = args 키, ref/resource = 템플릿 변수. 결과 앞 100개 + total · hasMore. 없는 키 = 빈 결과
+오류                없는 자원 · 프롬프트 = -32602. scopes 부족 = -32001 + data PERMISSION_DENIED 본문
+                    핸들러 예외 = -32603 (MextError · CommandError = -32000 + data 본문). onCommandError 보고 규칙 = §11
+캐시               resources/list · templates/list · prompts/list = tools/list 와 같은 ttlMs · cacheScope
+                    resources/read = ttlMs 0 · cacheScope private
+capability          resources { subscribe (12.5 조건), listChanged: false } · prompts { listChanged: false } · completions
+manifestHash        자원 uri · 프롬프트 이름 · 스키마 포함
+transport           HTTP · stdio 모두. Mcp-Name = uri · 프롬프트 이름 (§6 헤더 검증)
+관측                span = mext.resource <uri 템플릿> · mext.prompt <이름>
+```
+
+Skill (`skills/`) 과 Prompt 는 별개. Skill = 에이전트 작업 지침 파일, Prompt = 고객이 MCP 클라이언트에서 고르는 템플릿.
+
+미구현: 12.3 전체.
+
+### 12.4 URL 모드 elicitation · Routes
+
+`ctx.ask({ kind: "url", message, url })` → `Promise<boolean>`.
+
+```text
+용도          제3자 인가 (OAuth) · API 키 · 결제처럼 MCP 클라이언트를 거치면 안 되는 입력
+              mext 앱 자체 로그인은 대상 아님 (MCP authorization = login, §5). MCP 사양 MUST NOT
+MCP           elicitation/create mode url. 요청 clientCapabilities.elicitation.url 미선언 = INPUT_UNAVAILABLE
+반환          accept = true (URL 열기에 동의. 완료 의미 아님) · decline · cancel = false
+완료 확인     결과는 핸들러가 직접 확인 (도입 프로젝트 저장소). MRTR 은 라운드마다 재실행하므로
+              "저장소 조회 → 없으면 ask → 다시 조회" 순서로 쓴다
+url           http(s) 절대 URL. 아니면 TypeError (핸들러 버그 = EXECUTION_ERROR)
+CLI           TTY = message · 전체 URL 출력 → 확인 [Y/n] → 브라우저 열기 (login 과 같은 판정, §5) → Enter 대기 → true
+              TTY 없음 · --json = INPUT_UNAVAILABLE (details.url). --yes 는 적용하지 않는다
+```
+
+```ts
+const token = await ctx.app.tokens.get(ctx.principal.id, "github")
+if (!token) {
+  await ctx.ask({ kind: "url", message: "Connect GitHub", url: `${base}/connect/github` })
+  if (!(await ctx.app.tokens.get(ctx.principal.id, "github"))) throw new CommandError("NOT_CONNECTED", "GitHub not connected")
+}
+```
+
+Routes = MCP 엔드포인트 밖 HTTP 경로. URL 모드의 연결 페이지 · OAuth callback · 웹훅용.
+
+```text
+routes/**/*.ts   파일 경로 = URL 경로. routes/connect/github.ts → /connect/github. index.ts = 폴더 경로
+                 [name] 세그먼트 = 동적 (ctx.params.name). 그 외 = §3 의 private · 제외 · kebab-case
+export           GET · POST · PUT · PATCH · DELETE 함수 = (request: Request, ctx) => Response | Promise<Response>
+                 export 없는 메서드 = 405. HEAD = GET 의 본문 제거
+ctx              params · app · signal · resourceUpdated(uri). principal 없음
+인증             mext 가 하지 않음. 브라우저 세션 · 웹훅 서명 · URL 모드 사용자 일치 확인 (MCP 사양 MUST) = 도입 프로젝트
+충돌             MCP 엔드포인트 경로 · /.well-known/oauth-protected-resource* · 같은 경로 = 빌드 오류
+적용             HTTP (dev · start · server.js · handler.js). stdio · CLI 없음. Origin 검사 대상 아님
+폴더 설정         routesDir. 기본 "routes"
+예외             = 500 + stderr. onCommandError 미보고
+```
+
+미구현: 12.4 전체.
+
+### 12.5 subscriptions/listen
+
+```text
+요청            subscriptions/listen. HTTP = 응답 SSE 스트림 유지 (15초마다 keepalive 주석 ":"). stdio = 같은 채널
+ack             첫 메시지 notifications/subscriptions/acknowledged. notifications = 아래 조건을 통과한 부분만
+listChanged     toolsListChanged · promptsListChanged · resourcesListChanged = ack 에서 제외 (목록은 빌드 시 고정)
+resourceSubscriptions
+                ack 포함 조건 = state 설정 + URI 가 subscribe: true 자원 (고정 · 템플릿 매칭) + scopes 보유
+갱신            ctx.resourceUpdated(uri) (명령어 · route ctx) → notifications/resources/updated
+                bus 있음 = 채널 "mext:resource-updated" 로 모든 인스턴스, 없음 = 같은 프로세스 스트림만
+종료            클라이언트가 닫음 (HTTP 스트림 종료 · stdio notifications/cancelled) · 서버 종료 = 완료 result 후 닫음
+notifications/tasks   미지원 (task 상태는 폴링)
+```
+
+미구현: 12.5 전체.
+
+### 12.6 Tasks 확장 (io.modelcontextprotocol/tasks)
+
+```ts
+export default defineCommand({
+  description: "Deploy an environment",
+  input: z.object({ env: z.string() }),
+  task: true,                     // 또는 { ttlMs: 86_400_000 }. 기본 ttlMs 3_600_000
+  async execute({ env }, ctx) { /* … */ },
+})
+```
+
+```text
+선언            server/discover capabilities.extensions["io.modelcontextprotocol/tasks"] = state.store + task 명령어 존재
+                handler.js = 요청에 waitUntil 이 있을 때만 (§10)
+생성 조건        task 명령어 + 선언 조건 + 요청 clientCapabilities.extensions["io.modelcontextprotocol/tasks"]
+                하나라도 없으면 동기 실행 (지금과 같음)
+생성 시점        입력 검증 · 권한 검사 · requiresConfirmation 확인 (MRTR) 통과 후. 그 전 실패 = 동기 응답
+응답            CreateTaskResult (resultType "task" · taskId · status working · ttlMs · pollIntervalMs 2000). store 기록 후 응답
+taskId          임의 128비트 base64url. principal 에 묶임. 다른 principal 의 조회 = 없는 task 와 같은 오류 (-32602)
+실행            요청을 받은 프로세스가 응답 후 계속 실행 (HTTP 응답 = application/json)
+결과            completed + result = 같은 요청의 동기 tools/call 결과 (MextError · CommandError = isError 결과 포함)
+                failed + error = 실행 프로세스 유실 (TASK_LOST) 같은 프로토콜 오류만
+heartbeat       실행 프로세스가 10초마다 갱신. 30초 넘게 없으면 tasks/get = failed (TASK_LOST)
+ctx.ask         재실행 없이 대기. status input_required + inputRequests 기록 → tasks/update 답으로 resolve
+                답 수신 = bus (없으면 store 1초 폴링)
+tasks/update    답 기록 후 빈 result. 모르는 키 · 이미 답한 키 무시
+tasks/cancel    취소 기록 후 빈 result → 실행 프로세스 ctx.signal abort → cancelled. 핸들러가 끝까지 가면 그 결과
+ctx.progress    statusMessage 갱신 (message, 없으면 "progress/total")
+ttl             종료 후 ttlMs 동안 tasks/get, 이후 없는 task
+종료 신호        SIGTERM · SIGINT = 실행 중 task 취소 → cancelled 기록 (cleanup 상한 5초)
+관측            span = task 실행 전체. onCommandError 규칙 = §11
+CLI 원격         tasks 확장 선언. task 응답 = 종료까지 tasks/get 폴링 (pollIntervalMs). 진행 표시 = statusMessage
+                input_required = 동기 MRTR 과 같은 프롬프트 → tasks/update. SIGINT = tasks/cancel 후 exit 130
+                출력 · exit code = 동기 실행과 같음
+CLI 로컬         task 무관 (동기 실행)
+```
+
+미구현: 12.6 전체.
