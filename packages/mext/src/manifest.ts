@@ -24,6 +24,8 @@ export interface ManifestCommand {
   /** JSON Schema 2020-12 */
   inputSchema: JsonSchema
   outputSchema?: JsonSchema
+  /** task 명령어 (§12.6). 없음 = 동기 명령어 */
+  task?: { ttlMs: number }
 }
 
 export interface ManifestNamespace {
@@ -59,6 +61,7 @@ export function describeCommand(entry: RegisteredCommand): ManifestCommand {
   }
   if (entry.file !== undefined) out.file = entry.file
   if (entry.outputSchema !== undefined) out.outputSchema = entry.outputSchema
+  if (c.task !== undefined) out.task = { ttlMs: c.task.ttlMs }
   return out
 }
 
@@ -143,7 +146,7 @@ export interface BuildManifestRoute {
 /**
  * 명령어 계약의 지문: ID · 별칭 · positional · 입력 스키마 · 안전성 메타데이터 (readOnly · destructive ·
  * requiresConfirmation · scopes) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
- * 설명 · examples · outputSchema · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
+ * 설명 · examples · outputSchema · task · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
  * extra.resources = 자원 uri (고정 URI · 템플릿 원문, §12.3), extra.prompts = 프롬프트 이름 · args JSON Schema (§12.3).
  * 둘 다 없거나 비면 명령어만의 값과 같다.
  * 빌드 manifest · 서버 (_meta["dev.mext/manifestHash"]) · 클라이언트가 같은 함수로 계산한다

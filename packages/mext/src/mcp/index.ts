@@ -6,6 +6,7 @@ export {
   errorResult,
   EXECUTION_ERROR,
   findDispatcherTool,
+  valueResult,
 } from "./dispatch.ts"
 export type {
   DispatcherAnnotations,
@@ -35,7 +36,7 @@ export {
   registryManifestHash,
   TOOLS_LIST_CACHE,
 } from "./server.ts"
-export type { McpCoreOptions } from "./server.ts"
+export type { McpCoreOptions, MextServerFactory } from "./server.ts"
 export {
   createMcpFetchHandler,
   createMcpHttpHandler,
@@ -44,7 +45,7 @@ export {
   PROTECTED_RESOURCE_METADATA_PATH,
   startMcpHttpServer,
 } from "./http.ts"
-export type { McpAuthRequest, McpFetchHandler, McpHttpListener, McpHttpOptions, McpHttpServer, OAuthResourceOptions } from "./http.ts"
+export type { McpAuthRequest, McpFetchContext, McpFetchHandler, McpHttpListener, McpHttpOptions, McpHttpServer, OAuthResourceOptions } from "./http.ts"
 export { DECLARED_ERROR_RPC_CODE, installResourceHandlers, PERMISSION_DENIED_RPC_CODE, RESOURCE_READ_CACHE } from "./resources.ts"
 export type { ResourceHandlerOptions } from "./resources.ts"
 export {
@@ -63,6 +64,7 @@ export { redirectStdout, serveMcpStdio } from "./stdio.ts"
 export type { McpStdioOptions, McpStdioServer, StdoutRedirect } from "./stdio.ts"
 export {
   ASK_KEY_PREFIX,
+  askAnswer,
   CONFIRM_REQUESTED_SCHEMA,
   createAskSession,
   createRequestStateSigner,
@@ -73,9 +75,30 @@ export type {
   AskSession,
   ElicitationModes,
   ElicitationRequest,
+  ElicitResultValue,
   InputRequiredResult,
   InputRound,
   RequestStateBinding,
   RequestStateSigner,
   RequestStateSignerOptions,
 } from "./mrtr.ts"
+export {
+  createTaskRuntime,
+  declaresTasks,
+  hasTaskCommands,
+  installTaskHandlers,
+  requestsTask,
+  TASK_LOST,
+  TASK_TIMING,
+  TASKS_EXTENSION,
+} from "./tasks.ts"
+export type {
+  CreateTaskResult,
+  TaskRequest,
+  TaskRequestOptions,
+  TaskRuntime,
+  TaskRuntimeOptions,
+  TaskStatus,
+  TaskTiming,
+  TaskView,
+} from "./tasks.ts"

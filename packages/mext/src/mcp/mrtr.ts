@@ -151,10 +151,7 @@ export function createAskSession(
       throw signal
     }
     used[key] = answers[key]
-    if (request.kind === "confirm") return response.action === "accept" && response.content?.confirm === true
-    if (request.kind === "url") return response.action === "accept"
-    if (response.action !== "accept") throw inputDeclined(request.command, "input")
-    return response.content ?? {}
+    return askAnswer(request, response)
   }
   return { ask, pending, used, signal: controller.signal }
 }
@@ -174,15 +171,33 @@ export function inputRequiredResult(
   return result
 }
 
+/**
+ * elicitation 결과 → ctx.ask 반환값 (MRTR · task 공통). confirm = accept + content.confirm === true,
+ * url = accept, input = accept 의 content (그 외 = INPUT_DECLINED)
+ */
+export function askAnswer(request: AskHandlerRequest, response: ElicitResultValue): unknown {
+  if (request.kind === "confirm") return response.action === "accept" && response.content?.confirm === true
+  if (request.kind === "url") return response.action === "accept"
+  if (response.action !== "accept") throw inputDeclined(request.command, "input")
+  return response.content ?? {}
+}
+
+/** elicitation 결과 (inputResponses 의 값) */
+export interface ElicitResultValue {
+  action: "accept" | "decline" | "cancel"
+  content?: Record<string, unknown>
+}
+
 /** elicitation 결과 형태 (action) 만 답으로 인정. 그 외 = 답 없음 → 다시 요청 */
-function elicitResult(value: unknown): { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> } | undefined {
+export function elicitResult(value: unknown): ElicitResultValue | undefined {
   if (!isPlainObject(value)) return undefined
   const { action, content } = value
   if (action !== "accept" && action !== "decline" && action !== "cancel") return undefined
   return isPlainObject(content) ? { action, content } : { action }
 }
 
-function elicitation(request: AskHandlerRequest): ElicitationRequest {
+/** ctx.ask 요청 → 임베드 elicitation/create (MRTR inputRequests · task inputRequests 공통) */
+export function elicitation(request: AskHandlerRequest): ElicitationRequest {
   if (request.kind === "url") {
     const params = { mode: "url" as const, message: request.message, url: request.url, elicitationId: randomUUID() }
     return { method: "elicitation/create", params }
@@ -192,7 +207,7 @@ function elicitation(request: AskHandlerRequest): ElicitationRequest {
 }
 
 /** 클라이언트가 선언하지 않은 mode 의 ask */
-function modeUnavailable(request: AskHandlerRequest): MextError<"INPUT_UNAVAILABLE"> {
+export function modeUnavailable(request: AskHandlerRequest): MextError<"INPUT_UNAVAILABLE"> {
   const mode = request.kind === "url" ? "url" : "form"
   return new MextError(
     "INPUT_UNAVAILABLE",

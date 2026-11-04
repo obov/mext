@@ -13,6 +13,7 @@ import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "./server.ts"
 import type { MextState } from "../state.ts"
 import { bridgeResourceUpdates, narrowListenRequest, resourceUpdatedFn, trackBody } from "./subscriptions.ts"
+import { hasTaskCommands, requestsTask } from "./tasks.ts"
 
 /** 요청 본문 상한 (SDK 기본과 같음) */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -68,6 +69,15 @@ export interface McpHttpOptions {
   routes?: readonly RouteEntry[]
   /** 주입 state (§12.1). 자원 구독 · ctx.resourceUpdated (§12.5) */
   state?: MextState
+  /** McpCoreOptions.taskTiming (테스트) */
+  taskTiming?: McpCoreOptions["taskTiming"]
+  /** McpCoreOptions.taskExecution. handler.js = "waitUntil" */
+  taskExecution?: McpCoreOptions["taskExecution"]
+}
+
+/** fetch 의 두 번째 인자. waitUntil = 응답 후 실행 유지 (handler.js 플랫폼, tasks §10) */
+export interface McpFetchContext {
+  waitUntil?: (promise: Promise<unknown>) => void
 }
 
 export interface OAuthResourceOptions {
@@ -90,9 +100,9 @@ export type McpHttpListener = ((req: IncomingMessage, res: ServerResponse) => vo
 
 /** Web 표준 (Request → Response) MCP 처리기. handler.js · 다른 런타임 · node:http 어댑터가 공유 */
 export interface McpFetchHandler {
-  /** 거부하지 않는다 (내부 오류 = 500 JSON-RPC 오류). request.signal abort = 핸들러 ctx.signal abort */
-  fetch(request: Request): Promise<Response>
-  /** SDK handler 정리 (subscriptions/listen 스트림 = 완료 result 후 닫음) */
+  /** 거부하지 않는다 (내부 오류 = 500 JSON-RPC 오류). request.signal abort = 핸들러 ctx.signal abort (task 제외) */
+  fetch(request: Request, context?: McpFetchContext): Promise<Response>
+  /** SDK handler 정리 (subscriptions/listen 스트림 = 완료 result 후 닫음) · 실행 중 task 취소 (상한 5초) */
   close(): Promise<void>
   /** 열린 subscriptions/listen 스트림을 완료 result 후 닫는다. 소비자가 끝까지 읽으면 resolve (상한 1초) */
   closeSubscriptions(): Promise<void>
@@ -123,8 +133,11 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
     ...(options.state ? { state: options.state } : {}),
+    ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
+    ...(options.taskExecution ? { taskExecution: options.taskExecution } : {}),
     transport: "http",
   })
+  const tasks = options.state?.store !== undefined && hasTaskCommands(options.registry)
   const report = reporter(options.onerror)
   const sdkOptions = options.onerror ? { onerror: report } : {}
   // subscriptions/listen (§12.5) = 전용 SDK handler (ack · 15초 keepalive · 완료 result). 갱신 = state 허브 → SDK bus
@@ -139,7 +152,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
   const allowedOrigins = options.server?.allowedOrigins
 
-  const handle = async (request: Request): Promise<Response> => {
+  const handle = async (request: Request, context: McpFetchContext | undefined): Promise<Response> => {
     const url = new URL(request.url)
     const oauth = options.oauth
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
@@ -193,17 +206,19 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
       void done.then(() => listenBodies.delete(done))
       return response
     }
-    const handler: McpHttpHandler = !legacy && hasProgressToken(parsedBody) ? sseHandler : jsonHandler
+    // task 가 될 수 있는 tools/call = application/json (CreateTaskResult, §12.6)
+    const sse = !legacy && hasProgressToken(parsedBody) && !(tasks && requestsTask(options.registry, parsedBody))
+    const handler: McpHttpHandler = sse ? sseHandler : jsonHandler
     return handler.fetch(sdkRequest, {
-      authInfo: principalAuthInfo(principal),
+      authInfo: principalAuthInfo(principal, context?.waitUntil),
       ...(parsedBody !== undefined ? { parsedBody } : {}),
     })
   }
 
   return {
-    async fetch(request) {
+    async fetch(request, context) {
       try {
-        return await handle(request)
+        return await handle(request, context)
       } catch (error) {
         report(error)
         return jsonResponse(500, rpcError(-32_603, "Internal server error"))
@@ -213,7 +228,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     async close() {
       unbridge()
       await closeSubscriptions()
-      await Promise.all([listenHandler.close(), jsonHandler.close(), sseHandler.close()])
+      await Promise.all([listenHandler.close(), jsonHandler.close(), sseHandler.close(), factory.close()])
     },
   }
 

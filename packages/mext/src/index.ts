@@ -1,6 +1,6 @@
 export { VERSION } from "./version.ts"
 
-export { defineCommand, isCommand } from "./command.ts"
+export { DEFAULT_TASK_TTL_MS, defineCommand, isCommand } from "./command.ts"
 export type {
   Ask,
   AskRequest,
@@ -12,6 +12,7 @@ export type {
   InputSchema,
   MextApp,
   ProgressUpdate,
+  TaskOptions,
   UrlRequest,
 } from "./command.ts"
 export {
@@ -85,7 +86,7 @@ export {
 } from "./errors.ts"
 export type { ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
 export { authorize, confirmationMessage, createContext, findCommand, invalidArgument, invoke, OutputValidationError, parseInput } from "./invoke.ts"
-export type { AskHandler, AskHandlerRequest, InvokeOptions, InvokeResult } from "./invoke.ts"
+export type { AskHandler, AskHandlerRequest, DetachedExecution, InvokeOptions, InvokeResult } from "./invoke.ts"
 export {
   findInstrumentation,
   INSTRUMENTATION_FILE,

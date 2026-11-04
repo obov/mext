@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto"
 import {
   CLIENT_CAPABILITIES_META_KEY,
   McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
   type AuthInfo,
   type CallToolResult,
   type InputRequiredResult,
@@ -24,6 +27,7 @@ import { installCompletionHandler, installPromptHandlers } from "./prompts.ts"
 import { installResourceHandlers, RESOURCE_READ_CACHE } from "./resources.ts"
 import { installSubscriptions, resourceUpdatedFn } from "./subscriptions.ts"
 import type { MextState } from "../state.ts"
+import { createTaskRuntime, declaresTasks, hasTaskCommands, installTaskHandlers, type TaskRuntime, type TaskTiming } from "./tasks.ts"
 
 type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof McpServer>[1]>["capabilities"]>
 
@@ -79,13 +83,23 @@ export interface McpCoreOptions {
   state?: MextState
   /** 응답에 영향 없는 오류 보고 (state.bus 구독 실패) */
   onerror?: (error: Error) => void
+  /** task 시간 간격 (테스트). 기본 TASK_TIMING */
+  taskTiming?: Partial<TaskTiming>
+  /**
+   * task 실행 유지 수단. process (기본) = 이 프로세스가 응답 후 계속 실행 (node 서버 · stdio),
+   * waitUntil = 요청이 waitUntil 을 넘긴 경우만 task (handler.js, §10). 없으면 확장 미선언 · 동기 실행
+   */
+  taskExecution?: "process" | "waitUntil"
 }
+
+/** createMcpServerFactory 결과. close = 실행 중 task 취소 · cancelled 기록 (상한 5초, §12.6) */
+export type MextServerFactory = McpServerFactory & { close(): Promise<void> }
 
 /**
  * Registry → MCP 서버 factory (SDK McpServerFactory). 요청 (HTTP) · 연결 (stdio) 마다 새 McpServer.
  * HTTP 의 createMcpHandler 와 stdio 의 serveStdio 가 같은 factory 를 쓴다.
  */
-export function createMcpServerFactory(options: McpCoreOptions): McpServerFactory {
+export function createMcpServerFactory(options: McpCoreOptions): MextServerFactory {
   const tools = dispatcherTools(options.registry, options.tools ?? "execute")
   const getApp = memoizeApp(options.app)
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
@@ -98,8 +112,15 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
     ...(experimental && Object.keys(experimental).length > 0 ? { experimental: { ...experimental } } : {}),
     tools: { listChanged: false },
   } as ServerCapabilities
-  return (requestContext) => {
+  const tasks =
+    options.state?.store && hasTaskCommands(options.registry)
+      ? createTaskRuntime({ state: options.state, meta, ...(options.taskTiming ? { timing: options.taskTiming } : {}) })
+      : undefined
+  const factory = (requestContext: McpRequestContext): McpServer => {
     const principal = resolvePrincipal(options.principal, requestContext)
+    const waitUntil = waitUntilFromAuthInfo(requestContext.authInfo)
+    // 생성 가능 = runtime + (process 실행 또는 요청의 waitUntil)
+    const taskCreation = tasks && (options.taskExecution !== "waitUntil" || waitUntil) ? { runtime: tasks, waitUntil } : undefined
     const server = new McpServer(serverInfo, {
       capabilities,
       ...(options.instructions !== undefined && options.instructions !== "" ? { instructions: options.instructions } : {}),
@@ -113,6 +134,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
       },
     })
     withDiscoverMeta(server, discoverMeta)
+    if (tasks) rethrowStoreErrors(server)
     const handlerOptions = {
       principal,
       app: getApp,
@@ -134,6 +156,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
       deliver: options.transport === "stdio",
       ...(options.onerror ? { onerror: options.onerror } : {}),
     })
+    if (tasks) installTaskHandlers(server, tasks, principal, taskCreation !== undefined)
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -146,11 +169,12 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
           annotations: tool.annotations,
           ...(tool._meta ? { _meta: tool._meta } : {}),
         },
-        async (args, ctx) => withMeta(await runTool(options, tools, tool, args, ctx, principal, getApp, signer, resourceUpdated), meta),
+        async (args, ctx) => withMeta(await runTool(options, tools, tool, args, ctx, principal, getApp, signer, resourceUpdated, taskCreation), meta),
       )
     }
     return server
   }
+  return Object.assign(factory, { close: async () => tasks?.close() })
 }
 
 /** registry 명령어 메타데이터 · 자원 uri · 프롬프트 이름 · 스키마의 manifestHash (빌드 manifest 와 같은 계산) */
@@ -158,6 +182,23 @@ export function registryManifestHash(registry: Registry): string {
   const resources = registry.resources ? resourceEntries(registry.resources).map((r) => r.uri) : []
   const prompts = [...(registry.prompts?.values() ?? [])].map((p) => ({ name: p.name, argsSchema: p.argsSchema }))
   return manifestHash([...registry.commands.values()].map(describeCommand), { resources, prompts })
+}
+
+/** runTool 이 store 예외를 알리는 오류 message (프로세스별 임의 값, 핸들러 오류와 겹치지 않는다) */
+const STORE_ERROR_SENTINEL = `mext.state-store-error.${randomUUID()}`
+
+/**
+ * McpServer 는 도구 핸들러 예외를 isError 결과로 바꾼다 (createToolError). store 예외만 JSON-RPC -32603 으로 내보내도록
+ * 인스턴스의 createToolError 를 감싼다 (공개 API 에 도구 오류 → 프로토콜 오류 경로 없음)
+ */
+function rethrowStoreErrors(server: McpServer): void {
+  const target = server as unknown as { createToolError?: (message: string) => unknown }
+  const original = target.createToolError
+  if (typeof original !== "function") return
+  target.createToolError = function (this: unknown, message: string) {
+    if (message === STORE_ERROR_SENTINEL) throw new ProtocolError(ProtocolErrorCode.InternalError, "State store error")
+    return original.call(server, message)
+  }
 }
 
 /** 결과 _meta 에 mext 키 추가 (SDK 의 serverInfo 등 기존 _meta 유지) */
@@ -188,31 +229,50 @@ async function runTool(
   getApp: () => Promise<MextApp>,
   signer: RequestStateSigner,
   resourceUpdated: (uri: string) => Promise<void>,
+  taskCreation: { runtime: TaskRuntime; waitUntil: ((promise: Promise<unknown>) => void) | undefined } | undefined,
 ): Promise<CallToolResult | InputRequiredResult> {
   const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
   try {
     const app = await getApp()
+    const round = inputRound(ctx)
+    // tasks (§12.6): 확장을 선언한 요청만. 분리 실행 = 별도 signal (R2: 응답 종료 ≠ 취소)
+    const task =
+      taskCreation && declaresTasks(clientCapabilities(ctx))
+        ? taskCreation.runtime.request({
+            principal,
+            modes: { form: round.elicitation, url: round.urlElicitation === true },
+            ...(taskCreation.waitUntil ? { waitUntil: taskCreation.waitUntil } : {}),
+          })
+        : undefined
     const result = await callDispatcher(options.registry, tool, args, {
       principal,
       signal: ctx.mcpReq.signal,
       ...(progress ? { progress: progress.report } : {}),
       app,
       tools,
-      input: { ...inputRound(ctx), signer },
+      input: { ...round, signer },
       resourceUpdated,
       ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier(ctx) } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
+      ...(task ? { detach: task.detach } : {}),
     })
+    // task 생성 중 store 예외 = 요청 실패 (-32603, §12.1). McpServer 의 도구 오류 변환을 rethrowStoreErrors 가 건너뛴다
+    if (task?.failure !== undefined) throw new Error(STORE_ERROR_SENTINEL)
     return result as CallToolResult | InputRequiredResult
   } finally {
     progress?.stop()
   }
 }
 
+/** 요청 _meta 의 clientCapabilities (2025 레거시 = envelope 없음 → undefined) */
+function clientCapabilities(ctx: ServerContext): Record<string, unknown> | undefined {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined
+  return envelope?.[CLIENT_CAPABILITIES_META_KEY] as Record<string, unknown> | undefined
+}
+
 /** 요청의 MRTR 입력: elicitation (form · url) 선언 · inputResponses · requestState (SDK 가 params 에서 분리) */
 function inputRound(ctx: ServerContext): InputRound {
-  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined
-  const capabilities = envelope?.[CLIENT_CAPABILITIES_META_KEY] as { elicitation?: unknown } | undefined
+  const capabilities = clientCapabilities(ctx) as { elicitation?: unknown } | undefined
   const state = ctx.mcpReq.requestState()
   return {
     elicitation: declaresFormElicitation(capabilities?.elicitation),
@@ -291,10 +351,21 @@ function increase(value: number): number {
 /* principal 은 SDK 의 pass-through authInfo 로 transport → factory 에 전달 */
 
 const PRINCIPAL_KEY = "mext.principal"
+const WAIT_UNTIL_KEY = "mext.waitUntil"
 
-/** HTTP transport: 검증된 principal → SDK authInfo (토큰 원문은 담지 않는다) */
-export function principalAuthInfo(principal: Principal): AuthInfo {
-  return { token: "", clientId: principal.id, scopes: [...principal.scopes], extra: { [PRINCIPAL_KEY]: principal } }
+/**
+ * HTTP transport: 검증된 principal → SDK authInfo (토큰 원문은 담지 않는다).
+ * waitUntil = handler.js 요청의 응답 후 실행 유지 수단 (tasks, §10) 을 같은 경로로 factory 에 전달
+ */
+export function principalAuthInfo(principal: Principal, waitUntil?: (promise: Promise<unknown>) => void): AuthInfo {
+  const extra: Record<string, unknown> = { [PRINCIPAL_KEY]: principal }
+  if (waitUntil) extra[WAIT_UNTIL_KEY] = waitUntil
+  return { token: "", clientId: principal.id, scopes: [...principal.scopes], extra }
+}
+
+function waitUntilFromAuthInfo(authInfo: AuthInfo | undefined): ((promise: Promise<unknown>) => void) | undefined {
+  const value = authInfo?.extra?.[WAIT_UNTIL_KEY]
+  return typeof value === "function" ? (value as (promise: Promise<unknown>) => void) : undefined
 }
 
 export function principalFromAuthInfo(authInfo: AuthInfo | undefined): Principal | undefined {

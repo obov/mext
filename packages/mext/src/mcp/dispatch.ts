@@ -1,5 +1,5 @@
 import { isDeclaredError, MextError } from "../errors.ts"
-import { invoke, type InvokeOptions } from "../invoke.ts"
+import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
 import { COMMAND_META_KEY } from "./constants.ts"
@@ -13,6 +13,7 @@ import {
   type RequestStateBinding,
   type RequestStateSigner,
 } from "./mrtr.ts"
+import type { CreateTaskResult } from "./tasks.ts"
 
 /**
  * MCP 어댑터의 transport 무관 부분: dispatcher 도구 정의 · tools/call 실행 · help · 오류 → 결과 변환.
@@ -153,8 +154,8 @@ export interface DispatchOptions extends Omit<InvokeOptions, "readOnly"> {
   input?: InputRound & { signer: RequestStateSigner }
 }
 
-/** tools/call 결과: 완료 (CallToolResult 형태) 또는 입력 요청 (InputRequiredResult) */
-export type DispatchResult = ToolCallResult | InputRequiredResult
+/** tools/call 결과: 완료 (CallToolResult 형태) · 입력 요청 (InputRequiredResult) · task 생성 (options.detach, §12.6) */
+export type DispatchResult = ToolCallResult | InputRequiredResult | CreateTaskResult
 
 /**
  * dispatcher 도구 호출: { command, args } → help 또는 invoke.
@@ -189,11 +190,17 @@ export async function callDispatcher(
       ? await invokeRound(registry, tool, command, args, invokeOptions, input)
       : await invoke(registry, command, args, { ...invokeOptions, readOnly: tool.readOnly })
     if ("resultType" in result) return result
-    const value = result.value === undefined ? null : result.value
-    return { content: [{ type: "text", text: stringify(value) }], structuredContent: value }
+    if (result.detached !== undefined) return result.detached as CreateTaskResult
+    return valueResult(result.value)
   } catch (error) {
     return errorResult(error)
   }
+}
+
+/** 핸들러 반환값 → 성공 결과 (undefined = null). task 완료 결과도 같은 변환 */
+export function valueResult(value: unknown): ToolCallResult {
+  const structured = value === undefined ? null : value
+  return { content: [{ type: "text", text: stringify(structured) }], structuredContent: structured }
 }
 
 /**
@@ -208,7 +215,7 @@ async function invokeRound(
   args: unknown,
   options: Omit<InvokeOptions, "readOnly">,
   input: NonNullable<DispatchOptions["input"]>,
-): Promise<{ command: string; value: unknown } | InputRequiredResult> {
+): Promise<InvokeResult | InputRequiredResult> {
   const { ask: _ask, ...rest } = options
   const modes = { form: input.elicitation, url: input.urlElicitation === true }
   if (!modes.form && !modes.url) return invoke(registry, command, args, { ...rest, readOnly: tool.readOnly })

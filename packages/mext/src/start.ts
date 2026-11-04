@@ -39,8 +39,11 @@ export interface StartOptions {
 }
 
 export interface FetchHandler {
-  /** 거부하지 않는다. 초기화 실패 · 내부 오류 = 500 JSON-RPC 오류 */
-  fetch(request: Request): Promise<Response>
+  /**
+   * 거부하지 않는다. 초기화 실패 · 내부 오류 = 500 JSON-RPC 오류.
+   * rest 중 waitUntil 함수를 가진 객체 (Cloudflare ctx · Vercel 등) = 응답 후 task 실행 유지. 없으면 tasks 확장 미선언 (§10 · §12.6)
+   */
+  fetch(request: Request, ...rest: unknown[]): Promise<Response>
 }
 
 /** .mext/ 로드 결과 */
@@ -131,13 +134,13 @@ export function createFetchHandler(dir: string | URL, options: LoadBuildOptions 
   let pending: Promise<McpFetchHandler> | undefined
   const init = (): Promise<McpFetchHandler> =>
     (pending ??= loadBuild(base, options)
-      .then((build) => createMcpFetchHandler(httpOptions(build, onerror)))
+      .then((build) => createMcpFetchHandler({ ...httpOptions(build, onerror), taskExecution: "waitUntil" }))
       .catch((error: unknown) => {
         pending = undefined
         throw error
       }))
   return {
-    async fetch(request) {
+    async fetch(request, ...rest) {
       let handler: McpFetchHandler
       try {
         handler = await init()
@@ -147,9 +150,22 @@ export function createFetchHandler(dir: string | URL, options: LoadBuildOptions 
         const body = { jsonrpc: "2.0", id: null, error: { code: -32_603, message: "Server failed to start", data: { loadError: message } } }
         return new Response(JSON.stringify(body), { status: 500, headers: { "Content-Type": "application/json" } })
       }
-      return handler.fetch(request)
+      const waitUntil = findWaitUntil(rest)
+      return handler.fetch(request, waitUntil ? { waitUntil } : undefined)
     },
   }
+}
+
+/** fetch(request, ...rest) 의 rest 에서 waitUntil 함수를 가진 객체 (this 유지) */
+function findWaitUntil(rest: readonly unknown[]): ((promise: Promise<unknown>) => void) | undefined {
+  for (const value of rest) {
+    const holder = value as { waitUntil?: unknown } | null
+    if (typeof holder === "object" && holder !== null && typeof holder.waitUntil === "function") {
+      const fn = holder.waitUntil as (promise: Promise<unknown>) => void
+      return (promise) => fn.call(holder, promise)
+    }
+  }
+  return undefined
 }
 
 /** .mext/manifest.json 읽기 + 검증 (없음 · schemaVersion · mextVersion 불일치 = 오류) */
@@ -297,6 +313,7 @@ function metadataCommand(c: BuildManifestCommand): Command {
     examples: Object.freeze([...c.examples]) as Command["examples"],
     positional: Object.freeze([...c.positional]),
     aliases: Object.freeze(c.aliases.map((a) => (a.startsWith(parent) ? a.slice(parent.length) : a))),
+    ...(c.task !== undefined ? { task: Object.freeze({ ttlMs: c.task.ttlMs }) } : {}),
     execute: notLoaded,
   })
 }

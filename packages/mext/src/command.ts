@@ -75,7 +75,20 @@ export interface CommandDefinition<I extends InputSchema, R> {
   positional?: readonly InputKey<I>[]
   /** 같은 네임스페이스 안 kebab-case 세그먼트. commands/users/get.ts 의 "fetch" → users.fetch */
   aliases?: readonly string[]
+  /**
+   * 장시간 명령어. 조건 (state.store · 클라이언트 선언) 이 맞으면 MCP tasks 확장으로 실행 (§12.6).
+   * true = 기본 ttlMs (DEFAULT_TASK_TTL_MS). ttlMs = 종료 후 tasks/get 으로 조회할 수 있는 시간
+   */
+  task?: boolean | { ttlMs: number }
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
+}
+
+/** task 명령어의 기본 ttlMs (1시간) */
+export const DEFAULT_TASK_TTL_MS = 3_600_000
+
+/** defineCommand 의 task 정규형 */
+export interface TaskOptions {
+  ttlMs: number
 }
 
 export const COMMAND: unique symbol = Symbol.for("@obov/mext/command") as never
@@ -92,6 +105,8 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown> {
   readonly examples: readonly z.input<I>[]
   readonly positional: readonly string[]
   readonly aliases: readonly string[]
+  /** task 명령어 (§12.6). 없음 = 항상 동기 */
+  readonly task?: TaskOptions
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -112,6 +127,7 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
       throw new TypeError(`defineCommand: positional "${key}" is not an input key`)
     }
   }
+  const task = taskOptions(d.task)
   const execute = d.execute
   return Object.freeze({
     [COMMAND]: true as const,
@@ -125,10 +141,22 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
     examples: Object.freeze([...(d.examples ?? [])]),
     positional: Object.freeze([...(d.positional ?? [])]),
     aliases: Object.freeze([...(d.aliases ?? [])]),
+    ...(task ? { task } : {}),
     execute(input: z.output<I>, ctx: CommandContext) {
       return execute.call(definition, input, ctx)
     },
   })
+}
+
+/** task: true | { ttlMs } → TaskOptions. false · undefined = 없음, 그 외 = TypeError */
+function taskOptions(value: unknown): TaskOptions | undefined {
+  if (value === undefined || value === false) return undefined
+  if (value === true) return Object.freeze({ ttlMs: DEFAULT_TASK_TTL_MS })
+  const ttlMs = (value as { ttlMs?: unknown } | null)?.ttlMs
+  if (typeof value !== "object" || !Number.isSafeInteger(ttlMs) || (ttlMs as number) <= 0) {
+    throw new TypeError("defineCommand: task must be true or { ttlMs: <positive integer> }")
+  }
+  return Object.freeze({ ttlMs: ttlMs as number })
 }
 
 export function isCommand(value: unknown): value is Command {

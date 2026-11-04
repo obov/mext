@@ -54,6 +54,8 @@ export interface McpStdioOptions {
   manifestHash?: string
   /** 주입 state (§12.1). 자원 구독 · ctx.resourceUpdated (§12.5) */
   state?: MextState
+  /** McpCoreOptions.taskTiming (테스트) */
+  taskTiming?: McpCoreOptions["taskTiming"]
 }
 
 export interface McpStdioServer {
@@ -83,6 +85,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
     ...(options.state ? { state: options.state } : {}),
     ...(options.onerror ? { onerror: options.onerror } : {}),
+    ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
     transport: "stdio",
   })
   const onConnect = options.onConnect
@@ -105,7 +108,8 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
   const finish = (): void => {
     if (finishing) return
     finishing = true
-    void waitCleanups(settled, report).then(resolveClosed)
+    // 실행 중 task = 취소 · cancelled 기록 (상한 5초, §12.6)
+    void Promise.all([waitCleanups(settled, report), core.close().catch(report)]).then(() => resolveClosed())
   }
   const wrapClose = (): void => {
     const sdkOnClose = transport.onclose

@@ -33,12 +33,31 @@ export interface InvokeOptions {
   traceContext?: Record<string, unknown>
   /** ctx.resourceUpdated (§12.5). 기본 = no-op */
   resourceUpdated?: (uri: string) => Promise<void>
+  /**
+   * tasks 확장 (§12.6). 입력 검증 · 권한 · requiresConfirmation 통과 후 execute 직전에 호출.
+   * 반환 = 분리 실행: invoke 는 handle 로 바로 resolve, execute 는 반환된 signal · ask · progress 로 계속 실행 후 settle.
+   * undefined = 동기 실행 (지금과 같음). span · onCommandError 는 분리 실행 전체를 덮는다
+   */
+  detach?: (entry: RegisteredCommand) => Promise<DetachedExecution | undefined>
+}
+
+/** detach 의 반환. execute 의 ctx 를 요청과 분리한다 (R2: 응답 종료 ≠ 취소) */
+export interface DetachedExecution {
+  /** invoke 결과의 detached (MCP = CreateTaskResult) */
+  handle: unknown
+  signal: AbortSignal
+  ask: AskHandler
+  progress: (update: ProgressUpdate) => void
+  /** execute 종료. 값 = output 검증 후, 예외 = onCommandError 보고 후. 거부하지 않는다 */
+  settle(outcome: { value: unknown } | { error: unknown }): Promise<void>
 }
 
 export interface InvokeResult {
   /** 정식 ID (별칭으로 호출해도) */
   command: string
   value: unknown
+  /** detach 로 분리 실행됨: DetachedExecution.handle (value 는 undefined) */
+  detached?: unknown
 }
 
 /**
@@ -54,7 +73,11 @@ export async function invoke(
   options: InvokeOptions,
 ): Promise<InvokeResult> {
   const entry = findCommand(registry, id)
-  return observeCommand(entry.id, options, () => options.signal, async () => {
+  // span 의 취소 판정 signal. 분리 실행 후 = task signal
+  let signal = options.signal
+  let handoff: ((result: InvokeResult) => void) | undefined
+  const handedOff = options.detach ? new Promise<InvokeResult>((resolve) => (handoff = resolve)) : undefined
+  const run = observeCommand(entry.id, options, () => signal, async () => {
     authorize(entry, options.principal, { readOnly: options.readOnly })
     // lazy Registry (mext start) = 여기서 명령어 모듈 import. 권한 · ID 오류는 import 없이
     const command = await loadCommand(entry)
@@ -67,6 +90,21 @@ export async function invoke(
       if (!confirmed) throw inputDeclined(entry.id, "confirm")
       ctx.signal.throwIfAborted()
     }
+    const detached = await options.detach?.(entry)
+    if (detached) {
+      signal = detached.signal
+      handoff!({ command: entry.id, value: undefined, detached: detached.handle })
+      const taskCtx = createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress })
+      try {
+        const value = await parseOutput(entry.id, command, await command.execute(input, taskCtx))
+        await detached.settle({ value })
+        return { command: entry.id, value }
+      } catch (error) {
+        await reportCommandError(error, entry.id, options, taskCtx.signal)
+        await detached.settle({ error })
+        throw error
+      }
+    }
     try {
       const value = await parseOutput(entry.id, command, await command.execute(input, ctx))
       return { command: entry.id, value }
@@ -75,6 +113,8 @@ export async function invoke(
       throw error
     }
   })
+  // 분리 실행 = handoff 로 먼저 resolve. 이후 run 의 거부는 race 가 받는다 (미처리 거부 없음)
+  return handedOff ? Promise.race([handedOff, run]) : run
 }
 
 /** ID · 별칭 → 명령어. 없으면 UNKNOWN_COMMAND (suggested · usage). 구현 = lookup.ts (help · 고객 CLI 공용) */
