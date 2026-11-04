@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-예제 5개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
+예제 7개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
 
 ## 준비 (저장소 루트, 1회)
 
@@ -32,6 +32,12 @@ npx mext run report --steps 3 --delay-ms 200    # stderr 진행률, Ctrl-C = 취
 
 cd ../05-local-bin
 npx mext run check samples/messy.md             # CommandError + cli.errors (exit 3)
+
+cd ../06-resources
+npx mext run articles search deploy --json      # 자원 · 프롬프트는 MCP 전용 (README 의 curl)
+
+cd ../07-stateful
+npx mext run deploy staging                     # 로컬 = 동기. 서버 + tasks 확장 클라이언트 = task
 ```
 
 ## 서버로 실행 (원격 CLI · MCP)
@@ -52,3 +58,5 @@ npx mext run --url http://127.0.0.1:3100/mcp greet Ada   # 터미널 2
 | [03-auth-confirm](03-auth-confirm/README.md) | auth · scopes · destructive 확인 · OAuth login · 고객 CLI (`npm run auth-server` 필요) |
 | [04-long-running](04-long-running/README.md) | progress · 취소 · instrumentation.ts |
 | [05-local-bin](05-local-bin/README.md) | 로컬 bin (`cli.local`) · 사용자 PC 파일 · CommandError · cli.errors · `mcp serve` |
+| [06-resources](06-resources/README.md) | resources · prompts · completion · `tools: "command"` (outputSchema). stateless |
+| [07-stateful](07-stateful/README.md) | `state: memoryState()` · tasks · subscriptions/listen · URL 모드 `ctx.ask` · routes |

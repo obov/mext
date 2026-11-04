@@ -468,7 +468,6 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 06-resources       resources · prompts · completion · tools: "command" (outputSchema). stateless
 07-stateful        state (memoryState) · tasks · subscriptions/listen · URL 모드 elicitation · routes
 ```
-미구현: 06-resources · 07-stateful.
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
 모든 예제가 CI e2e 테스트 대상. 같은 입력에 CLI `--json` 결과와 MCP `structuredContent` 가 같아야 한다.

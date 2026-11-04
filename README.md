@@ -6,6 +6,8 @@
 ```text
 commands/**/*.ts ─► Registry ─┬─► CLI   mext run users get usr_123 · mext run --url <server> … · 고객 CLI myapp …
                               └─► MCP   POST /mcp (execute 도구 1개 + help 탐색) · stdio
+resources/ · prompts/ ─────────────► MCP   resources · prompts · completion (CLI 노출 없음)
+routes/ ───────────────────────────► HTTP  MCP 엔드포인트 밖 경로 (URL 모드 연결 페이지 · OAuth callback · 웹훅)
 ```
 
 ## 설치
@@ -52,10 +54,10 @@ npx mext mcp install                    # claude mcp add … 안내 (설정 파�
 
 ```text
 .mext/
-├── manifest.json        명령어 ID · 입력 스키마 · 안전성 · buildId · manifestHash
+├── manifest.json        명령어 ID · 입력 스키마 · 안전성 · 자원 · 프롬프트 · route · buildId · manifestHash
 ├── server.js            node .mext/server.js [--stdio]
 ├── handler.js           export default { fetch(request) } (Web Request → Response, 다른 런타임 연결용)
-├── config.js · instrumentation.js · commands/**/*.js · chunks/
+├── config.js · instrumentation.js · commands/ · resources/ · prompts/ · routes/ (*.js) · chunks/
 └── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때)
 ```
 
@@ -67,7 +69,32 @@ npx mext run --url https://api.example.com/mcp users get usr_123
 npx mext logout --url https://api.example.com/mcp
 ```
 
-설정 (`mext.config.ts`, 선택): `commandsDir` · `app` (ctx.app) · `auth` (Authorization → 주체) · `tools` (`execute` · `split`) · `server` · `oauth` · `localPrincipal` · `cli`.
+설정 (`mext.config.ts`, 선택): `commandsDir` · `resourcesDir` · `promptsDir` · `routesDir` · `app` (ctx.app) · `auth` (Authorization → 주체) · `tools` (`execute` · `split` · `command`) · `server` · `oauth` · `localPrincipal` · `cli` · `mcp` · `secret` · `state`.
+
+## MCP 확장 기능 (resources · prompts · tasks …)
+
+MCP 2026-07-28 의 Active 기능 전부. 기본은 stateless, 상태가 필요한 기능만 `state` 주입 시 켜진다.
+
+```text
+기능                        켜는 방법                                       예제
+resources · completion      resources/**/*.ts (defineResource, 고정 URI · 템플릿)   06
+prompts · completion        prompts/**/*.ts (definePrompt)                       06
+outputSchema                tools: "command" (명령어 1개 = 도구 1개) + output        06
+URL 모드 ctx.ask            ctx.ask({ kind: "url", message, url }) → boolean       07
+routes                      routes/**/*.ts (GET · POST … export, [name] 동적)      07
+subscriptions/listen        state + subscribe: true 자원, 갱신 = ctx.resourceUpdated(uri)   07
+tasks 확장                  state.store + defineCommand({ task: true })             07
+```
+
+```ts
+// mext.config.ts
+secret: process.env.APP_SECRET,   // 선택. MRTR requestState 서명 (다중 인스턴스 · 재시작). 없으면 MEXT_SECRET → 프로세스별 임의 키
+state: memoryState(),             // 단일 프로세스. 다중 인스턴스 = 도입 프로젝트가 구현한 { store, bus } (Redis 등)
+```
+
+task 명령어: tasks 확장을 선언한 MCP 클라이언트 = `CreateTaskResult` → `tasks/get` 폴링 (`ctx.ask` = input_required → `tasks/update`, 취소 = `tasks/cancel`). 그 외 = 동기 실행.
+`mext run --url` 은 task 를 끝날 때까지 폴링한다 (진행 = statusMessage, input_required = 같은 프롬프트, Ctrl-C = `tasks/cancel` 후 exit 130). 출력 · exit code = 동기 실행과 같다.
+자원 · 프롬프트 · route 는 CLI 에 노출하지 않는다. 사양: [specs/mext.md §12](specs/mext.md).
 
 ## 고객 CLI
 
@@ -104,10 +131,12 @@ examples/02-namespaces     users/ · orders/ · _index.md · index.ts · 별칭 
 examples/03-auth-confirm   auth · scopes · destructive 확인 (MRTR) · mext login (OAuth) · 고객 CLI (myapp)
 examples/04-long-running   ctx.progress · ctx.signal 취소 · instrumentation.ts
 examples/05-local-bin      로컬 bin (cli.local) · CommandError · cli.errors · mcp serve
+examples/06-resources      resources · prompts · completion · tools: "command" (outputSchema)
+examples/07-stateful       state (memoryState) · tasks · subscriptions/listen · URL 모드 ctx.ask · routes
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.
-`tests/examples.test.ts` 가 예제마다 CLI `--json` = MCP `structuredContent`, `mext dev` 결과 = `mext build` → `mext start` 결과, 03 고객 CLI = `mext run --url`, 05 로컬 bin = `mext run` 을 검사한다.
+`tests/examples.test.ts` 가 예제마다 CLI `--json` = MCP `structuredContent`, `mext dev` 결과 = `mext build` → `mext start` 결과, 03 고객 CLI = `mext run --url`, 05 로컬 bin = `mext run`, 06 자원 · 프롬프트 · completion, 07 task · 구독 · URL 모드 · route 를 검사한다.
 
 ## 개발
 

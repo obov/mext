@@ -2,7 +2,7 @@
 
 [한국어](README.md)
 
-Five examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
+Seven examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
 
 ## Setup (repo root, once)
 
@@ -32,6 +32,12 @@ npx mext run report --steps 3 --delay-ms 200    # progress on stderr, Ctrl-C can
 
 cd ../05-local-bin
 npx mext run check samples/messy.md             # CommandError + cli.errors (exit 3)
+
+cd ../06-resources
+npx mext run articles search deploy --json      # resources and prompts are MCP-only (see curl in the README)
+
+cd ../07-stateful
+npx mext run deploy staging                     # local = synchronous. Server + tasks-capable client = task
 ```
 
 ## Run as a server (remote CLI, MCP)
@@ -52,5 +58,7 @@ Production build: `npx mext build` → `npx mext start` (output in `.mext/`, not
 | [03-auth-confirm](03-auth-confirm/README.md) | auth, scopes, destructive confirmation, OAuth login, customer CLI (needs `npm run auth-server`) |
 | [04-long-running](04-long-running/README.md) | progress, cancellation, instrumentation.ts |
 | [05-local-bin](05-local-bin/README.md) | local bin (`cli.local`), files on the user's machine, CommandError, cli.errors, `mcp serve` |
+| [06-resources](06-resources/README.md) | resources, prompts, completion, `tools: "command"` (outputSchema). Stateless |
+| [07-stateful](07-stateful/README.md) | `state: memoryState()`, tasks, subscriptions/listen, URL-mode `ctx.ask`, routes |
 
 The per-example READMEs are in Korean.

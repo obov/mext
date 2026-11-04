@@ -8,11 +8,13 @@ import { Readable } from "node:stream"
 import { runCli, type CliIo } from "@obov/mext"
 import { startDevAuthServer, type DevAuthServer } from "../examples/03-auth-confirm/auth/dev-server.ts"
 import { issueToken } from "../examples/03-auth-confirm/auth/token.ts"
+import { findArticle } from "../examples/06-resources/data.ts"
 
 // examples/ e2e: 같은 입력에 CLI --json (mext run · mext run --url) = MCP structuredContent (HTTP · stdio).
 // 생명주기: mext dev 결과 = mext build → mext start 결과 (임시 복사본에서 빌드, 저장소에 .mext/ 산출물을 남기지 않음).
 // 03 = 고객 CLI (.mext/cli/bin.js) 결과 = mext run --url. 04 = instrumentation.ts register · onCommandError
 // 05 = 로컬 bin (.mext/bin.js) 결과 · 오류 출력 · exit code = mext run, mcp serve structuredContent = --json
+// 06 = resources · prompts · completion · tools: "command" (MCP 요청 수준). 07 = tasks · subscriptions/listen · URL 모드 · routes
 
 const VERSION = "2026-07-28"
 const root = join(import.meta.dirname, "..")
@@ -23,6 +25,8 @@ const NAMESPACES = example("02-namespaces")
 const AUTH = example("03-auth-confirm")
 const LONG = example("04-long-running")
 const LOCAL = example("05-local-bin")
+const RESOURCES = example("06-resources")
+const STATEFUL = example("07-stateful")
 
 let tmp: string
 let credentials: string
@@ -250,6 +254,28 @@ async function call(url: string, command: string, args: Record<string, unknown> 
 function errorOf(result: any): any {
   assert.equal(result.isError, true, JSON.stringify(result))
   return result.structuredContent.error
+}
+
+/**
+ * 임의 메서드 POST → JSON-RPC 응답 메시지 ({ result } · { error }).
+ * Mcp-Name = params.name (tools/call · prompts/get) · uri (resources/read) · taskId (tasks/*)
+ */
+async function rpc(url: string, method: string, params: Record<string, unknown> = {}, options: CallOptions = {}): Promise<any> {
+  const name = params.name ?? params.uri ?? params.taskId
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": VERSION,
+      "Mcp-Method": method,
+      ...(typeof name === "string" ? { "Mcp-Name": name } : {}),
+      ...(options.token !== undefined ? { Authorization: `Bearer ${options.token}` } : {}),
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params: { ...params, _meta: meta(options) } }),
+  })
+  assert.equal(res.status, 200, await res.clone().text())
+  return (await rpcMessages(res)).find((m) => m.id !== undefined)
 }
 
 async function callStdio(child: Child, command: string, args: Record<string, unknown> = {}, options: CallOptions = {}) {
@@ -917,5 +943,314 @@ describe("05-local-bin: 로컬 bin (.mext/bin.js) = mext run · mcp serve", () =
       child.stdin.end()
     }
     assert.equal(await closed, 0, stderr)
+  })
+})
+
+/* ================================================================ 06-resources */
+
+describe("06-resources: resources · prompts · completion · tools: \"command\" (outputSchema)", () => {
+  let http: { child: Child; url: string }
+  before(async () => {
+    http = await startHttp(RESOURCES)
+  })
+  after(() => http.child.kill())
+
+  /** tools: "command" = 도구 이름 = 명령어 ID, arguments = input */
+  const tool = async (url: string, name: string, args: Record<string, unknown>) =>
+    (await rpc(url, "tools/call", { name, arguments: args })).result
+
+  test("tools/list = 명령어별 도구 + outputSchema · CLI --json (로컬 · 원격) = structuredContent (output 파싱 값)", async () => {
+    const { tools } = (await rpc(http.url, "tools/list")).result
+    assert.deepEqual(tools.map((t: any) => t.name), ["articles.get", "articles.search"])
+    for (const t of tools) {
+      assert.equal(t.outputSchema.type, "object", t.name)
+      assert.equal(t.annotations.readOnlyHint, true, t.name)
+    }
+    const cases: [string[], string, Record<string, unknown>][] = [
+      [["articles", "search", "deploy"], "articles.search", { q: "deploy" }],
+      [["articles", "search", "--tag", "intro"], "articles.search", { tag: "intro" }],
+      [["articles", "get", "commands"], "articles.get", { slug: "commands" }],
+    ]
+    for (const [argv, name, args] of cases) {
+      const local = await mext(RESOURCES, ["run", ...argv, "--json"])
+      assert.equal(local.code, 0, local.stderr)
+      const remote = await mext(RESOURCES, ["run", "--url", http.url, ...argv, "--json"])
+      assert.equal(remote.stdout, local.stdout, argv.join(" "))
+      assert.deepEqual(json(local.stdout), (await tool(http.url, name, args)).structuredContent, argv.join(" "))
+    }
+    // output 밖 키 (tags) 제거
+    assert.deepEqual((await tool(http.url, "articles.search", { tag: "intro" })).structuredContent, {
+      total: 2,
+      items: [
+        { slug: "commands", title: "Writing commands", uri: "docs://articles/commands" },
+        { slug: "getting-started", title: "Getting started", uri: "docs://articles/getting-started" },
+      ],
+    })
+    const missing = await mext(RESOURCES, ["run", "articles", "get", "nope", "--json"])
+    assert.equal(missing.code, 1)
+    assert.deepEqual(json(missing.stderr), errorOf(await tool(http.url, "articles.get", { slug: "nope" })))
+  })
+
+  test("resources/list · templates/list · read (Markdown · JSON) · 오류 (-32000 CommandError · -32602 없는 URI)", async () => {
+    const { resources } = (await rpc(http.url, "resources/list")).result
+    assert.deepEqual(resources.map((r: any) => r.uri), [
+      "docs://articles/commands",
+      "docs://articles/deploying",
+      "docs://articles/getting-started",
+      "docs://tags",
+    ])
+    assert.deepEqual(resources[1], {
+      uri: "docs://articles/deploying",
+      name: "deploying",
+      title: "Deploying",
+      description: "Article body as Markdown",
+      mimeType: "text/markdown",
+    })
+    const { resourceTemplates } = (await rpc(http.url, "resources/templates/list")).result
+    assert.deepEqual(resourceTemplates.map((t: any) => t.uriTemplate), ["docs://articles/{slug}"])
+
+    const { contents } = (await rpc(http.url, "resources/read", { uri: "docs://articles/deploying" })).result
+    assert.deepEqual(contents, [{ uri: "docs://articles/deploying", mimeType: "text/markdown", text: findArticle("deploying")!.body }])
+    const [tags] = (await rpc(http.url, "resources/read", { uri: "docs://tags" })).result.contents
+    assert.equal(tags.mimeType, "application/json")
+    assert.deepEqual(JSON.parse(tags.text), { intro: 2, cli: 1, ops: 1 })
+
+    const notFound = (await rpc(http.url, "resources/read", { uri: "docs://articles/nope" })).error
+    assert.equal(notFound.code, -32000)
+    assert.deepEqual(notFound.data, { slug: "nope", code: "NOT_FOUND", message: "Article nope not found" })
+    assert.equal((await rpc(http.url, "resources/read", { uri: "docs://nope" })).error.code, -32602)
+  })
+
+  test("prompts/list · get (자원 본문 + 지시) · completion/complete (프롬프트 인자 · 템플릿 변수)", async () => {
+    const { prompts } = (await rpc(http.url, "prompts/list")).result
+    assert.deepEqual(prompts, [
+      {
+        name: "articles.summarize",
+        title: "Summarize an article",
+        description: "Summarize an article for a given audience",
+        arguments: [
+          { name: "slug", description: "Article slug", required: true },
+          { name: "audience", description: "Who the summary is for", required: false },
+        ],
+      },
+    ])
+    const params = { name: "articles.summarize", arguments: { slug: "deploying", audience: "operators" } }
+    const { messages } = (await rpc(http.url, "prompts/get", params)).result
+    assert.equal(messages.length, 2)
+    assert.equal(messages[0].content.resource.uri, "docs://articles/deploying")
+    assert.deepEqual(messages[1], { role: "user", content: { type: "text", text: 'Summarize "Deploying" in three bullet points for operators.' } })
+    assert.equal((await rpc(http.url, "prompts/get", { name: "articles.summarize", arguments: {} })).error.code, -32602)
+
+    const complete = async (ref: Record<string, unknown>, value: string) =>
+      (await rpc(http.url, "completion/complete", { ref, argument: { name: "slug", value } })).result.completion
+    assert.deepEqual(await complete({ type: "ref/prompt", name: "articles.summarize" }, "d"), { values: ["deploying"], total: 1, hasMore: false })
+    assert.deepEqual(await complete({ type: "ref/resource", uri: "docs://articles/{slug}" }, ""), {
+      values: ["commands", "deploying", "getting-started"],
+      total: 3,
+      hasMore: false,
+    })
+  })
+
+  test("mext build → mext start: 도구 · 자원 · 프롬프트 · completion 응답 = mext dev", async () => {
+    const built = await buildCopy(RESOURCES)
+    const start = await startHttp(built, {}, "start")
+    try {
+      const requests: [string, Record<string, unknown>][] = [
+        ["tools/list", {}],
+        ["tools/call", { name: "articles.search", arguments: { q: "start" } }],
+        ["tools/call", { name: "articles.get", arguments: { slug: "nope" } }],
+        ["resources/list", {}],
+        ["resources/templates/list", {}],
+        ["resources/read", { uri: "docs://articles/commands" }],
+        ["resources/read", { uri: "docs://tags" }],
+        ["resources/read", { uri: "docs://articles/nope" }],
+        ["prompts/list", {}],
+        ["prompts/get", { name: "articles.summarize", arguments: { slug: "commands" } }],
+        ["completion/complete", { ref: { type: "ref/prompt", name: "articles.summarize" }, argument: { name: "slug", value: "c" } }],
+      ]
+      // _meta (serverInfo · buildId 등) 는 제외하고 비교
+      const view = (m: any) => (m.error ? m.error : { ...m.result, _meta: undefined })
+      for (const [method, params] of requests) {
+        const [got, want] = await Promise.all([rpc(start.url, method, params), rpc(http.url, method, params)])
+        assert.deepEqual(view(got), view(want), `${method} ${JSON.stringify(params)}`)
+      }
+      const argv = ["articles", "search", "--tag", "ops", "--json"]
+      const viaStart = await mext(RESOURCES, ["run", "--url", start.url, ...argv])
+      assert.equal(viaStart.code, 0, viaStart.stderr)
+      assert.equal(viaStart.stdout, (await mext(RESOURCES, ["run", ...argv])).stdout)
+    } finally {
+      await start.child.kill()
+    }
+  })
+})
+
+/* ================================================================ 07-stateful */
+
+describe("07-stateful: memoryState · tasks · subscriptions/listen · URL 모드 ctx.ask · routes", () => {
+  const TASKS = { "io.modelcontextprotocol/tasks": {} }
+  /** tasks 확장을 선언한 클라이언트 */
+  const taskClient = (token?: string): CallOptions => ({ ...(token ? { token } : {}), capabilities: { elicitation: {}, extensions: TASKS } })
+
+  let http: { child: Child; url: string }
+  before(async () => {
+    http = await startHttp(STATEFUL)
+  })
+  after(() => http.child.kill())
+
+  /** tasks/get 을 조건이 맞을 때까지 폴링 (pollIntervalMs 를 기다리지 않음) */
+  async function pollTask(url: string, taskId: string, token: string, until: (task: any) => boolean): Promise<any> {
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      const { result, error } = await rpc(url, "tasks/get", { taskId }, { token })
+      assert.equal(error, undefined, JSON.stringify(error))
+      if (until(result)) return result
+      if (Date.now() > deadline) throw new Error(`task ${taskId}: ${JSON.stringify(result)}`)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
+  const readStatus = async (url: string, env: string) =>
+    JSON.parse((await rpc(url, "resources/read", { uri: `deploys://${env}/status` })).result.contents[0].text)
+
+  test("server/discover: state + task 명령어 = tasks 확장, subscribe 자원 = resources.subscribe", async () => {
+    const { capabilities } = (await rpc(http.url, "server/discover")).result
+    assert.deepEqual(capabilities.extensions, TASKS)
+    assert.deepEqual(capabilities.resources, { subscribe: true, listChanged: false })
+  })
+
+  test("deploy (task): CreateTaskResult → tasks/get completed 결과 = 동기 tools/call = CLI --json · 다른 주체 = -32602", async () => {
+    const args = { env: "staging", steps: 2, delayMs: 10 }
+    const local = await mext(STATEFUL, ["run", "deploy", "staging", "--steps", "2", "--delay-ms", "10", "--json"])
+    assert.equal(local.code, 0, local.stderr)
+    assert.equal(local.stderr, "[1/2] step 1/2\n[2/2] step 2/2\n")
+    // tasks 확장을 선언하지 않은 클라이언트 = 동기 실행
+    const sync = await call(http.url, "deploy", args, { token: "demo-alice" })
+    assert.equal(sync.resultType, "complete")
+    assert.deepEqual(sync.structuredContent, json(local.stdout))
+
+    const created = await call(http.url, "deploy", args, taskClient("demo-alice"))
+    assert.equal(created.resultType, "task")
+    assert.equal(created.status, "working")
+    const other = await rpc(http.url, "tasks/get", { taskId: created.taskId }, { token: "demo-bob" })
+    assert.equal(other.error.code, -32602)
+    const done = await pollTask(http.url, created.taskId, "demo-alice", (t) => t.status === "completed")
+    assert.deepEqual(done.result.structuredContent, sync.structuredContent)
+    assert.equal(done.statusMessage, "step 2/2")
+    assert.deepEqual(await readStatus(http.url, "staging"), { env: "staging", state: "deployed", step: 2, steps: 2 })
+
+    // anonymous = readOnly 아닌 명령어 거부 (task 생성 전, 동기 응답)
+    assert.equal(errorOf(await call(http.url, "deploy", args, taskClient())).code, "PERMISSION_DENIED")
+  })
+
+  test("deploy prod (task): ctx.ask = input_required → tasks/update 답 → completed", async () => {
+    const created = await call(http.url, "deploy", { env: "prod", steps: 1, delayMs: 10 }, taskClient("demo-alice"))
+    const waiting = await pollTask(http.url, created.taskId, "demo-alice", (t) => t.status === "input_required")
+    assert.equal(waiting.inputRequests["ask-0"].params.message, "Deploy to prod?")
+    const inputResponses = { "ask-0": { action: "accept", content: { confirm: true } } }
+    const ack = await rpc(http.url, "tasks/update", { taskId: created.taskId, inputResponses }, { token: "demo-alice" })
+    assert.equal(ack.error, undefined, JSON.stringify(ack))
+    const done = await pollTask(http.url, created.taskId, "demo-alice", (t) => t.status === "completed")
+    assert.deepEqual(done.result.structuredContent, { env: "prod", steps: 1, status: "deployed" })
+  })
+
+  test("subscriptions/listen: ack = subscribe 자원만 → deploy 의 ctx.resourceUpdated = notifications/resources/updated", async () => {
+    const controller = new AbortController()
+    const res = await fetch(http.url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": VERSION,
+        "Mcp-Method": "subscriptions/listen",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: nextId++,
+        method: "subscriptions/listen",
+        params: {
+          notifications: { toolsListChanged: true, resourceSubscriptions: ["deploys://staging/status", "deploys://nope"] },
+          _meta: meta(),
+        },
+      }),
+    })
+    assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/)
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ""
+    const until = async (method: string): Promise<any> => {
+      for (;;) {
+        const found = sseMessages(text).find((m) => m.method === method)
+        if (found) return found
+        const { value, done } = await reader.read()
+        if (done) throw new Error(`stream ended before ${method}: ${text}`)
+        text += decoder.decode(value, { stream: true })
+      }
+    }
+    try {
+      // listChanged · 매칭 자원 없는 URI 제외
+      const ack = await until("notifications/subscriptions/acknowledged")
+      assert.deepEqual(ack.params.notifications, { resourceSubscriptions: ["deploys://staging/status"] })
+      await call(http.url, "deploy", { env: "staging", steps: 1, delayMs: 1 }, { token: "demo-alice" })
+      const updated = await until("notifications/resources/updated")
+      assert.equal(updated.params.uri, "deploys://staging/status")
+    } finally {
+      controller.abort()
+    }
+  })
+
+  test("github.repos: URL 모드 ctx.ask → GET /connect/github (route) → 재시도 = 결과", async () => {
+    const urlClient: CallOptions = { token: "demo-carol", capabilities: { elicitation: { url: {} } } }
+    const first = await call(http.url, "github.repos", {}, urlClient)
+    assert.equal(first.resultType, "input_required")
+    const request = first.inputRequests["ask-0"].params
+    assert.equal(request.mode, "url")
+    assert.equal(request.message, "Connect your GitHub account")
+    const link = new URL(request.url)
+    assert.equal(link.pathname, "/connect/github")
+
+    // 열지 않고 재시도 = NOT_CONNECTED. url 미선언 클라이언트 = INPUT_UNAVAILABLE + url
+    const accept = { "ask-0": { action: "accept" } }
+    assert.equal(errorOf(await call(http.url, "github.repos", {}, { ...urlClient, inputResponses: accept })).code, "NOT_CONNECTED")
+    const formOnly = errorOf(await call(http.url, "github.repos", {}, { token: "demo-carol" }))
+    assert.equal(formOnly.code, "INPUT_UNAVAILABLE")
+    assert.match(formOnly.url, /\/connect\/github\?state=/)
+
+    // 브라우저 대신 route 를 연다 (같은 서버, MCP 엔드포인트 밖). PUBLIC_URL 미지정 = 포트가 다르므로 경로만 사용
+    const page = await fetch(new URL(link.pathname + link.search, http.url))
+    assert.equal(page.status, 200)
+    assert.equal(await page.text(), "GitHub connected for carol. Return to your client.\n")
+    assert.equal((await fetch(new URL(link.pathname + link.search, http.url))).status, 400)
+    const post = await fetch(new URL("/connect/github", http.url), { method: "POST" })
+    assert.equal(post.status, 405)
+    assert.equal(post.headers.get("allow"), "GET, HEAD")
+
+    const retry = await call(http.url, "github.repos", {}, { ...urlClient, inputResponses: accept })
+    assert.equal(retry.resultType, "complete")
+    assert.deepEqual(retry.structuredContent, { user: "carol", repos: ["carol/api", "carol/web"] })
+  })
+
+  test("mext build → mext start: 선언 · task · 자원 · route = mext dev", async () => {
+    const built = await buildCopy(STATEFUL)
+    const start = await startHttp(built, {}, "start")
+    try {
+      const [got, want] = await Promise.all([rpc(start.url, "server/discover"), rpc(http.url, "server/discover")])
+      assert.deepEqual(got.result.capabilities, want.result.capabilities)
+
+      const args = { env: "staging", steps: 1, delayMs: 1 }
+      const created = await call(start.url, "deploy", args, taskClient("demo-alice"))
+      assert.equal(created.resultType, "task")
+      const done = await pollTask(start.url, created.taskId, "demo-alice", (t) => t.status === "completed")
+      assert.deepEqual(done.result.structuredContent, (await call(http.url, "deploy", args, { token: "demo-alice" })).structuredContent)
+      assert.deepEqual(await readStatus(start.url, "staging"), await readStatus(http.url, "staging"))
+      assert.deepEqual((await rpc(start.url, "resources/list")).result.resources, (await rpc(http.url, "resources/list")).result.resources)
+
+      for (const [path, method] of [["/connect/github?state=x", "GET"], ["/connect/github", "POST"]] as const) {
+        const [a, b] = await Promise.all([fetch(new URL(path, start.url), { method }), fetch(new URL(path, http.url), { method })])
+        assert.deepEqual([a.status, await a.text()], [b.status, await b.text()], `${method} ${path}`)
+      }
+    } finally {
+      await start.child.kill()
+    }
   })
 })
