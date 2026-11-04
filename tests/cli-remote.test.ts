@@ -404,7 +404,7 @@ describe("InputRequiredResult (MRTR) → 프롬프트 → inputResponses 재시�
     assert.equal(retry.headers["mcp-name"], "execute")
     const meta = retry.params._meta as Record<string, unknown>
     assert.equal(meta["io.modelcontextprotocol/protocolVersion"], VERSION)
-    assert.deepEqual(meta["io.modelcontextprotocol/clientCapabilities"], { elicitation: { form: {} } })
+    assert.deepEqual(meta["io.modelcontextprotocol/clientCapabilities"], { elicitation: { form: {}, url: {} } })
   })
 
   test("TTY 없음 + --yes 없음 = INPUT_UNAVAILABLE (exit 2)", async () => {
@@ -676,5 +676,24 @@ describe("MRTR: 원격 CLI ↔ startMcpHttpServer", () => {
     const r = await mext(["run", "--url", server.url, "jobs", "run", "ask", "--json"], { env: admin, isTTY: true, input: "Ada\n36\n" })
     assert.equal(r.code, 0, r.stderr)
     assert.deepEqual(json(r.stdout), { name: "Ada", age: 36 })
+  })
+
+  test("ctx.ask url: 로컬과 같은 프롬프트 → accept · decline 재시도, TTY 없음 · --json = INPUT_UNAVAILABLE (details.url)", async () => {
+    const env = { ...admin, SSH_CONNECTION: "10.0.0.1 5000 10.0.0.2 22" } // 브라우저 열지 않음
+    const yes = await mext(["run", "--url", server.url, "jobs", "run", "url"], { env, isTTY: true, input: "\n\n" })
+    assert.equal(yes.code, 0, yes.stderr)
+    assert.match(yes.stdout, /accepted\s+true/)
+    assert.match(
+      yes.stderr,
+      /Connect GitHub\n {2}https:\/\/example\.test\/connect\/github\nOpen this URL\? \[Y\/n\] Open the URL above in a browser\.\nPress Enter when done\. /,
+    )
+    const no = await mext(["run", "--url", server.url, "jobs", "run", "url"], { env, isTTY: true, input: "n\n" })
+    assert.match(no.stdout, /accepted\s+false/)
+    for (const io of [{ env: admin }, { env: admin, isTTY: true, input: "\n\n" }]) {
+      const r = await mext(["run", "--url", server.url, "jobs", "run", "url", "--yes", "--json"], io)
+      assert.equal(r.code, 2)
+      const e = json(r.stderr.slice(r.stderr.indexOf("{"))) as { code: string; url: string } // 앞 = 진행률 줄
+      assert.deepEqual([e.code, e.url], ["INPUT_UNAVAILABLE", "https://example.test/connect/github"])
+    }
   })
 })

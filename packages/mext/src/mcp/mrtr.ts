@@ -1,5 +1,5 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
-import { inputDeclined } from "../errors.ts"
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
+import { inputDeclined, MextError } from "../errors.ts"
 import type { AskHandler, AskHandlerRequest } from "../invoke.ts"
 import type { JsonSchema } from "../registry.ts"
 
@@ -8,18 +8,17 @@ import type { JsonSchema } from "../registry.ts"
  *
  * stateless: 라운드마다 핸들러를 처음부터 다시 실행한다. ctx.ask 는 호출 순서대로 키 ask-0 · ask-1 · … 를 받고,
  * 답 (재시도의 inputResponses · 이전 라운드의 requestState) 이 있으면 그 값으로 resolve, 없으면 라운드를 멈추고
- * InputRequiredResult (elicitation/create form) 를 돌려준다. 서버 메모리에 대기 상태를 두지 않는다.
+ * InputRequiredResult (elicitation/create form · url) 를 돌려준다. 서버 메모리에 대기 상태를 두지 않는다.
  * 그래서 ctx.ask 이전의 핸들러 코드는 라운드마다 다시 실행된다 (부작용은 ask 뒤에 둔다).
  *
  * requestState = 이전 라운드에서 받은 답 (2번째 이후 ask 에만 필요). HMAC-SHA256 서명 · 만료 · 바인딩
  * (principal · 도구 · 명령어 · args 다이제스트). 서명만 (암호화 아님): 클라이언트 자신의 답만 담는다.
  */
 
-/** 임베드 elicitation 요청 (InputRequests 의 값) */
-export interface ElicitationRequest {
-  method: "elicitation/create"
-  params: { mode: "form"; message: string; requestedSchema: JsonSchema }
-}
+/** 임베드 elicitation 요청 (InputRequests 의 값). url = ctx.ask kind url (spec §12.4) */
+export type ElicitationRequest =
+  | { method: "elicitation/create"; params: { mode: "form"; message: string; requestedSchema: JsonSchema } }
+  | { method: "elicitation/create"; params: { mode: "url"; message: string; url: string; elicitationId: string } }
 
 /** MCP InputRequiredResult (tools/call 결과). SDK 타입 비의존 */
 export interface InputRequiredResult {
@@ -32,8 +31,10 @@ export interface InputRequiredResult {
 
 /** 한 라운드의 MRTR 입력. transport 가 요청에서 채운다 */
 export interface InputRound {
-  /** 요청의 clientCapabilities 에 elicitation (form) 선언. false = ctx.ask → INPUT_UNAVAILABLE */
+  /** 요청의 clientCapabilities 에 elicitation (form) 선언. false = confirm · input ask → INPUT_UNAVAILABLE */
   elicitation: boolean
+  /** 요청의 clientCapabilities.elicitation.url 선언. false · 없음 = url ask → INPUT_UNAVAILABLE */
+  urlElicitation?: boolean
   /** 재시도의 inputResponses (bare ElicitResult). 첫 호출 = undefined */
   inputResponses?: Record<string, unknown>
   /** 재시도의 requestState 원문 */
@@ -124,14 +125,24 @@ export class InputRequiredSignal extends Error {
   }
 }
 
-/** 한 라운드의 ask 세션. answers = 재시도의 inputResponses + 검증된 requestState 의 답 */
-export function createAskSession(answers: Record<string, unknown>): AskSession {
+/** 클라이언트가 선언한 elicitation mode. 선언하지 않은 mode 의 ask = INPUT_UNAVAILABLE (키는 소비) */
+export interface ElicitationModes {
+  form: boolean
+  url: boolean
+}
+
+/** 한 라운드의 ask 세션. answers = 재시도의 inputResponses + 검증된 requestState 의 답. modes 기본 = form 만 */
+export function createAskSession(
+  answers: Record<string, unknown>,
+  modes: ElicitationModes = { form: true, url: false },
+): AskSession {
   const controller = new AbortController()
   const pending: Record<string, ElicitationRequest> = {}
   const used: Record<string, unknown> = {}
   let index = 0
   const ask: AskHandler = async (request) => {
     const key = `${ASK_KEY_PREFIX}${index++}`
+    if (!(request.kind === "url" ? modes.url : modes.form)) throw modeUnavailable(request)
     const response = elicitResult(answers[key])
     if (response === undefined) {
       pending[key] = elicitation(request)
@@ -141,6 +152,7 @@ export function createAskSession(answers: Record<string, unknown>): AskSession {
     }
     used[key] = answers[key]
     if (request.kind === "confirm") return response.action === "accept" && response.content?.confirm === true
+    if (request.kind === "url") return response.action === "accept"
     if (response.action !== "accept") throw inputDeclined(request.command, "input")
     return response.content ?? {}
   }
@@ -171,8 +183,22 @@ function elicitResult(value: unknown): { action: "accept" | "decline" | "cancel"
 }
 
 function elicitation(request: AskHandlerRequest): ElicitationRequest {
+  if (request.kind === "url") {
+    const params = { mode: "url" as const, message: request.message, url: request.url, elicitationId: randomUUID() }
+    return { method: "elicitation/create", params }
+  }
   const requestedSchema = request.kind === "confirm" ? CONFIRM_REQUESTED_SCHEMA : elicitationSchema(request.requestedSchema)
   return { method: "elicitation/create", params: { mode: "form", message: request.message, requestedSchema } }
+}
+
+/** 클라이언트가 선언하지 않은 mode 의 ask */
+function modeUnavailable(request: AskHandlerRequest): MextError<"INPUT_UNAVAILABLE"> {
+  const mode = request.kind === "url" ? "url" : "form"
+  return new MextError(
+    "INPUT_UNAVAILABLE",
+    `${request.command} requested input, but the client does not declare elicitation.${mode}.`,
+    { command: request.command, ...(request.kind === "url" ? { url: request.url } : {}) },
+  )
 }
 
 /** elicitation requestedSchema 는 $schema 를 제외한 평탄 객체 스키마 */

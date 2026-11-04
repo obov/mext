@@ -82,6 +82,8 @@ export interface MextErrorDetails {
   /** ctx.ask 를 처리할 수 없는 실행 환경 (TTY 없는 CLI 등) */
   INPUT_UNAVAILABLE: {
     command: string
+    /** url 요청 (ctx.ask kind url) 의 URL. 사용자가 직접 열고 다시 실행 */
+    url?: string
   }
   /** ctx.ask 거절 · 취소. confirm = requiresConfirmation 확인 거절 (실행 안 함), input = 입력 요청 거절 */
   INPUT_DECLINED: {

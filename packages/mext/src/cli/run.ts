@@ -8,6 +8,7 @@ import { help } from "../mcp/help.ts"
 import { loadCommand, resolveCommand, type RegisteredCommand, type Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
 import { analyzeInput, assertCliConvertible, coerceValue, defineCliSpec, parseArgs } from "./args.ts"
+import { askUrl } from "./ask-url.ts"
 import { cliPath, renderHelp } from "./help.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
 import {
@@ -149,7 +150,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
         principal,
         signal: controller.signal,
         progress: (update) => io.stderr.write(formatProgress(update)),
-        ask: askHandler(io, lines, yes, controller.signal),
+        ask: askHandler(io, lines, yes, json, controller.signal),
         app,
         instrumentation,
         transport: "local",
@@ -250,10 +251,12 @@ function usageError(message: string): MextError<"INVALID_ARGUMENT"> {
 
 /**
  * ctx.ask. --yes = confirm 승인. TTY 없음 = 즉시 INPUT_UNAVAILABLE.
- * TTY = stderr 프롬프트 + stdin 한 줄 (confirm = y/yes, input = 필드별 입력을 스키마 모양으로 변환)
+ * TTY = stderr 프롬프트 + stdin 한 줄 (confirm = y/yes, input = 필드별 입력을 스키마 모양으로 변환).
+ * url = askUrl (--yes 미적용, --json = INPUT_UNAVAILABLE)
  */
-function askHandler(io: CliIo, lines: LineReader, yes: boolean, signal: AbortSignal): AskHandler {
+function askHandler(io: CliIo, lines: LineReader, yes: boolean, json: boolean, signal: AbortSignal): AskHandler {
   return async (request) => {
+    if (request.kind === "url") return askUrl(io, lines, request, { json, signal })
     if (request.kind === "confirm" && yes) return true
     if (!io.isTTY) {
       const hint = request.kind === "confirm" ? " Pass --yes to approve." : " Run it in an interactive terminal."

@@ -12,6 +12,7 @@ export type {
   InputSchema,
   MextApp,
   ProgressUpdate,
+  UrlRequest,
 } from "./command.ts"
 export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
 export type { Principal } from "./principal.ts"

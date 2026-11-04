@@ -21,6 +21,7 @@ import { credentialStore, envPrefix, type CredentialStore, type StoredCredential
 import { isExpired, OAuthFlowError, refreshCredentials } from "../remote/oauth.ts"
 import { cliSpecFromJsonSchema, coerceValue, defineCliSpec, parseArgs } from "../cli/args.ts"
 import { cliPath, renderHelp } from "../cli/help.ts"
+import { askUrl } from "../cli/ask-url.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "../cli/io.ts"
 import {
   CliInterrupted,
@@ -186,7 +187,7 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
           if (typeof params.message === "string") update.message = params.message
           io.stderr.write(formatProgress(update))
         },
-        onInputRequired: inputHandler(io, lines, yes, entry.id, controller.signal),
+        onInputRequired: inputHandler(io, lines, yes, json, entry.id, controller.signal),
       }),
     )
     // drift: 이번 결과는 그대로, 다르면 캐시 stale (다음 실행에서 서버 help)
@@ -608,7 +609,8 @@ function usageError(message: string): MextError<"INVALID_ARGUMENT"> {
 /* MRTR: InputRequiredResult → 프롬프트 → inputResponses */
 
 /**
- * elicitation/create (form) 만 처리 (clientCapabilities = elicitation.form).
+ * elicitation/create 처리 (clientCapabilities = elicitation.form · url).
+ * mode url = 로컬 ctx.ask url 과 같음 (askUrl: --yes 미적용, TTY 없음 · --json = INPUT_UNAVAILABLE). accept · decline.
  * requestedSchema 가 boolean 속성 하나 = 확인: --yes → 승인, TTY → [y/N], 그 외 INPUT_UNAVAILABLE.
  * 그 외 form = TTY 에서 필드별 입력 (스키마 모양으로 변환), TTY 없음 = INPUT_UNAVAILABLE.
  * 응답 = { action: "accept", content }. 이번 라운드 요청에 대한 응답만 보낸다
@@ -617,6 +619,7 @@ function inputHandler(
   io: CliIo,
   lines: LineReader,
   yes: boolean,
+  json: boolean,
   command: string,
   signal: AbortSignal,
 ): NonNullable<CallToolOptions["onInputRequired"]> {
@@ -636,9 +639,11 @@ function inputHandler(
         throw new RemoteTransportError(`${command}: unsupported input request ${request.method}.`)
       }
       if (params.mode === "url") {
-        if (!io.isTTY) throw unavailable(message, " Run it in an interactive terminal.")
-        await ask(`${message}\n  ${String(params.url)}\nPress Enter when done. `)
-        out[key] = { action: "accept" }
+        if (typeof params.url !== "string" || !/^https?:\/\//i.test(params.url)) {
+          throw new RemoteTransportError(`${command}: url input request without an http(s) url.`)
+        }
+        const accepted = await askUrl(io, lines, { command, message, url: params.url }, { json, signal })
+        out[key] = { action: accepted ? "accept" : "decline" }
         continue
       }
       const schema = isRecord(params.requestedSchema) ? params.requestedSchema : { type: "object", properties: {} }

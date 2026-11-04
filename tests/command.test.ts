@@ -198,7 +198,7 @@ test("ctx: principal · signal · progress · ask 는 주입한 구현을 사용
     progress: (u) => updates.push(u),
     ask: async (request) => {
       asked.push(`${request.command}:${request.kind}`)
-      if (request.kind === "confirm") return true
+      if (request.kind !== "input") return true
       assert.deepEqual(request.requestedSchema.required, ["name"])
       return { name: "Ada" }
     },

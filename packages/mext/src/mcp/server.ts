@@ -160,13 +160,14 @@ async function runTool(
   }
 }
 
-/** 요청의 MRTR 입력: elicitation (form) 선언 · inputResponses · requestState (SDK 가 params 에서 분리) */
+/** 요청의 MRTR 입력: elicitation (form · url) 선언 · inputResponses · requestState (SDK 가 params 에서 분리) */
 function inputRound(ctx: ServerContext): InputRound {
   const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined
   const capabilities = envelope?.[CLIENT_CAPABILITIES_META_KEY] as { elicitation?: unknown } | undefined
   const state = ctx.mcpReq.requestState()
   return {
     elicitation: declaresFormElicitation(capabilities?.elicitation),
+    urlElicitation: declaresUrlElicitation(capabilities?.elicitation),
     ...(ctx.mcpReq.inputResponses ? { inputResponses: ctx.mcpReq.inputResponses } : {}),
     ...(typeof state === "string" ? { requestState: state } : {}),
   }
@@ -188,6 +189,12 @@ function declaresFormElicitation(value: unknown): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false
   const modes = value as { form?: unknown; url?: unknown }
   return modes.form !== undefined || modes.url === undefined
+}
+
+/** elicitation.url 선언 (URL 모드는 명시 선언만) */
+function declaresUrlElicitation(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false
+  return (value as { url?: unknown }).url !== undefined
 }
 
 /**

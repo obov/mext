@@ -12,6 +12,7 @@ export type AskHandler = (request: AskHandlerRequest) => Promise<unknown>
 export type AskHandlerRequest =
   | { command: string; kind: "confirm"; message: string }
   | { command: string; kind: "input"; message: string; schema: InputSchema; requestedSchema: JsonSchema }
+  | { command: string; kind: "url"; message: string; url: string }
 
 export interface InvokeOptions {
   principal: Principal
@@ -112,13 +113,19 @@ export async function parseInput(entry: RegisteredCommand, rawInput: unknown): P
 export function createContext(entry: RegisteredCommand, options: InvokeOptions): CommandContext {
   const handler = options.ask
   const ask = async (request: AskRequest): Promise<unknown> => {
+    // url 형식 오류 = 핸들러 버그 (TypeError → EXECUTION_ERROR). 실행 환경과 무관하게 먼저 검사
+    if (request.kind === "url") assertAskUrl(request.url)
     if (!handler) {
       throw new MextError("INPUT_UNAVAILABLE", `${entry.id} requested input, but this environment cannot ask.`, {
         command: entry.id,
+        ...(request.kind === "url" ? { url: request.url } : {}),
       })
     }
     if (request.kind === "confirm") {
       return (await handler({ command: entry.id, kind: "confirm", message: request.message })) === true
+    }
+    if (request.kind === "url") {
+      return (await handler({ command: entry.id, kind: "url", message: request.message, url: request.url })) === true
     }
     const requestedSchema = z.toJSONSchema(request.schema, { target: "draft-2020-12", io: "input" }) as JsonSchema
     const response = await handler({
@@ -138,6 +145,14 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions):
     progress: options.progress ?? (() => {}),
     ask: ask as Ask,
     app: options.app ?? ({} as MextApp),
+  }
+}
+
+/** ctx.ask url: http(s) 절대 URL. 아니면 TypeError */
+function assertAskUrl(url: unknown): asserts url is string {
+  const parsed = typeof url === "string" && URL.canParse(url) ? new URL(url) : undefined
+  if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") {
+    throw new TypeError(`ctx.ask url must be an absolute http(s) URL: ${JSON.stringify(url)}`)
   }
 }
 

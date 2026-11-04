@@ -160,7 +160,8 @@ export async function callDispatcher(
 
 /**
  * MRTR 한 라운드: requestState 검증 → ask 세션으로 invoke. 답 없는 ask 가 있으면 (핸들러가 오류를 삼켜도)
- * 결과를 버리고 InputRequiredResult. elicitation 미선언 클라이언트 = ask 미주입 (INPUT_UNAVAILABLE)
+ * 결과를 버리고 InputRequiredResult. elicitation 미선언 클라이언트 = ask 미주입 (INPUT_UNAVAILABLE).
+ * 선언한 mode 만 요청 (form · url). 미선언 mode 의 ask = INPUT_UNAVAILABLE
  */
 async function invokeRound(
   registry: Registry,
@@ -171,7 +172,8 @@ async function invokeRound(
   input: NonNullable<DispatchOptions["input"]>,
 ): Promise<{ command: string; value: unknown } | InputRequiredResult> {
   const { ask: _ask, ...rest } = options
-  if (!input.elicitation) return invoke(registry, command, args, { ...rest, readOnly: tool.readOnly })
+  const modes = { form: input.elicitation, url: input.urlElicitation === true }
+  if (!modes.form && !modes.url) return invoke(registry, command, args, { ...rest, readOnly: tool.readOnly })
   const binding: RequestStateBinding = {
     principal: `${options.principal.kind}:${options.principal.id}`,
     tool: tool.name,
@@ -184,7 +186,7 @@ async function invokeRound(
     if (!prior) throw invalidRequestState(tool, command)
     answers = { ...answers, ...prior }
   }
-  const session = createAskSession(answers)
+  const session = createAskSession(answers, modes)
   const signal = options.signal ? AbortSignal.any([options.signal, session.signal]) : session.signal
   try {
     const result = await invoke(registry, command, args, { ...rest, signal, ask: session.ask, readOnly: tool.readOnly })

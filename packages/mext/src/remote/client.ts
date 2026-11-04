@@ -15,8 +15,8 @@ export const META_KEYS = {
   clientCapabilities: "io.modelcontextprotocol/clientCapabilities",
 } as const
 
-/** 클라이언트가 처리하는 입력 요청 = elicitation form 만 (sampling · roots 없음) */
-export const CLIENT_CAPABILITIES = { elicitation: { form: {} } } as const
+/** 클라이언트가 처리하는 입력 요청 = elicitation form · url (sampling · roots 없음) */
+export const CLIENT_CAPABILITIES = { elicitation: { form: {}, url: {} } } as const
 
 /** MRTR 재시도 상한 (같은 요청의 input_required 연속 횟수) */
 export const MAX_INPUT_ROUNDS = 8

@@ -59,6 +59,7 @@ export {
 } from "./mrtr.ts"
 export type {
   AskSession,
+  ElicitationModes,
   ElicitationRequest,
   InputRequiredResult,
   InputRound,

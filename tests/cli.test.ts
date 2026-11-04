@@ -1,6 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { promisify } from "node:util"
@@ -164,6 +166,61 @@ test("TTY: confirm 프롬프트 (stderr) · 입력 요청은 스키마 모양으
   const ask = await mext(["run", "jobs", "run", "ask", "--json"], { isTTY: true, input: "Ada\n36\n" })
   assert.equal(ask.code, 0)
   assert.deepEqual(json(ask.stdout), { name: "Ada", age: 36 })
+})
+
+test("ctx.ask url: TTY 없음 · --json = INPUT_UNAVAILABLE (exit 2, details.url) · --yes 미적용", async () => {
+  const URL = "https://example.test/connect/github"
+  for (const [argv, io] of [
+    [["run", "jobs", "run", "url", "--json"], {}],
+    [["run", "jobs", "run", "url", "--yes", "--json"], {}],
+    [["run", "--json", "jobs", "run", "url"], { isTTY: true, input: "\n\n" }],
+  ] as const) {
+    const r = await mext([...argv], io)
+    assert.equal(r.code, 2, argv.join(" "))
+    assert.equal(r.stdout, "")
+    const e = json(r.stderr.slice(r.stderr.indexOf("{"))) as { code: string; command: string; url: string }
+    assert.deepEqual([e.code, e.command, e.url], ["INPUT_UNAVAILABLE", "jobs.run", URL], argv.join(" "))
+  }
+  assert.match((await mext(["run", "jobs", "run", "url"])).stderr, /error: .*https:\/\/example\.test\/connect\/github/)
+})
+
+test("ctx.ask url: TTY = message · URL → [Y/n] → 브라우저 (BROWSER · SSH 판정) → Enter → true, n = false", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mext-ask-url-"))
+  try {
+    const out = join(dir, "opened.txt")
+    const script = join(dir, "browser.mjs")
+    await writeFile(script, `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(out)}, process.argv[2])\n`)
+    const env = { BROWSER: `${process.execPath} ${script} %s`, DISPLAY: ":0" }
+    const yes = await mext(["run", "jobs", "run", "url"], { isTTY: true, env, input: "\n\n" })
+    assert.equal(yes.code, 0, yes.stderr)
+    assert.match(yes.stdout, /accepted\s+true/)
+    assert.match(yes.stderr, /Connect GitHub\n {2}https:\/\/example\.test\/connect\/github\nOpen this URL\? \[Y\/n\] Press Enter when done\. $/)
+    let opened: string | undefined
+    for (let i = 0; i < 100 && opened === undefined; i++) {
+      opened = await readFile(out, "utf8").catch(() => undefined)
+      if (opened === undefined) await new Promise((r) => setTimeout(r, 20))
+    }
+    assert.equal(opened, "https://example.test/connect/github")
+
+    const no = await mext(["run", "jobs", "run", "url"], { isTTY: true, env, input: "n\n" })
+    assert.equal(no.code, 0, no.stderr)
+    assert.match(no.stdout, /accepted\s+false/)
+    assert.doesNotMatch(no.stderr, /Press Enter/)
+
+    const ssh = await mext(["run", "jobs", "run", "url"], { isTTY: true, env: { SSH_CONNECTION: "10.0.0.1 5000 10.0.0.2 22" }, input: "y\n\n" })
+    assert.match(ssh.stdout, /accepted\s+true/)
+    assert.match(ssh.stderr, /Open the URL above in a browser\.\nPress Enter when done\. $/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("ctx.ask url: http(s) 절대 URL 아님 = EXECUTION_ERROR (TTY 무관, exit 1)", async () => {
+  for (const isTTY of [false, true]) {
+    const r = await mext(["run", "jobs", "run", "badurl", "--json"], { isTTY })
+    assert.equal(r.code, 1)
+    assert.match(r.stderr, /"code": ?"EXECUTION_ERROR"/)
+  }
 })
 
 // ---------------------------------------------------------------- help

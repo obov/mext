@@ -74,7 +74,10 @@ function post(url: string, args: { command: string; args?: Record<string, unknow
 
 interface Result {
   resultType?: string
-  inputRequests?: Record<string, { method: string; params: { mode: string; message: string; requestedSchema: any } }>
+  inputRequests?: Record<
+    string,
+    { method: string; params: { mode: string; message: string; requestedSchema: any; url?: string; elicitationId?: string } }
+  >
   requestState?: string
   structuredContent?: any
   isError?: boolean
@@ -261,6 +264,60 @@ describe("주기 progress", () => {
     assert.match(res.headers.get("content-type") ?? "", /application\/json/)
     const body = (await res.json()) as { result: Result }
     assert.deepEqual(body.result.structuredContent, { waited: true })
+  })
+})
+
+describe("URL 모드 ctx.ask (elicitation/create mode url)", () => {
+  let server: McpHttpServer
+  before(async () => {
+    server = await startMcpHttpServer({ registry, auth: bearerAuth, server: { port: 0 } })
+  })
+  after(() => server.close())
+  const URL_ONLY = { elicitation: { url: {} } }
+  const BOTH = { elicitation: { form: {}, url: {} } }
+  const connect = { command: "github.connect" }
+
+  test("elicitation.url 선언 = mode url InputRequiredResult (requestedSchema 없음)", async () => {
+    for (const capabilities of [URL_ONLY, BOTH]) {
+      const first = await call(server.url, connect, { capabilities })
+      assert.equal(first.resultType, "input_required")
+      const request = first.inputRequests?.["ask-0"]
+      assert.equal(request?.method, "elicitation/create")
+      assert.equal(request?.params.mode, "url")
+      assert.equal(request?.params.message, "Connect GitHub")
+      assert.equal(request?.params.url, "https://example.test/connect/github")
+      assert.match(request?.params.elicitationId ?? "", /^[0-9a-f-]{36}$/)
+      assert.equal(request?.params.requestedSchema, undefined)
+    }
+  })
+
+  test("accept 재시도 = true · decline · cancel = false", async () => {
+    const answer = async (response: unknown) =>
+      (await call(server.url, connect, { capabilities: URL_ONLY, inputResponses: { "ask-0": response } })).structuredContent
+    assert.deepEqual(await answer({ action: "accept" }), { accepted: true })
+    assert.deepEqual(await answer({ action: "decline" }), { accepted: false })
+    assert.deepEqual(await answer({ action: "cancel" }), { accepted: false })
+  })
+
+  test("elicitation.url 미선언 = INPUT_UNAVAILABLE (details.url)", async () => {
+    for (const capabilities of [{ elicitation: {} }, { elicitation: { form: {} } }, {}]) {
+      const error = errorOf(await call(server.url, connect, { capabilities }))
+      assert.equal(error.code, "INPUT_UNAVAILABLE", JSON.stringify(capabilities))
+      assert.equal(error.url, "https://example.test/connect/github")
+    }
+    // url 만 선언 = form 요청 (requiresConfirmation) 불가
+    const before = state.deleted.length
+    const confirm = errorOf(await call(server.url, { command: "users.delete", args: { id: "u5" } }, { capabilities: URL_ONLY }))
+    assert.equal(confirm.code, "INPUT_UNAVAILABLE")
+    assert.equal(state.deleted.length, before)
+  })
+
+  test("http(s) 절대 URL 아님 = EXECUTION_ERROR (TypeError)", async () => {
+    for (const url of ["/connect/github", "ftp://example.test/x", "javascript:alert(1)"]) {
+      const error = errorOf(await call(server.url, { command: "github.connect", args: { url } }, { capabilities: URL_ONLY }))
+      assert.equal(error.code, "EXECUTION_ERROR", url)
+      assert.match(String(error.message), /absolute http\(s\) URL/)
+    }
   })
 })
 

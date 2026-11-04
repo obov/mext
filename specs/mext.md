@@ -736,7 +736,7 @@ ctx              params · app · signal · resourceUpdated(uri). principal 없�
 예외             = 500 + stderr. onCommandError 미보고
 ```
 
-미구현: 12.4 전체.
+미구현: 12.4 Routes.
 
 ### 12.5 subscriptions/listen
 

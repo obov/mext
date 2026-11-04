@@ -25,11 +25,19 @@ export interface InputRequest<S extends z.ZodObject = z.ZodObject> {
   schema: S
 }
 
-export type AskRequest = ConfirmRequest | InputRequest
+/** URL 모드 (spec §12.4). 제3자 인가 · API 키 · 결제처럼 클라이언트를 거치면 안 되는 입력. url = http(s) 절대 URL */
+export interface UrlRequest {
+  kind: "url"
+  message: string
+  url: string
+}
 
-/** ctx.ask. confirm = boolean, input = schema 로 검증된 값 */
+export type AskRequest = ConfirmRequest | InputRequest | UrlRequest
+
+/** ctx.ask. confirm = boolean, input = schema 로 검증된 값, url = boolean (accept = URL 열기 동의. 완료 의미 아님) */
 export interface Ask {
   (request: ConfirmRequest): Promise<boolean>
+  (request: UrlRequest): Promise<boolean>
   <S extends z.ZodObject>(request: InputRequest<S>): Promise<z.output<S>>
 }
 
