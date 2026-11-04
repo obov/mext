@@ -26,6 +26,11 @@ export interface MextConfig {
   cli?: CliConfig
   /** MCP 서버 선언 (serverInfo.name · instructions · capabilities) · stdio 서버 발신 알림 (§6) */
   mcp?: McpConfig
+  /**
+   * 서버 비밀 (32바이트 이상). MRTR requestState 서명 키 (§12.1). 미지정 = MEXT_SECRET 환경변수, 둘 다 없으면 프로세스별 임의 키.
+   * 다중 인스턴스 · 재시작을 넘는 ctx.ask 재시도에 필요
+   */
+  secret?: string
 }
 
 /** mext.config.ts 의 mcp (§6 서버 선언 · 서버 발신 알림) */
@@ -95,7 +100,12 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret"]
+
+/** secret 최소 길이 (바이트, HMAC-SHA256 키) */
+export const SECRET_MIN_BYTES = 32
+/** secret 환경변수 */
+export const SECRET_ENV = "MEXT_SECRET"
 const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "onConnect", "stdioEra"]
 const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest", "errors", "local"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
@@ -128,22 +138,40 @@ export async function resolveLocalPrincipal(config: MextConfig): Promise<Princip
   return typeof p === "function" ? await p() : p
 }
 
-/** config.mcp 의 서버 선언 (모든 transport). onConnect 는 stdio 만 따로 전달 */
-export function mcpDeclarations(config: MextConfig): { name?: string; instructions?: string; capabilities?: McpCapabilities } {
+/**
+ * 서버 비밀: config.secret > MEXT_SECRET > undefined (프로세스별 임의 키).
+ * 환경변수 값이 짧으면 TypeError (config.secret 은 설정 로드 시 검사)
+ */
+export function resolveSecret(config: MextConfig, env: Record<string, string | undefined> = process.env): string | undefined {
+  if (config.secret !== undefined) return config.secret
+  const value = env[SECRET_ENV]
+  if (value === undefined || value === "") return undefined
+  if (Buffer.byteLength(value) < SECRET_MIN_BYTES) throw new TypeError(`${SECRET_ENV} must be at least ${SECRET_MIN_BYTES} bytes`)
+  return value
+}
+
+/** 서버 선언 (모든 transport): config.mcp 의 name · instructions · capabilities + secret (requestStateKey). onConnect 는 stdio 만 따로 */
+export function mcpDeclarations(
+  config: MextConfig,
+  env: Record<string, string | undefined> = process.env,
+): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string } {
   const mcp = config.mcp
+  const secret = resolveSecret(config, env)
   return {
     ...(mcp?.name !== undefined ? { name: mcp.name } : {}),
     ...(mcp?.instructions !== undefined ? { instructions: mcp.instructions } : {}),
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
+    ...(secret !== undefined ? { requestStateKey: secret } : {}),
   }
 }
 
-/** config.mcp 의 stdio 옵션 = 선언 + onConnect */
+/** stdio 옵션 = 선언 + onConnect */
 export function mcpStdioDeclarations(
   config: MextConfig,
+  env: Record<string, string | undefined> = process.env,
 ): ReturnType<typeof mcpDeclarations> & { onConnect?: McpConnectHandler; era?: "auto" | "legacy" } {
   return {
-    ...mcpDeclarations(config),
+    ...mcpDeclarations(config, env),
     ...(config.mcp?.onConnect ? { onConnect: config.mcp.onConnect } : {}),
     ...(config.mcp?.stdioEra ? { era: config.mcp.stdioEra } : {}),
   }
@@ -193,6 +221,9 @@ function validateConfig(value: unknown): MextConfig {
   const lp = c.localPrincipal
   if (lp !== undefined && typeof lp !== "function" && !isPrincipal(lp)) {
     fail("localPrincipal must be a Principal ({ id, kind, scopes }) or a function")
+  }
+  if (c.secret !== undefined && (typeof c.secret !== "string" || Buffer.byteLength(c.secret) < SECRET_MIN_BYTES)) {
+    fail(`secret must be a string of at least ${SECRET_MIN_BYTES} bytes`)
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)
   if (c.mcp !== undefined) validateMcp(c.mcp, fail)

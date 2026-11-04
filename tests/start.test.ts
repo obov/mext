@@ -428,6 +428,23 @@ describe("fixtures/start: lazy 로드 · handler.js", () => {
     }
   })
 
+  test("mext start HTTP: secret 없음 = 경고 1줄, MEXT_SECRET 있음 = 경고 없음 · 짧은 MEXT_SECRET = 시작 오류", async () => {
+    const project = join(tmp, "fixture")
+    const bare = new Child(project, ["start", "--port", "0"], { MEXT_SECRET: "" })
+    const keyed = new Child(project, ["start", "--port", "0"], { MEXT_SECRET: "k".repeat(32) })
+    try {
+      await Promise.all([bare.url(), keyed.url()])
+      assert.equal(bare.stderr.match(/^warning: no secret/gm)?.length, 1, bare.stderr)
+      assert.doesNotMatch(keyed.stderr, /warning: no secret/)
+    } finally {
+      assert.equal(await bare.stop(), 0, bare.stderr)
+      assert.equal(await keyed.stop(), 0, keyed.stderr)
+    }
+    const short = new Child(project, ["start", "--port", "0"], { MEXT_SECRET: "short" })
+    assert.equal(await short.exited, 1)
+    assert.match(short.stderr, /MEXT_SECRET must be at least 32 bytes/)
+  })
+
   test("mext start --stdio: localPrincipal (config.js) · 호출한 모듈만 import", async () => {
     const marker = join(tmp, "fixture-stdio-marker.txt")
     const start = new Child(join(tmp, "fixture"), ["start", "--stdio"], { MEXT_START_MARKER: marker })

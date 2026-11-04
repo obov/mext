@@ -12,6 +12,7 @@ import {
   type Principal,
   type Registry,
 } from "@obov/mext"
+import { mcpDeclarations } from "../packages/mext/src/config.ts"
 import { state } from "./fixtures/mrtr/state.ts"
 
 const VERSION = "2026-07-28"
@@ -281,6 +282,44 @@ test("invoke: requiresConfirmation 은 ctx.ask confirm 경유 (CLI 와 공통). 
   const ok = await invoke(registry, "users.delete", { id: "c1" }, { principal, ask: async (r) => (asked.push(r.kind), true) })
   assert.deepEqual(ok.value, { deleted: "c1" })
   assert.deepEqual(asked, ["confirm", "confirm"])
+})
+
+describe("secret: 인스턴스 간 requestState", () => {
+  const SECRET = "s".repeat(32)
+  const servers: McpHttpServer[] = []
+  after(() => Promise.all(servers.map((s) => s.close())))
+  async function pair(a: ReturnType<typeof mcpDeclarations>, b: ReturnType<typeof mcpDeclarations>): Promise<[string, string]> {
+    const one = await startMcpHttpServer({ registry, auth: bearerAuth, server: { port: 0 }, ...a })
+    const two = await startMcpHttpServer({ registry, auth: bearerAuth, server: { port: 0 }, ...b })
+    servers.push(one, two)
+    return [one.url, two.url]
+  }
+  /** 인스턴스 1 에서 2번째 ask 까지, 인스턴스 2 에서 마지막 재시도 */
+  async function across(first: string, second: string): Promise<Result> {
+    const args = { command: "users.invite", args: { team: "edge" } }
+    const round = await call(first, args, { inputResponses: { "ask-0": { action: "accept", content: { email: "x@example.com" } } } })
+    assert.equal(round.resultType, "input_required")
+    return call(second, args, { inputResponses: { "ask-1": ACCEPT }, requestState: round.requestState! })
+  }
+
+  test("config.secret · MEXT_SECRET 공유 = 다른 인스턴스에서 재시도 성공", async () => {
+    const [a, b] = await pair(mcpDeclarations({ secret: SECRET }, {}), mcpDeclarations({}, { MEXT_SECRET: SECRET }))
+    const done = await across(a, b)
+    assert.deepEqual(done.structuredContent, { invited: "x@example.com", team: "edge" })
+  })
+
+  test("secret 없음 = 인스턴스별 키 → 다른 인스턴스의 requestState 거부", async () => {
+    const [a, b] = await pair(mcpDeclarations({}, {}), mcpDeclarations({}, {}))
+    const error = errorOf(await across(a, b))
+    assert.equal(error.code, "INVALID_ARGUMENT")
+    assert.equal((error.issues as { path: string }[])[0]?.path, "requestState")
+  })
+
+  test("우선순위 config.secret > MEXT_SECRET · 짧은 MEXT_SECRET = TypeError", () => {
+    assert.equal(mcpDeclarations({ secret: SECRET }, { MEXT_SECRET: "e".repeat(32) }).requestStateKey, SECRET)
+    assert.equal(mcpDeclarations({}, { MEXT_SECRET: "" }).requestStateKey, undefined)
+    assert.throws(() => mcpDeclarations({}, { MEXT_SECRET: "short" }), /MEXT_SECRET must be at least 32 bytes/)
+  })
 })
 
 test("requestState signer: 만료 · 바인딩 불일치 = 거부", () => {

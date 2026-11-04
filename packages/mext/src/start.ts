@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { COMMAND, isCommand, type Command } from "./command.ts"
-import { mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, type MextConfig } from "./config.ts"
+import { mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, resolveSecret, SECRET_ENV, type MextConfig } from "./config.ts"
 import { loadInstrumentation, type Instrumentation } from "./instrumentation.ts"
 import { MANIFEST_SCHEMA_VERSION, type BuildManifest, type BuildManifestCommand } from "./manifest.ts"
 import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
@@ -78,7 +78,7 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
         principal: await resolveLocalPrincipal(build.config),
         ...(build.config.app ? { app: build.config.app } : {}),
         ...(build.config.tools ? { tools: build.config.tools } : {}),
-        ...mcpStdioDeclarations(build.config),
+        ...mcpStdioDeclarations(build.config, env),
         stdout: redirect!.wire,
         onerror,
       })
@@ -90,7 +90,12 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
     }
     const port = args.port ?? envPort(env.PORT) ?? build.config.server?.port ?? DEFAULT_PORT
     const host = args.host ?? (env.HOST === undefined || env.HOST === "" ? undefined : env.HOST) ?? build.config.server?.host ?? DEFAULT_HOST
-    const http = httpOptions(build, onerror)
+    const http = httpOptions(build, onerror, env)
+    if (resolveSecret(build.config, env) === undefined) {
+      stderr.write(
+        `warning: no secret (mext.config.ts secret or ${SECRET_ENV}). ctx.ask retries after the first answer fail across instances and restarts\n`,
+      )
+    }
     const server = await startMcpHttpServer({ ...http, server: { ...http.server, host, port } })
     stderr.write(`MCP server (Streamable HTTP) listening on ${server.url} (buildId ${build.manifest.buildId})\n`)
     await new Promise<void>((done) => {
@@ -233,7 +238,11 @@ function metadataCommand(c: BuildManifestCommand): Command {
   })
 }
 
-function httpOptions(build: LoadedBuild, onerror: (error: Error) => void): McpHttpOptions {
+function httpOptions(
+  build: LoadedBuild,
+  onerror: (error: Error) => void,
+  env: Record<string, string | undefined> = process.env,
+): McpHttpOptions {
   const { config } = build
   return {
     registry: build.registry,
@@ -243,7 +252,7 @@ function httpOptions(build: LoadedBuild, onerror: (error: Error) => void): McpHt
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
-    ...mcpDeclarations(config),
+    ...mcpDeclarations(config, env),
     server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
     onerror,
   }

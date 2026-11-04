@@ -434,6 +434,24 @@ describe("설정 검증", () => {
     }
   })
 
+  test("secret: 32바이트 미만 · 문자열 아님 = 설정 오류", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mext-secret-config-"))
+    try {
+      for (const [i, secret] of ["short", 42].entries()) {
+        const sub = join(dir, String(i))
+        mkdirSync(sub)
+        writeFileSync(join(sub, "mext.config.ts"), `export default ${JSON.stringify({ secret })}\n`)
+        await assert.rejects(loadConfig(sub), /secret must be a string of at least 32 bytes/)
+      }
+      const ok = join(dir, "ok")
+      mkdirSync(ok)
+      writeFileSync(join(ok, "mext.config.ts"), `export default ${JSON.stringify({ secret: "x".repeat(32) })}\n`)
+      assert.equal((await loadConfig(ok)).secret, "x".repeat(32))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("루트 세그먼트 login · logout · mcp = RESERVED_ID (cli 설정이 있을 때만)", () => {
     const command = defineCommand({ description: "x", input: z.object({}), readOnly: true, execute: () => null })
     const reg = createRegistry({
