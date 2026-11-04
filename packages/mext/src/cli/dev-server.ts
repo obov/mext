@@ -18,8 +18,8 @@ export type DevChildMessage =
   | { type: "ready"; port: number; commands: number }
   | { type: "error"; message: string }
 
-/** 부모 → 자식 */
-export type DevParentMessage = { type: "shutdown" }
+/** 부모 → 자식. retire = 새 자식으로 교체됨 (listen 스트림을 닫고 진행 중 요청은 끝까지), shutdown = 종료 */
+export type DevParentMessage = { type: "shutdown" } | { type: "retire" }
 
 const send = (message: DevChildMessage): Promise<void> =>
   new Promise((resolve) => {
@@ -70,6 +70,7 @@ async function main(): Promise<void> {
     })
   })
   process.on("message", (message: DevParentMessage) => {
+    if (message?.type === "retire") void listener.closeSubscriptions()
     if (message?.type !== "shutdown") return
     void listener.close().finally(() => {
       server.closeAllConnections()

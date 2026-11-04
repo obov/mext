@@ -170,11 +170,11 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
   return value
 }
 
-/** 서버 선언 (모든 transport): config.mcp 의 name · instructions · capabilities + secret (requestStateKey). onConnect 는 stdio 만 따로 */
+/** 서버 선언 (모든 transport): config.mcp 의 name · instructions · capabilities + secret (requestStateKey) + state. onConnect 는 stdio 만 따로 */
 export function mcpDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
-): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string } {
+): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string; state?: MextState } {
   const mcp = config.mcp
   const secret = resolveSecret(config, env)
   return {
@@ -182,6 +182,7 @@ export function mcpDeclarations(
     ...(mcp?.instructions !== undefined ? { instructions: mcp.instructions } : {}),
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
     ...(secret !== undefined ? { requestStateKey: secret } : {}),
+    ...(config.state !== undefined ? { state: config.state } : {}),
   }
 }
 

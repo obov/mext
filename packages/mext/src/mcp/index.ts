@@ -47,6 +47,14 @@ export {
 export type { McpAuthRequest, McpFetchHandler, McpHttpListener, McpHttpOptions, McpHttpServer, OAuthResourceOptions } from "./http.ts"
 export { DECLARED_ERROR_RPC_CODE, installResourceHandlers, PERMISSION_DENIED_RPC_CODE, RESOURCE_READ_CACHE } from "./resources.ts"
 export type { ResourceHandlerOptions } from "./resources.ts"
+export {
+  narrowListenRequest,
+  RESOURCE_UPDATED_CHANNEL,
+  resourceUpdates,
+  subscribable,
+  subscriptionPermitted,
+} from "./subscriptions.ts"
+export type { ResourceUpdates, SubscriptionOptions } from "./subscriptions.ts"
 export { mcpInstallText } from "./install.ts"
 export type { McpInstallOptions } from "./install.ts"
 export { redirectStdout, serveMcpStdio } from "./stdio.ts"

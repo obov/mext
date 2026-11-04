@@ -750,8 +750,6 @@ resourceSubscriptions
 notifications/tasks   미지원 (task 상태는 폴링)
 ```
 
-미구현: 12.5 전체.
-
 ### 12.6 Tasks 확장 (io.modelcontextprotocol/tasks)
 
 ```ts

@@ -31,6 +31,8 @@ export interface InvokeOptions {
   transport?: Transport
   /** W3C trace context carrier (MCP params._meta 의 traceparent · tracestate). span 의 부모 */
   traceContext?: Record<string, unknown>
+  /** ctx.resourceUpdated (§12.5). 기본 = no-op */
+  resourceUpdated?: (uri: string) => Promise<void>
 }
 
 export interface InvokeResult {
@@ -167,7 +169,18 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions):
     progress: options.progress ?? (() => {}),
     ask: ask as Ask,
     app: options.app ?? ({} as MextApp),
+    resourceUpdated: options.resourceUpdated ?? noResourceUpdates,
   }
+}
+
+/** state 없는 실행 (로컬 CLI · stateless 서버). uri 형식 오류만 TypeError */
+async function noResourceUpdates(uri: string): Promise<void> {
+  assertResourceUri(uri)
+}
+
+/** ctx.resourceUpdated uri: 비어 있지 않은 문자열. 아니면 TypeError (핸들러 버그) */
+export function assertResourceUri(uri: unknown): asserts uri is string {
+  if (typeof uri !== "string" || uri === "") throw new TypeError(`resourceUpdated uri must be a non-empty string: ${JSON.stringify(uri)}`)
 }
 
 /** ctx.ask url: http(s) 절대 URL. 아니면 TypeError */

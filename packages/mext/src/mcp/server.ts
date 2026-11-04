@@ -21,6 +21,8 @@ import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
 import { installResourceHandlers, RESOURCE_READ_CACHE } from "./resources.ts"
+import { installSubscriptions, resourceUpdatedFn } from "./subscriptions.ts"
+import type { MextState } from "../state.ts"
 
 type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof McpServer>[1]>["capabilities"]>
 
@@ -69,6 +71,10 @@ export interface McpCoreOptions {
    * mext start = manifest.json 의 manifestHash (같은 함수로 계산한 값)
    */
   manifestHash?: string
+  /** 주입 state (§12.1). 자원 구독 (resources.subscribe · ctx.resourceUpdated, §12.5). 없음 = stateless */
+  state?: MextState
+  /** 응답에 영향 없는 오류 보고 (state.bus 구독 실패) */
+  onerror?: (error: Error) => void
 }
 
 /**
@@ -83,6 +89,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
   const meta = { [MANIFEST_HASH_META_KEY]: options.manifestHash ?? registryManifestHash(options.registry) }
   const discoverMeta = { ...meta, [TOOLS_META_KEY]: options.tools ?? "execute" }
   const experimental = options.capabilities?.experimental
+  const resourceUpdated = resourceUpdatedFn(options.state)
   const capabilities = {
     ...(experimental && Object.keys(experimental).length > 0 ? { experimental: { ...experimental } } : {}),
     tools: { listChanged: false },
@@ -110,6 +117,14 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
         ...(options.transport ? { transport: options.transport } : {}),
       })
     }
+    installSubscriptions(server, {
+      state: options.state,
+      resources: options.registry.resources,
+      era: requestContext.era,
+      // HTTP = 진입점이 SDK bus 로 전달 (createMcpFetchHandler), stdio = 연결 인스턴스가 전달
+      deliver: options.transport === "stdio",
+      ...(options.onerror ? { onerror: options.onerror } : {}),
+    })
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -122,7 +137,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
           annotations: tool.annotations,
           ...(tool._meta ? { _meta: tool._meta } : {}),
         },
-        async (args, ctx) => withMeta(await runTool(options, tools, tool, args, ctx, principal, getApp, signer), meta),
+        async (args, ctx) => withMeta(await runTool(options, tools, tool, args, ctx, principal, getApp, signer, resourceUpdated), meta),
       )
     }
     return server
@@ -162,6 +177,7 @@ async function runTool(
   principal: Principal,
   getApp: () => Promise<MextApp>,
   signer: RequestStateSigner,
+  resourceUpdated: (uri: string) => Promise<void>,
 ): Promise<CallToolResult | InputRequiredResult> {
   const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
   try {
@@ -173,6 +189,7 @@ async function runTool(
       app,
       tools,
       input: { ...inputRound(ctx), signer },
+      resourceUpdated,
       ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier(ctx) } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
     })

@@ -359,11 +359,12 @@ class DevSupervisor {
     this.flush()
   }
 
-  /** 진행 중 요청이 끝나면 종료 */
+  /** 진행 중 요청이 끝나면 종료. subscriptions/listen 스트림은 끝나지 않으므로 자식이 완료 result 후 닫는다 (§12.5) */
   private retire(child: ServerChild): void {
     child.retiring = true
     this.retired.add(child)
     if (child.inflight === 0) this.stop(child)
+    else if (child.proc.connected) child.proc.send({ type: "retire" } satisfies DevParentMessage, () => {})
   }
 
   private stop(child: ServerChild): void {

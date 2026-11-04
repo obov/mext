@@ -47,6 +47,11 @@ export interface CommandContext {
   progress(update: ProgressUpdate): void
   ask: Ask
   app: MextApp
+  /**
+   * 자원 갱신 알림 (§12.5) → 구독 중인 subscriptions/listen 스트림에 notifications/resources/updated.
+   * state 없음 · 구독 없음 · 로컬 CLI 실행 = no-op. bus 발행 실패 = stderr 1줄 (거부하지 않음)
+   */
+  resourceUpdated(uri: string): Promise<void>
 }
 
 export type InputSchema = z.ZodObject

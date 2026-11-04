@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { Readable } from "node:stream"
-import { createMcpHandler, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
+import { createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
 import type { MextApp } from "../command.ts"
 import { isMextError, type MextError } from "../errors.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
@@ -11,6 +11,8 @@ import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "./server.ts"
+import type { MextState } from "../state.ts"
+import { bridgeResourceUpdates, narrowListenRequest, resourceUpdatedFn, trackBody } from "./subscriptions.ts"
 
 /** 요청 본문 상한 (SDK 기본과 같음) */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -64,6 +66,8 @@ export interface McpHttpOptions {
   oauth?: OAuthResourceOptions
   /** routes/ (§12.4). MCP 엔드포인트 밖 경로. Origin 검사 · auth 없음. ctx.app = MCP 와 같은 인스턴스 */
   routes?: readonly RouteEntry[]
+  /** 주입 state (§12.1). 자원 구독 · ctx.resourceUpdated (§12.5) */
+  state?: MextState
 }
 
 export interface OAuthResourceOptions {
@@ -78,16 +82,20 @@ export interface OAuthResourceOptions {
 export const PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
 
 export type McpHttpListener = ((req: IncomingMessage, res: ServerResponse) => void) & {
-  /** 진행 중인 요청 abort · SDK handler 정리 */
+  /** subscriptions/listen 스트림을 완료 result 후 닫고 → 진행 중인 요청 abort · SDK handler 정리 */
   close(): Promise<void>
+  /** subscriptions/listen 스트림만 완료 result 후 닫는다 (mext dev 자식 교체). 이후 listen 요청은 계속 받는다 */
+  closeSubscriptions(): Promise<void>
 }
 
 /** Web 표준 (Request → Response) MCP 처리기. handler.js · 다른 런타임 · node:http 어댑터가 공유 */
 export interface McpFetchHandler {
   /** 거부하지 않는다 (내부 오류 = 500 JSON-RPC 오류). request.signal abort = 핸들러 ctx.signal abort */
   fetch(request: Request): Promise<Response>
-  /** SDK handler 정리 */
+  /** SDK handler 정리 (subscriptions/listen 스트림 = 완료 result 후 닫음) */
   close(): Promise<void>
+  /** 열린 subscriptions/listen 스트림을 완료 result 후 닫는다. 소비자가 끝까지 읽으면 resolve (상한 1초) */
+  closeSubscriptions(): Promise<void>
 }
 
 /**
@@ -99,7 +107,10 @@ export interface McpFetchHandler {
 export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler {
   // ctx.app = 프로세스당 1회. 명령어 · route 가 공유
   const app = options.app ? onceApp(options.app) : undefined
-  const routes = options.routes?.length ? createRouteDispatcher({ routes: options.routes, app: onceApp(app) }) : undefined
+  const resourceUpdated = resourceUpdatedFn(options.state)
+  const routes = options.routes?.length
+    ? createRouteDispatcher({ routes: options.routes, app: onceApp(app), resourceUpdated })
+    : undefined
   const factory = createMcpServerFactory({
     registry: options.registry,
     ...(app ? { app } : {}),
@@ -111,10 +122,18 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
+    ...(options.state ? { state: options.state } : {}),
     transport: "http",
   })
   const report = reporter(options.onerror)
   const sdkOptions = options.onerror ? { onerror: report } : {}
+  // subscriptions/listen (§12.5) = 전용 SDK handler (ack · 15초 keepalive · 완료 result). 갱신 = state 허브 → SDK bus
+  const listenBus = new InMemoryServerEventBus(report)
+  const subscriptions = { state: options.state, resources: options.registry.resources }
+  const unbridge = bridgeResourceUpdates(listenBus, { ...subscriptions, onerror: report })
+  const createListenHandler = (): McpHttpHandler => createMcpHandler(factory, { ...sdkOptions, bus: listenBus })
+  let listenHandler = createListenHandler()
+  const listenBodies = new Set<Promise<void>>()
   // 진행률 없는 요청 = JSON (auto: 관련 메시지가 없으면 단일 JSON), 진행률 있는 요청 = SSE
   const jsonHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "auto" })
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
@@ -167,6 +186,13 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     const parsedBody = parsed === NOT_JSON ? undefined : parsed
     // 2025-11-25 이하 (envelope 없음) = SDK stateless 레거시 경로. 진행률 기반 SSE 전환은 2026-07-28 요청만
     const legacy = await isLegacyRequest(sdkRequest, parsedBody, { maxRequestBodySize: MAX_BODY_BYTES })
+    const listen = legacy ? undefined : narrowListenRequest(parsedBody, subscriptions, principal)
+    if (listen !== undefined) {
+      const { response, done } = trackBody(await listenHandler.fetch(sdkRequest, { authInfo: principalAuthInfo(principal), parsedBody: listen }))
+      listenBodies.add(done)
+      void done.then(() => listenBodies.delete(done))
+      return response
+    }
     const handler: McpHttpHandler = !legacy && hasProgressToken(parsedBody) ? sseHandler : jsonHandler
     return handler.fetch(sdkRequest, {
       authInfo: principalAuthInfo(principal),
@@ -183,11 +209,29 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
         return jsonResponse(500, rpcError(-32_603, "Internal server error"))
       }
     },
+    closeSubscriptions,
     async close() {
-      await Promise.all([jsonHandler.close(), sseHandler.close()])
+      unbridge()
+      await closeSubscriptions()
+      await Promise.all([listenHandler.close(), jsonHandler.close(), sseHandler.close()])
     },
   }
+
+  async function closeSubscriptions(): Promise<void> {
+    // SDK handler.close = 열린 listen 스트림마다 완료 result 후 닫음. 이후 listen 은 새 handler 가 받는다
+    const closing = listenHandler
+    listenHandler = createListenHandler()
+    await closing.close()
+    const pending = [...listenBodies]
+    if (pending.length === 0) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([Promise.all(pending), new Promise<void>((resolve) => (timer = setTimeout(resolve, LISTEN_DRAIN_MS)))])
+    clearTimeout(timer)
+  }
 }
+
+/** 서버 종료 시 listen 스트림의 완료 result 를 클라이언트가 읽기까지 기다리는 상한 (ms) */
+const LISTEN_DRAIN_MS = 1_000
 
 /** createMcpFetchHandler 의 node:http 어댑터. 응답 · SSE 를 스트리밍, 클라이언트 연결 종료 = request.signal abort */
 export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
@@ -218,7 +262,11 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
         else res.destroy()
       })
   }) as McpHttpListener
+  listener.closeSubscriptions = () => core.closeSubscriptions()
   listener.close = async () => {
+    await core.closeSubscriptions()
+    // 완료 result 를 쓴 응답의 end (sendResponse) 가 연결 정리 전에 실행되도록
+    await new Promise<void>((resolve) => setImmediate(resolve))
     for (const c of inflight) c.abort()
     inflight.clear()
     await core.close()

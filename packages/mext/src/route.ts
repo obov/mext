@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url"
 import type { MextApp } from "./command.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
+import { assertResourceUri } from "./invoke.ts"
 import { MCP_PATH } from "./mcp/constants.ts"
 
 /**
@@ -21,6 +22,8 @@ export interface RouteContext {
   app: MextApp
   /** 요청 취소 (클라이언트 연결 종료) */
   signal: AbortSignal
+  /** 자원 갱신 알림 (§12.5). 명령어 ctx.resourceUpdated 와 같음 (state 없음 = no-op) */
+  resourceUpdated(uri: string): Promise<void>
 }
 
 /** routes/ 모듈의 GET · POST · PUT · PATCH · DELETE export */
@@ -177,6 +180,8 @@ export interface RouteDispatchOptions {
   app: () => Promise<MextApp>
   /** 예외 보고. 기본 console.error (stderr) */
   log?: (line: string) => void
+  /** ctx.resourceUpdated. 기본 = no-op (uri 형식만 검사) */
+  resourceUpdated?: (uri: string) => Promise<void>
 }
 
 /**
@@ -186,6 +191,7 @@ export interface RouteDispatchOptions {
  */
 export function createRouteDispatcher(options: RouteDispatchOptions): (request: Request, url: URL) => Promise<Response | undefined> {
   const log = options.log ?? ((line: string) => console.error(line))
+  const resourceUpdated = options.resourceUpdated ?? (async (uri: string) => assertResourceUri(uri))
   const compiled = options.routes
     .map((route) => ({ route, segments: route.path === "/" ? [] : route.path.slice(1).split("/") }))
     .map(({ route, segments }) => ({
@@ -250,7 +256,7 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
       const mod = await loadModule(route)
       const handler = mod[method]
       if (typeof handler !== "function") throw new TypeError(`${route.file ?? route.path}: export ${method} is not a function`)
-      const ctx: RouteContext = { params: Object.freeze(params), app: await options.app(), signal: request.signal }
+      const ctx: RouteContext = { params: Object.freeze(params), app: await options.app(), signal: request.signal, resourceUpdated }
       const response: unknown = await handler(request, ctx)
       if (!(response instanceof Response)) throw new TypeError(`route ${method} ${route.path} did not return a Response`)
       if (!head) return response

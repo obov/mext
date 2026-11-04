@@ -9,6 +9,8 @@ import type { Registry } from "../registry.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, type McpCoreOptions } from "./server.ts"
+import type { MextState } from "../state.ts"
+import { narrowListenRequest } from "./subscriptions.ts"
 
 export interface McpStdioOptions {
   registry: Registry
@@ -50,6 +52,8 @@ export interface McpStdioOptions {
   instrumentation?: Instrumentation
   /** _meta["dev.mext/manifestHash"]. McpCoreOptions.manifestHash (기본 = registry 로 계산) */
   manifestHash?: string
+  /** 주입 state (§12.1). 자원 구독 · ctx.resourceUpdated (§12.5) */
+  state?: MextState
 }
 
 export interface McpStdioServer {
@@ -64,9 +68,10 @@ export interface McpStdioServer {
  * 헤더 검증 · Origin · 바인딩 · Authorization 은 해당 없음. 주체 = 로컬 (kind local).
  */
 export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
+  const principal = options.principal ?? localPrincipal()
   const core = createMcpServerFactory({
     registry: options.registry,
-    principal: options.principal ?? localPrincipal(),
+    principal,
     ...(options.app ? { app: options.app } : {}),
     ...(options.tools ? { tools: options.tools } : {}),
     ...(options.name ? { name: options.name } : {}),
@@ -76,6 +81,8 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
+    ...(options.state ? { state: options.state } : {}),
+    ...(options.onerror ? { onerror: options.onerror } : {}),
     transport: "stdio",
   })
   const onConnect = options.onConnect
@@ -134,8 +141,15 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     }
   } else {
     handle = serveStdio(factory, options.onerror ? { transport, onerror: options.onerror } : { transport })
-    // serveStdio 가 onclose 를 동기적으로 설정한 뒤 감싼다 (stdin 이벤트는 비동기)
+    // serveStdio 가 onclose · onmessage 를 동기적으로 설정한 뒤 감싼다 (stdin 이벤트는 비동기)
     wrapClose()
+    // subscriptions/listen (§12.5): SDK StdioListenRouter 가 ack 하기 전에 notifications 를 허용 부분으로
+    const subscriptions = { state: options.state, resources: options.registry.resources }
+    const sdkOnMessage = transport.onmessage
+    transport.onmessage = (message) => {
+      const listen = narrowListenRequest(message, subscriptions, principal)
+      sdkOnMessage?.((listen ?? message) as typeof message)
+    }
   }
   return {
     closed,
