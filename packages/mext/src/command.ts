@@ -58,7 +58,7 @@ export interface CommandDefinition<I extends InputSchema, R> {
   description: string
   /** 필수. 최상위 z.object */
   input: I
-  /** 선택. MCP outputSchema 의 원본 */
+  /** 선택. MCP outputSchema 의 원본 (tools: "command"). 있으면 모든 어댑터가 반환값을 검증 (실패 = EXECUTION_ERROR) */
   output?: z.ZodType
   readOnly?: boolean
   destructive?: boolean

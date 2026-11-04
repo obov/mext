@@ -47,6 +47,8 @@ interface Counts {
   list: number
   help: number
   call: number
+  /** server/discover (범용 형태의 노출 방식 조회, §12.2) */
+  discover: number
   other: number
 }
 
@@ -62,7 +64,7 @@ let http: Server
 let url: string
 
 function resetCounts(): void {
-  counts = { list: 0, help: 0, call: 0, other: 0 }
+  counts = { list: 0, help: 0, call: 0, discover: 0, other: 0 }
 }
 
 before(async () => {
@@ -88,6 +90,7 @@ before(async () => {
       const body = Buffer.concat(chunks).toString("utf8")
       const msg = JSON.parse(body) as { method?: string; params?: { arguments?: { command?: string } } }
       if (msg.method === "tools/list") counts.list++
+      else if (msg.method === "server/discover") counts.discover++
       else if (msg.method === "tools/call") msg.params?.arguments?.command === "help" ? counts.help++ : counts.call++
       else counts.other++
       const headers = new Headers()
@@ -240,7 +243,7 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
     const first = await counted(() => customer(["notes", "list", "--json"], env))
     assert.equal(first.result.code, 0, first.result.stderr)
     assert.deepEqual(json(first.result.stdout), { notes: [], owner: null })
-    assert.deepEqual(first.counts, { list: 1, help: 0, call: 1, other: 0 })
+    assert.deepEqual(first.counts, { list: 1, help: 0, call: 1, discover: 0, other: 0 })
 
     const entry = json(readFileSync(cacheFile(dir), "utf8"))
     assert.equal(entry.format, 1)
@@ -255,11 +258,11 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
 
     const second = await counted(() => customer(["notes", "list", "--owner", "bob", "--json"], env))
     assert.deepEqual(json(second.result.stdout), { notes: [], owner: "bob" })
-    assert.deepEqual(second.counts, { list: 0, help: 0, call: 1, other: 0 })
+    assert.deepEqual(second.counts, { list: 0, help: 0, call: 1, discover: 0, other: 0 })
     for (const argv of [["help"], ["notes", "--help"], ["ping", "--help", "--json"]]) {
       const h = await counted(() => customer(argv, env))
       assert.equal(h.result.code, 0, h.result.stderr)
-      assert.deepEqual(h.counts, { list: 0, help: 0, call: 0, other: 0 }, argv.join(" "))
+      assert.deepEqual(h.counts, { list: 0, help: 0, call: 0, discover: 0, other: 0 }, argv.join(" "))
     }
     // 같은 캐시 파일 재사용 (쓰기 없음)
     assert.deepEqual(json(readFileSync(cacheFile(dir), "utf8")), entry)
@@ -274,7 +277,7 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
     const run = await counted(() => customer(["notes", "archive", "--id", "n1", "--json"], env))
     assert.equal(run.result.code, 0, run.result.stderr)
     assert.deepEqual(json(run.result.stdout), { archived: "n1" })
-    assert.deepEqual(run.counts, { list: 0, help: 1, call: 1, other: 0 })
+    assert.deepEqual(run.counts, { list: 0, help: 1, call: 1, discover: 0, other: 0 })
     const entry = json(readFileSync(cacheFile(dir), "utf8"))
     assert.equal(entry.manifestHash, v2Hash)
     assert.equal(entry.stale, undefined)
@@ -282,10 +285,10 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
 
     const again = await counted(() => customer(["notes", "archive", "--id", "n2", "--json"], env))
     assert.deepEqual(json(again.result.stdout), { archived: "n2" })
-    assert.deepEqual(again.counts, { list: 0, help: 0, call: 1, other: 0 })
+    assert.deepEqual(again.counts, { list: 0, help: 0, call: 1, discover: 0, other: 0 })
     const help = await counted(() => customer(["notes", "archive", "--help"], env))
     assert.match(help.result.stdout, /Archive a note/)
-    assert.deepEqual(help.counts, { list: 0, help: 0, call: 0, other: 0 })
+    assert.deepEqual(help.counts, { list: 0, help: 0, call: 0, discover: 0, other: 0 })
 
     // 서버에도 없는 명령어 = 재조회 후 서버의 UNKNOWN_COMMAND (exit 2)
     const unknown = await counted(() => customer(["notes", "nope"], env))
@@ -301,21 +304,21 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
     const env = { CACHECLI_CACHE_DIR: dir }
     const first = await counted(() => customer(["notes", "list", "--json"], env))
     assert.deepEqual(json(first.result.stdout), { notes: [], owner: null })
-    assert.deepEqual(first.counts, { list: 1, help: 0, call: 1, other: 0 })
+    assert.deepEqual(first.counts, { list: 1, help: 0, call: 1, discover: 0, other: 0 })
     const stale = json(readFileSync(cacheFile(dir), "utf8"))
     assert.equal(stale.stale, true)
     assert.equal(stale.manifestHash, v2Hash)
 
     const second = await counted(() => customer(["notes", "list", "--json"], env))
     assert.deepEqual(json(second.result.stdout), { notes: [], owner: null })
-    assert.deepEqual(second.counts, { list: 1, help: 1, call: 1, other: 0 })
+    assert.deepEqual(second.counts, { list: 1, help: 1, call: 1, discover: 0, other: 0 })
     const refreshed = json(readFileSync(cacheFile(dir), "utf8"))
     assert.equal(refreshed.stale, undefined)
     assert.equal(refreshed.manifestHash, v2Hash)
     assert.ok(refreshed.help["notes.list"].help)
 
     const third = await counted(() => customer(["notes", "list", "--json"], env))
-    assert.deepEqual(third.counts, { list: 0, help: 0, call: 1, other: 0 })
+    assert.deepEqual(third.counts, { list: 0, help: 0, call: 1, discover: 0, other: 0 })
   })
 
   test("수명 지남 · 클라이언트 버전 변경 = 캐시 무효 (tools/list 재조회)", async () => {
@@ -326,12 +329,12 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
     const entry = json(readFileSync(cacheFile(dir), "utf8"))
     writeFileSync(cacheFile(dir), JSON.stringify({ ...entry, fetchedAt: Date.now() - 300_001 }))
     const expired = await counted(() => customer(["ping", "--json"], env))
-    assert.deepEqual(expired.counts, { list: 1, help: 0, call: 1, other: 0 })
+    assert.deepEqual(expired.counts, { list: 1, help: 0, call: 1, discover: 0, other: 0 })
     assert.ok(json(readFileSync(cacheFile(dir), "utf8")).fetchedAt > entry.fetchedAt)
 
     writeFileSync(cacheFile(dir), JSON.stringify({ ...entry, fetchedAt: Date.now(), client: { ...entry.client, version: "0.9.0" } }))
     const upgraded = await counted(() => customer(["ping", "--json"], env))
-    assert.deepEqual(upgraded.counts, { list: 1, help: 0, call: 1, other: 0 })
+    assert.deepEqual(upgraded.counts, { list: 1, help: 0, call: 1, discover: 0, other: 0 })
     assert.equal(json(readFileSync(cacheFile(dir), "utf8")).client.version, "1.0.0")
   })
 
@@ -348,7 +351,7 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
       // 캐시에 있는 help = 요청 없이 같은 출력
       const cached = await counted(() => customer(["notes", "archive", "--help"], env))
       assert.deepEqual(cached.result, online)
-      assert.deepEqual(cached.counts, { list: 0, help: 0, call: 0, other: 0 })
+      assert.deepEqual(cached.counts, { list: 0, help: 0, call: 0, discover: 0, other: 0 })
       assert.deepEqual(await customer(["help"], env), onlineRoot)
       // 캐시에 없는 help (서버 해시 ≠ 내장) = 연결 실패 → 내장 manifest (stderr 경고)
       const builtin = await customer(["ping", "--help"], env)
@@ -384,25 +387,25 @@ describe("번들 고객 CLI: 캐시 · drift", () => {
 /* ------------------------------------------------------------ mext run --url */
 
 describe("mext run --url: 캐시 (bin = mext, 내장 manifest 없음)", () => {
-  test("첫 실행 tools/list + help + tools/call, 두 번째 = tools/call 만 · 같은 출력", async () => {
+  test("첫 실행 tools/list + server/discover + help + tools/call, 두 번째 = tools/call 만 · 같은 출력", async () => {
     current = v1
     const env = { MEXT_CACHE_DIR: freshDir() }
     const first = await counted(() => mextRemote(["notes", "list", "--json"], env))
     assert.equal(first.result.code, 0, first.result.stderr)
-    assert.deepEqual(first.counts, { list: 1, help: 1, call: 1, other: 0 })
+    assert.deepEqual(first.counts, { list: 1, help: 1, call: 1, discover: 1, other: 0 })
     const second = await counted(() => mextRemote(["notes", "list", "--json"], env))
     assert.deepEqual(second.result, first.result)
-    assert.deepEqual(second.counts, { list: 0, help: 0, call: 1, other: 0 })
+    assert.deepEqual(second.counts, { list: 0, help: 0, call: 1, discover: 0, other: 0 })
     const entry = json(readFileSync(cacheFile(env.MEXT_CACHE_DIR), "utf8"))
     assert.deepEqual(entry.client, { bin: "mext", version: MEXT_VERSION, mext: MEXT_VERSION })
     assert.equal(entry.manifestHash, v1Hash)
 
     // help: 처음 보는 대상만 서버, 이후 캐시
     const help = await counted(() => mextRemote(["help"], env))
-    assert.deepEqual(help.counts, { list: 0, help: 1, call: 0, other: 0 })
+    assert.deepEqual(help.counts, { list: 0, help: 1, call: 0, discover: 0, other: 0 })
     const helpAgain = await counted(() => mextRemote(["help"], env))
     assert.deepEqual(helpAgain.result, help.result)
-    assert.deepEqual(helpAgain.counts, { list: 0, help: 0, call: 0, other: 0 })
+    assert.deepEqual(helpAgain.counts, { list: 0, help: 0, call: 0, discover: 0, other: 0 })
   })
 
   test("서버 변경: 새 명령어 = 캐시 miss 로 서버 help, 기존 명령어 결과 해시 불일치 = stale → 다음 실행 재조회", async () => {
@@ -413,12 +416,12 @@ describe("mext run --url: 캐시 (bin = mext, 내장 manifest 없음)", () => {
     const archive = await counted(() => mextRemote(["notes", "archive", "--id", "a", "--json"], env))
     assert.equal(archive.result.code, 0, archive.result.stderr)
     assert.deepEqual(json(archive.result.stdout), { archived: "a" })
-    assert.deepEqual(archive.counts, { list: 0, help: 1, call: 1, other: 0 })
+    assert.deepEqual(archive.counts, { list: 0, help: 1, call: 1, discover: 0, other: 0 })
     assert.equal(json(readFileSync(cacheFile(env.MEXT_CACHE_DIR), "utf8")).stale, true)
     const next = await counted(() => mextRemote(["notes", "list", "--json"], env))
-    assert.deepEqual(next.counts, { list: 1, help: 1, call: 1, other: 0 })
+    assert.deepEqual(next.counts, { list: 1, help: 1, call: 1, discover: 1, other: 0 })
     const after = await counted(() => mextRemote(["notes", "list", "--json"], env))
-    assert.deepEqual(after.counts, { list: 0, help: 0, call: 1, other: 0 })
+    assert.deepEqual(after.counts, { list: 0, help: 0, call: 1, discover: 0, other: 0 })
     current = v1
   })
 
@@ -426,7 +429,7 @@ describe("mext run --url: 캐시 (bin = mext, 내장 manifest 없음)", () => {
     current = v1
     for (let i = 0; i < 2; i++) {
       const run = await counted(() => mextRemote(["notes", "list"], {}))
-      assert.deepEqual(run.counts, { list: 1, help: 1, call: 1, other: 0 })
+      assert.deepEqual(run.counts, { list: 1, help: 1, call: 1, discover: 1, other: 0 })
     }
   })
 })

@@ -183,6 +183,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     mextVersion: version,
     buildId: buildIdOf(version, hash, output),
     manifestHash: hash,
+    tools: config.tools ?? "execute",
     ...(hasConfig ? { config: "config.js" } : {}),
     ...(hasInstrumentation ? { instrumentation: "instrumentation.js" } : {}),
     ...(base.description !== undefined ? { description: base.description } : {}),

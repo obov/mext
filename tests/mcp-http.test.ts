@@ -1,9 +1,15 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { join } from "node:path"
+import { z } from "zod"
 import {
+  CommandError,
+  createRegistry,
+  defineCommand,
+  invoke,
   loadRegistry,
   mcpInstallText,
+  OutputValidationError,
   startMcpHttpServer,
   unauthenticated,
   type McpHttpOptions,
@@ -189,6 +195,7 @@ describe("MCP Streamable HTTP", () => {
     assert.ok(result.supportedVersions.includes(VERSION))
     assert.ok(result.capabilities.tools)
     assert.equal(typeof result.ttlMs, "number")
+    assert.equal((result as { _meta?: Record<string, unknown> })._meta?.["dev.mext/tools"], "execute")
   })
 
   test("tools/list: execute 1개 · x-mcp-header · ttlMs · cacheScope · 최악값 annotations", async () => {
@@ -391,6 +398,168 @@ describe("노출 방식 split", () => {
         ],
       )
     })
+  })
+})
+
+describe("노출 방식 command (§12.2)", () => {
+  const user = z.object({ id: z.string(), name: z.string() })
+  const commandRegistry = () =>
+    createRegistry({
+      commands: [
+        {
+          id: "users.get",
+          command: defineCommand({
+            description: "Get a user by ID",
+            input: z.object({ id: z.string() }),
+            output: user,
+            readOnly: true,
+            aliases: ["fetch"],
+            positional: ["id"],
+            examples: [{ id: "u1" }],
+            // output 에 없는 키 = 파싱 결과에서 빠진다
+            execute: ({ id }) => ({ id, name: "Ada", secret: "x" }),
+          }),
+        },
+        {
+          id: "users.delete",
+          command: defineCommand({
+            description: "Delete a user",
+            input: z.object({ id: z.string() }),
+            destructive: true,
+            scopes: ["users:write"],
+            execute: ({ id }) => ({ deleted: id }),
+          }),
+        },
+        {
+          id: "users.find",
+          command: defineCommand({
+            description: "Find a user",
+            input: z.object({ id: z.string() }),
+            output: user,
+            readOnly: true,
+            execute: ({ id }) => {
+              throw new CommandError("USER_NOT_FOUND", `no user ${id}`)
+            },
+          }),
+        },
+        {
+          id: "stats",
+          command: defineCommand({
+            description: "Count things",
+            input: z.object({}),
+            output: z.object({ count: z.number() }),
+            readOnly: true,
+            execute: () => ({ count: "many" }),
+          }),
+        },
+      ],
+    })
+  const admin = { headers: { Authorization: "Bearer admin" } }
+
+  test("tools/list = 명령어별 도구 (ID 순) + inputSchema · outputSchema · annotations, discover _meta tools", async () => {
+    const registry = commandRegistry()
+    await withServer({ registry, tools: "command", auth: bearerAuth }, async ({ url }) => {
+      const res = await rpc(url, "tools/list", {}, admin)
+      const { result } = (await res.json()) as {
+        result: {
+          tools: {
+            name: string
+            title?: string
+            description: string
+            inputSchema: Record<string, unknown>
+            outputSchema?: Record<string, unknown>
+            annotations: Record<string, unknown>
+            _meta?: Record<string, unknown>
+          }[]
+          ttlMs: number
+        }
+      }
+      assert.deepEqual(
+        result.tools.map((t) => t.name),
+        ["stats", "users.delete", "users.find", "users.get"],
+      )
+      const byName = new Map(result.tools.map((t) => [t.name, t]))
+      const get = byName.get("users.get")!
+      assert.equal(get.description, "Get a user by ID")
+      assert.deepEqual(get.inputSchema, registry.commands.get("users.get")!.inputSchema)
+      assert.deepEqual(get.outputSchema, registry.commands.get("users.get")!.outputSchema)
+      assert.deepEqual(get.annotations, { title: "users.get", readOnlyHint: true, destructiveHint: false })
+      assert.deepEqual(get._meta?.["dev.mext/command"], {
+        aliases: ["users.fetch"],
+        readOnly: true,
+        destructive: false,
+        requiresConfirmation: false,
+        scopes: [],
+        positional: ["id"],
+        examples: [{ id: "u1" }],
+      })
+      const del = byName.get("users.delete")!
+      assert.equal(del.outputSchema, undefined)
+      assert.deepEqual(del.annotations, { title: "users.delete", readOnlyHint: false, destructiveHint: true })
+      assert.equal(JSON.stringify(result.tools).includes("x-mcp-header"), false)
+      assert.equal(result.ttlMs, 300_000)
+
+      const discover = await rpc(url, "server/discover", {}, admin)
+      const d = (await discover.json()) as { result: { _meta: Record<string, unknown> } }
+      assert.equal(d.result._meta["dev.mext/tools"], "command")
+      assert.equal(typeof d.result._meta["dev.mext/manifestHash"], "string")
+    })
+  })
+
+  test("tools/call: 인자 = input, structuredContent = output 파싱 결과, 오류 결과는 검증 안 함, 별칭 = 도구 아님", async () => {
+    await withServer({ registry: commandRegistry(), tools: "command", auth: bearerAuth }, async ({ url }) => {
+      const ok = await call(url, "users.get", { id: "u1" }, admin)
+      assert.equal(ok.isError, undefined)
+      assert.deepEqual(ok.structuredContent, { id: "u1", name: "Ada" })
+      assert.deepEqual(JSON.parse(ok.content[0]!.text), { id: "u1", name: "Ada" })
+
+      const invalid = await call(url, "users.get", {}, admin)
+      assert.equal(errorCode(invalid), "INVALID_ARGUMENT")
+      assert.deepEqual((invalid.structuredContent as { error: { missing_fields: string[] } }).error.missing_fields, ["id"])
+
+      const declared = await call(url, "users.find", { id: "u9" }, admin)
+      assert.equal(errorCode(declared), "USER_NOT_FOUND")
+
+      const write = await call(url, "users.delete", { id: "u1" }, admin)
+      assert.deepEqual(write.structuredContent, { deleted: "u1" })
+      const reader = await call(url, "users.delete", { id: "u1" }, { headers: { Authorization: "Bearer reader" } })
+      assert.equal(errorCode(reader), "PERMISSION_DENIED")
+
+      const alias = await rpc(url, "tools/call", { name: "users.fetch", arguments: { id: "u1" } }, admin)
+      const body = (await readRpc(alias)) as { result?: CallResult; error?: unknown }
+      assert.ok(body.error !== undefined || body.result?.isError === true, JSON.stringify(body))
+    })
+  })
+
+  test("output 불일치 = EXECUTION_ERROR (onCommandError 보고) · execute 노출 · 로컬 invoke 도 같음", async () => {
+    const registry = commandRegistry()
+    const reported: { error: unknown; command: string; transport: string }[] = []
+    const instrumentation = {
+      onCommandError: (error: unknown, info: { command: string; transport: string }) => {
+        reported.push({ error, command: info.command, transport: info.transport })
+      },
+    }
+    for (const [tools, tool, args] of [
+      ["command", "stats", {}],
+      ["execute", "execute", { command: "stats" }],
+    ] as const) {
+      await withServer({ registry, tools, auth: bearerAuth, instrumentation }, async ({ url }) => {
+        const bad = await call(url, tool, args, admin)
+        assert.equal(errorCode(bad), "EXECUTION_ERROR", tools)
+        const error = (bad.structuredContent as { error: Record<string, unknown> }).error
+        assert.deepEqual(Object.keys(error).sort(), ["code", "message"])
+        assert.match(String(error.message), /^stats returned a value that does not match its output schema: count: /)
+      })
+    }
+    assert.equal(reported.length, 2)
+    for (const r of reported) {
+      assert.ok(r.error instanceof OutputValidationError)
+      assert.equal(r.command, "stats")
+      assert.equal(r.transport, "http")
+    }
+    const principal = { id: "local:test", kind: "local" as const, scopes: ["*"] }
+    await assert.rejects(invoke(registry, "stats", {}, { principal }), OutputValidationError)
+    assert.deepEqual((await invoke(registry, "users.fetch", { id: "u2" }, { principal })).value, { id: "u2", name: "Ada" })
   })
 })
 

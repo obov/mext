@@ -1,6 +1,9 @@
 import { parentNamespace } from "../ids.ts"
+import { COMMAND_META_KEY } from "../mcp/constants.ts"
+import { isRecord, type RemoteTool } from "../remote/client.ts"
 import { unknownCommand } from "../lookup.ts"
 import type { Manifest, ManifestCommand, ManifestNamespace } from "../manifest.ts"
+import type { ToolExposure } from "../mcp/dispatch.ts"
 import type { CommandHelp, Help, HelpCommandSummary, HelpNamespaceSummary, NamespaceHelp, RootHelp } from "../mcp/help.ts"
 
 /**
@@ -11,6 +14,8 @@ import type { CommandHelp, Help, HelpCommandSummary, HelpNamespaceSummary, Names
 export type ClientManifestCommand = Omit<ManifestCommand, "file">
 
 export interface ClientManifest {
+  /** 서버 도구 노출 방식 (빌드 manifest tools). command = 명령어 ID 를 도구 이름으로 호출. 없음 = dispatcher (execute · split) */
+  tools?: ToolExposure
   /** commands/_index.md */
   description?: string
   /** 루트 제외, ID 순 */
@@ -20,8 +25,11 @@ export interface ClientManifest {
 }
 
 /** 빌드 manifest → 내장 manifest (mext build 가 호출) */
-export function clientManifest(manifest: Pick<Manifest, "description" | "namespaces" | "commands">): ClientManifest {
+export function clientManifest(
+  manifest: Pick<Manifest, "description" | "namespaces" | "commands"> & { tools?: ToolExposure },
+): ClientManifest {
   const out: ClientManifest = {
+    ...(manifest.tools !== undefined ? { tools: manifest.tools } : {}),
     namespaces: manifest.namespaces.map((n) => ({ ...n })),
     commands: manifest.commands.map((c) => {
       const { file: _file, module: _module, ...rest } = c as ManifestCommand & { module?: string }
@@ -30,6 +38,44 @@ export function clientManifest(manifest: Pick<Manifest, "description" | "namespa
   }
   if (manifest.description !== undefined) out.description = manifest.description
   return out
+}
+
+/**
+ * command 노출 서버의 tools/list → manifest (범용 형태 · stale 번들의 help · 플래그 파싱, §12.2).
+ * 명령어 = 도구 (이름 = ID · description · inputSchema · outputSchema) + _meta[COMMAND_META_KEY] (별칭 · 안전성 · scopes ·
+ * positional · examples, 없으면 annotations 의 readOnlyHint · destructiveHint). 네임스페이스 = ID 의 상위 경로 (설명 없음)
+ */
+export function manifestFromTools(tools: readonly RemoteTool[]): ClientManifest {
+  const commands: ClientManifestCommand[] = []
+  const namespaces = new Set<string>()
+  for (const tool of tools) {
+    const meta = isRecord(tool._meta) && isRecord(tool._meta[COMMAND_META_KEY]) ? tool._meta[COMMAND_META_KEY] : {}
+    const hints = isRecord(tool.annotations) ? tool.annotations : {}
+    const flag = (key: string, hint: unknown): boolean => (typeof meta[key] === "boolean" ? meta[key] : hint === true)
+    const strings = (key: string): string[] =>
+      Array.isArray(meta[key]) ? meta[key].filter((v): v is string => typeof v === "string") : []
+    const command: ClientManifestCommand = {
+      id: tool.name,
+      description: tool.description ?? "",
+      aliases: strings("aliases"),
+      readOnly: flag("readOnly", hints.readOnlyHint),
+      destructive: flag("destructive", hints.readOnlyHint === true ? false : hints.destructiveHint),
+      requiresConfirmation: flag("requiresConfirmation", false),
+      scopes: strings("scopes"),
+      positional: strings("positional"),
+      examples: Array.isArray(meta.examples) ? [...meta.examples] : [],
+      inputSchema: tool.inputSchema ?? { type: "object" },
+    }
+    if (isRecord(tool.outputSchema)) command.outputSchema = tool.outputSchema
+    commands.push(command)
+    for (let ns = parentNamespace(tool.name); ns !== ""; ns = parentNamespace(ns)) namespaces.add(ns)
+  }
+  const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  return {
+    tools: "command",
+    namespaces: [...namespaces].map((id) => ({ id })).sort(byId),
+    commands: commands.sort(byId),
+  }
 }
 
 /** 내장 manifest 의 help (target "" = 루트 · 네임스페이스 · 명령어 ID · 별칭). 없는 target = UNKNOWN_COMMAND */

@@ -434,6 +434,22 @@ describe("설정 검증", () => {
     }
   })
 
+  test("tools: execute · split · command 외 = 설정 오류", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mext-tools-config-"))
+    try {
+      const bad = join(dir, "bad")
+      mkdirSync(bad)
+      writeFileSync(join(bad, "mext.config.ts"), `export default ${JSON.stringify({ tools: "tool" })}\n`)
+      await assert.rejects(loadConfig(bad), /tools must be "execute", "split" or "command"/)
+      const ok = join(dir, "ok")
+      mkdirSync(ok)
+      writeFileSync(join(ok, "mext.config.ts"), `export default ${JSON.stringify({ tools: "command" })}\n`)
+      assert.equal((await loadConfig(ok)).tools, "command")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("secret: 32바이트 미만 · 문자열 아님 = 설정 오류", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mext-secret-config-"))
     try {

@@ -8,3 +8,9 @@ export const DEFAULT_PORT = 3100
  * 고객 CLI 번들도 import (의존 없는 모듈)
  */
 export const MANIFEST_HASH_META_KEY = "dev.mext/manifestHash"
+
+/** server/discover 결과 _meta 의 도구 노출 방식 (execute · split · command). 원격 CLI 범용 형태가 호출 방식을 고른다 (§12.2) */
+export const TOOLS_META_KEY = "dev.mext/tools"
+
+/** command 노출 도구의 tools/list _meta: 명령어 메타데이터 (aliases · 안전성 · scopes · positional · examples) */
+export const COMMAND_META_KEY = "dev.mext/command"

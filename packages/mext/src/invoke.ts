@@ -1,5 +1,5 @@
 import * as z from "zod"
-import type { Ask, AskRequest, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
+import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
@@ -66,7 +66,7 @@ export async function invoke(
       ctx.signal.throwIfAborted()
     }
     try {
-      const value = await command.execute(input, ctx)
+      const value = await parseOutput(entry.id, command, await command.execute(input, ctx))
       return { command: entry.id, value }
     } catch (error) {
       await reportCommandError(error, entry.id, options, ctx.signal)
@@ -107,6 +107,28 @@ export async function parseInput(entry: RegisteredCommand, rawInput: unknown): P
   const result = await (await loadCommand(entry)).input.safeParseAsync(raw)
   if (result.success) return result.data
   throw invalidArgument(entry.id, raw, result.error.issues, entry.inputSchema, [...entry.command.examples])
+}
+
+/**
+ * output 이 있으면 반환값 safeParse (모든 어댑터 · 노출 방식, §12.2). 결과 = 파싱된 값 (outputSchema 와 같은 모양).
+ * 실패 = OutputValidationError (핸들러 예외와 같이 EXECUTION_ERROR · onCommandError 보고). 던진 오류는 검증하지 않는다
+ */
+async function parseOutput(id: string, command: Command, value: unknown): Promise<unknown> {
+  if (!command.output) return value
+  const result = await command.output.safeParseAsync(value)
+  if (result.success) return result.data
+  const summary = result.error.issues
+    .map((i) => (i.path.length > 0 ? `${i.path.map(String).join(".")}: ${i.message}` : i.message))
+    .join("; ")
+  throw new OutputValidationError(`${id} returned a value that does not match its output schema: ${summary}`)
+}
+
+/** output 검증 실패. MextError 가 아님 = 응답 EXECUTION_ERROR (message 만) · onCommandError 보고 */
+export class OutputValidationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "OutputValidationError"
+  }
 }
 
 /** ctx 생성. ask · progress · signal 은 어댑터 주입 */

@@ -1,21 +1,27 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import {
+  buildManifest,
+  clientManifest,
   dispatcherInputSchema,
   errorResult,
   help,
   loadRegistry,
+  mextVersion,
+  registryManifestHash,
   runCli,
+  runCustomerCli,
   startMcpHttpServer,
   unauthenticated,
   type CliIo,
+  type CustomerCliConfig,
   type McpHttpOptions,
   type McpHttpServer,
   type Principal,
@@ -279,6 +285,110 @@ test("split 노출: help 의 tool 로 query · mutate 선택", async () => {
   }
 })
 
+// ---------------------------------------------------------------- command 노출 (§12.2)
+
+describe("command 노출: mext run --url · 고객 CLI 결과 = execute 방식", () => {
+  let execute: McpHttpServer
+  let command: McpHttpServer
+  before(async () => {
+    execute = await startMcpHttpServer({ registry: basicRegistry, auth: tokenAuth(baseTokens()), server: { port: 0 } })
+    command = await startMcpHttpServer({
+      registry: basicRegistry,
+      auth: tokenAuth(baseTokens()),
+      tools: "command",
+      server: { port: 0 },
+    })
+  })
+  after(async () => {
+    await execute.close()
+    await command.close()
+  })
+
+  // 실행 · 별칭 · positional · stdin · 진행률 · 핸들러 예외 · MRTR (확인 · 입력) · 로컬 파싱 오류 · 서버 검증 오류 · 명령어 help
+  const cases: { argv: string[]; input?: string; isTTY?: boolean }[] = [
+    { argv: ["users", "get", "usr_1"] },
+    { argv: ["users", "get", "usr_1", "--verbose", "--json"] },
+    { argv: ["users", "fetch", "usr_2", "--json"] },
+    { argv: ["--json", "users", "get", "-"], input: '{"id":"s","verbose":true}' },
+    { argv: ["users", "list", "--status", "disabled", "--tag", "a", "--tag", "b", "--filter.min-age", "30", "--json"] },
+    { argv: ["ping", "--json"] },
+    { argv: ["jobs", "run", "ok", "--json"] },
+    { argv: ["jobs", "run", "fail", "--json"] },
+    { argv: ["users", "delete", "u1", "--yes", "--json"] },
+    { argv: ["users", "delete", "u1", "--json"] },
+    { argv: ["users", "delete", "u1", "--json"], isTTY: true, input: "y\n" },
+    { argv: ["jobs", "run", "ask", "--json"], isTTY: true, input: "Ada\n36\n" },
+    { argv: ["users", "gett", "--json"] },
+    { argv: ["usres", "get"] },
+    { argv: ["users", "get", "--json"] },
+    { argv: ["users", "get", "x", "--verbos"] },
+    { argv: ["users", "get", "--help"] },
+    { argv: ["users", "delete", "--help", "--json"] },
+  ]
+  /** --help --json 은 JSON 값으로 비교 (tools/list 의 inputSchema = SDK 가 type 키를 앞에 둔다) */
+  const same = (actual: Run, expected: Run, label: string): void => {
+    if (!label.includes("--help --json")) return assert.deepEqual(actual, expected, label)
+    assert.deepEqual({ ...actual, stdout: json(actual.stdout) }, { ...expected, stdout: json(expected.stdout) }, label)
+  }
+
+  test("mext run --url (범용: server/discover 의 tools) = execute 방식", async () => {
+    const cache = await mkdtemp(join(tmpdir(), "mext-command-cache-"))
+    try {
+      for (const { argv, input, isTTY } of cases) {
+        const io = (url: string, env: Record<string, string> = {}) => ({
+          env: { MEXT_URL: url, MEXT_TOKEN: "admin", ...env },
+          ...(input === undefined ? {} : { input }),
+          ...(isTTY ? { isTTY } : {}),
+        })
+        const expected = await mext(["run", ...argv], io(execute.url))
+        const r = await mext(["run", ...argv], io(command.url))
+        same(r, expected, argv.join(" "))
+        // 스키마 캐시 (노출 방식 포함) 로 다시 실행해도 같음
+        await mext(["run", ...argv], io(command.url, { MEXT_CACHE_DIR: cache }))
+        const cached = await mext(["run", ...argv], io(command.url, { MEXT_CACHE_DIR: cache }))
+        same(cached, expected, `cached ${argv.join(" ")}`)
+      }
+      const [file] = await readdir(cache)
+      const entry = JSON.parse(await readFile(join(cache, file!), "utf8")) as { exposure: string; tools: { name: string }[] }
+      assert.equal(entry.exposure, "command")
+      assert.ok(entry.tools.some((t) => t.name === "users.get"))
+    } finally {
+      await rm(cache, { recursive: true, force: true })
+    }
+  })
+
+  test("고객 CLI (번들 = manifest tools · 범용 = server/discover) = execute 방식", async () => {
+    const manifest = clientManifest(buildManifest(basicRegistry))
+    const config = (url: string, tools: "execute" | "command" | undefined): CustomerCliConfig => ({
+      bin: "myapp",
+      url,
+      version: "1.0.0",
+      packageName: "myapp",
+      mextVersion: mextVersion(),
+      manifestHash: registryManifestHash(basicRegistry),
+      ...(tools === undefined ? {} : { manifest: { ...manifest, tools } }),
+    })
+    for (const { argv, input, isTTY } of cases) {
+      const run = async (c: CustomerCliConfig): Promise<Run> => {
+        let stdout = ""
+        let stderr = ""
+        const code = await runCustomerCli(c, argv, {
+          cwd: basicDir,
+          isTTY: isTTY === true,
+          env: { MYAPP_TOKEN: "admin" },
+          stdin: Readable.from(input === undefined ? [] : [input]),
+          stdout: { write: (s: string) => (stdout += s) },
+          stderr: { write: (s: string) => (stderr += s) },
+        })
+        return { code, stdout, stderr }
+      }
+      const expected = await run(config(execute.url, "execute"))
+      same(await run(config(command.url, "command")), expected, `bundled ${argv.join(" ")}`)
+      same(await run(config(command.url, undefined)), await run(config(execute.url, undefined)), `universal ${argv.join(" ")}`)
+    }
+  })
+})
+
 // ---------------------------------------------------------------- SIGINT
 
 test("SIGINT = 응답 스트림 종료 → 서버 ctx.signal abort · exit 130", async () => {
@@ -330,6 +440,11 @@ async function startMrtrStub(registry: Registry) {
     }
     if (msg.method === "tools/list") {
       return reply({ tools: [{ name: "execute", inputSchema: dispatcherInputSchema() }] })
+    }
+    if (msg.method === "server/discover") {
+      // discover 없는 서버 = dispatcher 로 간주 (노출 방식 미상)
+      res.writeHead(200, { "Content-Type": "application/json" })
+      return res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } }))
     }
     calls.push({ headers: req.headers, params: msg.params })
     const { command, args } = msg.params.arguments as { command: string; args?: Record<string, unknown> }

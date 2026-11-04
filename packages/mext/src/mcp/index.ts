@@ -1,4 +1,4 @@
-export { DEFAULT_HOST, DEFAULT_PORT, MANIFEST_HASH_META_KEY, MCP_PATH } from "./constants.ts"
+export { COMMAND_META_KEY, DEFAULT_HOST, DEFAULT_PORT, MANIFEST_HASH_META_KEY, MCP_PATH, TOOLS_META_KEY } from "./constants.ts"
 export {
   callDispatcher,
   dispatcherInputSchema,

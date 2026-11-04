@@ -52,6 +52,8 @@ export interface SchemaCacheEntry {
   stale?: true
   /** tools/list 결과 */
   tools: RemoteTool[]
+  /** server/discover _meta["dev.mext/tools"] (범용 형태). 없음 = dispatcher (execute · split) */
+  exposure?: string
   /** help 대상 ("" = 루트) → 결과 */
   help: Record<string, CachedHelp>
 }
@@ -84,6 +86,7 @@ export async function readSchemaCache(file: string, url: string, client: CacheCl
   if (typeof value.fetchedAt !== "number" || typeof value.ttlMs !== "number") return undefined
   if (!Array.isArray(value.tools) || !isRecord(value.help)) return undefined
   if (value.manifestHash !== undefined && typeof value.manifestHash !== "string") return undefined
+  if (value.exposure !== undefined && typeof value.exposure !== "string") return undefined
   return value as unknown as SchemaCacheEntry
 }
 
@@ -109,6 +112,12 @@ export function isFresh(entry: SchemaCacheEntry, now: number): boolean {
 
 export type SchemaMode = "cache" | "embedded" | "server"
 
+/** 서버 도구 목록 + 노출 방식 (command = 명령어별 도구, 없음 = dispatcher) */
+export interface ToolListing {
+  tools: RemoteTool[]
+  exposure?: string
+}
+
 export interface FetchedHelp {
   value: CachedHelp
   /** 응답 _meta["dev.mext/manifestHash"] */
@@ -122,10 +131,10 @@ export interface SchemaOptions {
   client: CacheClient
   /** 번들 형태의 내장 manifest + 빌드 시 manifestHash */
   embedded?: { manifest: ClientManifest; hash: string }
-  /** 서버 help (tools/call help). UNKNOWN_COMMAND 는 value.error, 그 외 오류 = throw */
-  fetchHelp(target: string, tools: () => Promise<RemoteTool[]>): Promise<FetchedHelp>
-  /** 서버 tools/list */
-  fetchTools(): Promise<{ tools: RemoteTool[]; ttlMs?: number }>
+  /** 서버 help (tools/call help · command 노출 = tools/list). UNKNOWN_COMMAND 는 value.error, 그 외 오류 = throw */
+  fetchHelp(target: string, listing: () => Promise<ToolListing>): Promise<FetchedHelp>
+  /** 서버 tools/list (범용 형태 = + server/discover 의 노출 방식) */
+  fetchTools(): Promise<{ tools: RemoteTool[]; ttlMs?: number; exposure?: string }>
   /** 오프라인 help 안내 (stderr) */
   warn(message: string): void
   now?: () => number
@@ -137,8 +146,10 @@ export interface Schema {
   help(target: string): Promise<Help>
   /** 로컬 (cache · embedded) 파싱 실패 후 서버 help 로 전환. 이미 server = false (재시도 안 함) */
   refetch(): boolean
-  /** dispatcher 도구 목록 (유효 캐시 = 네트워크 없음) */
+  /** 도구 목록 (유효 캐시 = 네트워크 없음) */
   tools(): Promise<RemoteTool[]>
+  /** fetchTools 의 노출 방식 (유효 캐시 = 네트워크 없음). 없음 = dispatcher */
+  exposure(): Promise<string | undefined>
   /** tools/call 결과 _meta 의 manifestHash 관찰. 이번 help 의 해시와 다르면 stale */
   observe(hash: string | undefined): void
   /** 바뀐 내용이 있으면 캐시 파일 쓰기 (실패 무시) */
@@ -160,24 +171,27 @@ export async function openSchema(options: SchemaOptions): Promise<Schema> {
   let hash = cached ? cached.manifestHash : mode === "embedded" ? embedded!.hash : undefined
   let help: Record<string, CachedHelp> = cached ? { ...cached.help } : {}
   let tools: RemoteTool[] | undefined = cached?.tools
+  let exposure: string | undefined = cached?.exposure
   let fetchedAt = cached?.fetchedAt ?? started
   let ttlMs = cached?.ttlMs ?? 0
   let stale = false
   let dirty = false
   let refetched = false
   let warned = false
-  let pendingTools: Promise<RemoteTool[]> | undefined
+  let pendingTools: Promise<ToolListing> | undefined
+  const listing = (list: RemoteTool[]): ToolListing => (exposure === undefined ? { tools: list } : { tools: list, exposure })
 
-  const loadTools = (): Promise<RemoteTool[]> => {
-    if (tools) return Promise.resolve(tools)
+  const loadTools = (): Promise<ToolListing> => {
+    if (tools) return Promise.resolve(listing(tools))
     return (pendingTools ??= options
       .fetchTools()
       .then((r) => {
         tools = r.tools
+        exposure = r.exposure
         ttlMs = r.ttlMs ?? 0
         fetchedAt = clock()
         dirty = true
-        return r.tools
+        return listing(r.tools)
       })
       .finally(() => {
         pendingTools = undefined
@@ -235,7 +249,8 @@ export async function openSchema(options: SchemaOptions): Promise<Schema> {
       hash = undefined
       return true
     },
-    tools: loadTools,
+    tools: async () => (await loadTools()).tools,
+    exposure: async () => (await loadTools()).exposure,
     observe(observed) {
       if (observed === undefined) return
       if (hash === undefined) {
@@ -258,6 +273,7 @@ export async function openSchema(options: SchemaOptions): Promise<Schema> {
         ttlMs,
         ...(stale ? { stale: true as const } : {}),
         tools,
+        ...(exposure !== undefined ? { exposure } : {}),
         help,
       }
       await writeSchemaCache(options.file, entry).catch(() => {})

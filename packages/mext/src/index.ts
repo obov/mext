@@ -27,7 +27,7 @@ export {
   unauthenticated,
 } from "./errors.ts"
 export type { ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
-export { authorize, confirmationMessage, createContext, findCommand, invoke, parseInput } from "./invoke.ts"
+export { authorize, confirmationMessage, createContext, findCommand, invoke, OutputValidationError, parseInput } from "./invoke.ts"
 export type { AskHandler, AskHandlerRequest, InvokeOptions, InvokeResult } from "./invoke.ts"
 export {
   findInstrumentation,

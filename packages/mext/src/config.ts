@@ -16,8 +16,8 @@ export interface MextConfig {
   app?: () => MextApp | Promise<MextApp>
   /** HTTP 전용. 요청마다 Authorization 헤더로 주체 생성. 잘못된 토큰 = unauthenticated() throw */
   auth?: (req: { authorization: string | undefined }) => Principal | Promise<Principal>
-  /** MCP 노출 방식. 기본 "execute" */
-  tools?: "execute" | "split"
+  /** MCP 노출 방식. 기본 "execute". command = 명령어별 도구 (§12.2) */
+  tools?: "execute" | "split" | "command"
   server?: { host?: string; port?: number; allowedOrigins?: string[] }
   /** HTTP 전용. OAuth 보호 자원 메타데이터 (인가 서버 위치). mext login · MCP 클라이언트의 discovery */
   oauth?: OAuthResourceOptions
@@ -216,7 +216,9 @@ function validateConfig(value: unknown): MextConfig {
   if (c.commandsDir !== undefined && typeof c.commandsDir !== "string") fail("commandsDir must be a string")
   if (c.app !== undefined && typeof c.app !== "function") fail("app must be a function")
   if (c.auth !== undefined && typeof c.auth !== "function") fail("auth must be a function")
-  if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split") fail('tools must be "execute" or "split"')
+  if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split" && c.tools !== "command") {
+    fail('tools must be "execute", "split" or "command"')
+  }
   if (c.server !== undefined && (typeof c.server !== "object" || c.server === null)) fail("server must be an object")
   if (c.oauth !== undefined) {
     const o = c.oauth as { authorizationServers?: unknown } | null

@@ -16,7 +16,7 @@ import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
-import { MANIFEST_HASH_META_KEY } from "./constants.ts"
+import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
 
@@ -36,7 +36,7 @@ export interface McpCoreOptions {
   registry: Registry
   /** ctx.app 생성. 처음 필요할 때 한 번 호출 (실패하면 다음 요청에서 재시도) */
   app?: () => MextApp | Promise<MextApp>
-  /** 기본 execute */
+  /** 기본 execute. command = 명령어별 도구 (§12.2) */
   tools?: ToolExposure
   /** serverInfo.name. 기본 "mext" */
   name?: string
@@ -79,6 +79,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
   const meta = { [MANIFEST_HASH_META_KEY]: options.manifestHash ?? registryManifestHash(options.registry) }
+  const discoverMeta = { ...meta, [TOOLS_META_KEY]: options.tools ?? "execute" }
   const experimental = options.capabilities?.experimental
   const capabilities = {
     ...(experimental && Object.keys(experimental).length > 0 ? { experimental: { ...experimental } } : {}),
@@ -91,7 +92,7 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
       ...(options.instructions !== undefined && options.instructions !== "" ? { instructions: options.instructions } : {}),
       cacheHints: { "tools/list": TOOLS_LIST_CACHE, "server/discover": TOOLS_LIST_CACHE },
     })
-    withDiscoverMeta(server, meta)
+    withDiscoverMeta(server, discoverMeta)
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -99,7 +100,10 @@ export function createMcpServerFactory(options: McpCoreOptions): McpServerFactor
           title: tool.annotations.title,
           description: tool.description,
           inputSchema: passthroughSchema(tool.inputSchema),
+          // 반환값 검증은 invoke (output safeParse, 실패 = EXECUTION_ERROR). SDK 검증은 통과시킨다
+          ...(tool.outputSchema ? { outputSchema: passthroughSchema(tool.outputSchema) } : {}),
           annotations: tool.annotations,
+          ...(tool._meta ? { _meta: tool._meta } : {}),
         },
         async (args, ctx) => withMeta(await runTool(options, tools, tool, args, ctx, principal, getApp, signer), meta),
       )

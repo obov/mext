@@ -25,7 +25,9 @@ export interface RemoteTool {
   name: string
   description?: string
   inputSchema?: Record<string, unknown>
+  outputSchema?: Record<string, unknown>
   annotations?: Record<string, unknown>
+  _meta?: Record<string, unknown>
 }
 
 export interface CallToolResult {

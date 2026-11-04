@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
 import { loadRegistry } from "./scan.ts"
 
@@ -96,6 +97,8 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   buildId: string
   /** manifestHash(commands) */
   manifestHash: string
+  /** MCP 도구 노출 방식 (mext.config.ts tools, 기본 execute). 고객 CLI 번들 형태의 호출 방식 (§12.2) */
+  tools: ToolExposure
   /** mext.config.ts 번들 (.mext/ 기준). 설정 파일이 없으면 생략 */
   config?: string
   /** instrumentation.ts 번들 (.mext/ 기준). 없으면 생략 */

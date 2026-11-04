@@ -623,8 +623,6 @@ CLI 원격       도구 이름 = 명령어 ID 로 호출. help · 플래그 파�
 manifest       tools (노출 방식) 기록. server/discover _meta["dev.mext/tools"] 로 전달
 ```
 
-미구현: 12.2 전체.
-
 ### 12.3 Resources · Prompts · Completion
 
 파일 규칙

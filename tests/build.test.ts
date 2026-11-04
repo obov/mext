@@ -124,6 +124,7 @@ describe("examples 01 ~ 04 build", () => {
       assert.equal(manifest.mextVersion, mextVersion())
       assert.match(manifest.buildId, /^[0-9a-f]{16}$/)
       assert.equal(manifest.manifestHash, manifestHash(expected.commands))
+      assert.equal(manifest.tools, "execute")
       assert.equal(manifest.config, hasConfig ? "config.js" : undefined)
       assert.equal(manifest.description, expected.description)
       assert.deepEqual(manifest.namespaces, expected.namespaces)

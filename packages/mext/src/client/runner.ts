@@ -35,14 +35,15 @@ import {
   formatResult,
   type CliErrorFormatter,
 } from "../cli/output.ts"
-import { MANIFEST_HASH_META_KEY } from "../mcp/constants.ts"
+import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
 import { VERSION } from "../version.ts"
-import { openSchema, schemaCacheDir, schemaCacheFile, type FetchedHelp, type Schema } from "./cache.ts"
-import { manifestHelp, type ClientManifest } from "./manifest.ts"
+import { openSchema, schemaCacheDir, schemaCacheFile, type FetchedHelp, type Schema, type ToolListing } from "./cache.ts"
+import { manifestFromTools, manifestHelp, type ClientManifest } from "./manifest.ts"
 
 /**
  * 원격 실행 공용 runner: mext run --url (bin = mext) 과 고객 CLI (bin = cli.bin) 가 같은 코드 경로.
- * 서버 MCP 엔드포인트의 dispatcher 도구 (execute · split 의 query · mutate) 호출. 권한 검사는 서버만.
+ * 서버 MCP 엔드포인트의 dispatcher 도구 (execute · split 의 query · mutate) 또는 명령어별 도구 (command 노출, §12.2) 호출.
+ * 노출 방식 = 번들 형태의 내장 manifest tools, 범용 = server/discover _meta["dev.mext/tools"]. 권한 검사는 서버만.
  * 경로 해석 · help · 플래그 파싱 = HelpSource (캐시 · 내장 manifest · 서버 help, client/cache.ts) 의 입력 스키마 (JSON Schema).
  * 로컬 파싱 실패 (UNKNOWN_COMMAND · INVALID_ARGUMENT) = 서버 help 로 1회 재시도. tools/call 결과의 manifestHash 로 drift 감지.
  * 토큰 = <BIN>_TOKEN, 없으면 저장된 토큰 (<bin> login). 출력 · exit code 는 로컬 모드와 같다.
@@ -174,8 +175,11 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
 
     const { command, entry } = planned
     const yes = lead.yes || planned.yes
-    const tool = commandTool(dispatcherOf(url, await schema.tools()), command)
-    const args = { command: entry.id, args: planned.input as Record<string, unknown> }
+    // command 노출 (§12.2) = 도구 이름 = 정식 ID, 인자 = input. 그 외 = dispatcher { command, args }
+    const exposed = (await exposureOf(options, schema)) === "command"
+    const tool = exposed ? { name: entry.id, inputSchema: command.inputSchema } : commandTool(dispatcherOf(url, await schema.tools()), command)
+    const input = planned.input as Record<string, unknown>
+    const args = exposed ? input : { command: entry.id, args: input }
     const result = await s.call((o) =>
       s.client.callTool(tool, args, {
         ...o,
@@ -213,6 +217,11 @@ type Plan =
   | { kind: "namespace"; help: Help }
   | { kind: "run"; command: CommandHelp; entry: RegisteredCommand; input: unknown; yes: boolean }
 
+/** 서버 도구 노출 방식: 번들 형태 = 내장 manifest tools, 범용 = server/discover _meta["dev.mext/tools"] (스키마 캐시) */
+async function exposureOf(options: RemoteRunOptions, schema: Schema): Promise<string | undefined> {
+  return options.manifest ? options.manifest.tools : schema.exposure()
+}
+
 /** 서버 help 재조회 대상 로컬 오류 */
 function isLocalParseFailure(error: unknown): boolean {
   return error instanceof MextError && (error.code === "UNKNOWN_COMMAND" || error.code === "INVALID_ARGUMENT")
@@ -235,11 +244,18 @@ function openRunSchema(options: RemoteRunOptions, s: Session, ctx: ReportContext
     ...(options.manifest && options.manifestHash !== undefined
       ? { embedded: { manifest: options.manifest, hash: options.manifestHash } }
       : {}),
-    fetchHelp: serverHelpFetcher(s, ctx),
+    fetchHelp: serverHelpFetcher(s, ctx, options.manifest?.tools),
     fetchTools: async () => {
+      // 범용 형태 = 노출 방식을 server/discover 로 (번들 = 내장 manifest, 조회 안 함).
+      // 순차: 401 → refresh 1회 규칙 (Session.call) 을 동시 요청이 나눠 쓰지 않게
       const r = await s.call((o) => s.client.listToolsResult(o))
-      dispatcherOf(s.url, r.tools)
-      return r.ttlMs === undefined ? { tools: r.tools } : { tools: r.tools, ttlMs: r.ttlMs }
+      const exposure = options.manifest ? undefined : await discoverExposure(s)
+      if ((options.manifest?.tools ?? exposure) !== "command") dispatcherOf(s.url, r.tools)
+      return {
+        tools: r.tools,
+        ...(r.ttlMs !== undefined ? { ttlMs: r.ttlMs } : {}),
+        ...(exposure !== undefined ? { exposure } : {}),
+      }
     },
     warn: (message) => io.stderr.write(message),
   })
@@ -337,13 +353,38 @@ function commandTool(tools: Tools, command: CommandHelp): RemoteTool {
   return byName(command.tool) ?? byName("execute") ?? byName(command.readOnly ? "query" : "mutate") ?? tools.helpTool
 }
 
-/** 서버의 dispatcher help (tools/call). UNKNOWN_COMMAND = 캐시할 결과, 그 외 오류 = throw */
+/** server/discover _meta["dev.mext/tools"]. 없음 · JSON-RPC 오류 (discover 없는 서버 등) = undefined (dispatcher) */
+async function discoverExposure(s: Session): Promise<string | undefined> {
+  try {
+    const result = await s.call((o) => s.client.request("server/discover", {}, o))
+    const value = isRecord(result._meta) ? result._meta[TOOLS_META_KEY] : undefined
+    return typeof value === "string" ? value : undefined
+  } catch (error) {
+    if (error instanceof RemoteRpcError) return undefined
+    throw error
+  }
+}
+
+/**
+ * 서버 help. dispatcher = help 호출 (tools/call), command 노출 = tools/list 로 만든 manifest 의 help (help 도구 없음).
+ * UNKNOWN_COMMAND = 캐시할 결과, 그 외 오류 = throw
+ */
 function serverHelpFetcher(
   s: Session,
   ctx: ReportContext,
-): (target: string, tools: () => Promise<RemoteTool[]>) => Promise<FetchedHelp> {
-  return async (target, tools) => {
-    const { helpTool } = dispatcherOf(s.url, await tools())
+  embeddedExposure: string | undefined,
+): (target: string, listing: () => Promise<ToolListing>) => Promise<FetchedHelp> {
+  return async (target, listing) => {
+    const { tools, exposure } = await listing()
+    if ((embeddedExposure ?? exposure) === "command") {
+      try {
+        return { value: { help: manifestHelp(manifestFromTools(tools), target) }, hash: undefined }
+      } catch (error) {
+        if (error instanceof MextError && error.code === "UNKNOWN_COMMAND") return { value: { error: error.toJSON() }, hash: undefined }
+        throw error
+      }
+    }
+    const { helpTool } = dispatcherOf(s.url, tools)
     const args = target === "" ? { command: "help" } : { command: "help", args: { target } }
     const result = await s.call((o) => s.client.callTool(helpTool, args, o))
     const hash = metaHash(result)

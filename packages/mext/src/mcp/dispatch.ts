@@ -1,6 +1,8 @@
 import { isDeclaredError, MextError } from "../errors.ts"
 import { invoke, type InvokeOptions } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
+import { describeCommand } from "../manifest.ts"
+import { COMMAND_META_KEY } from "./constants.ts"
 import { formatHelp, help, HELP_COMMAND } from "./help.ts"
 import {
   createAskSession,
@@ -17,8 +19,11 @@ import {
  * SDK · HTTP 에 의존하지 않는다 (HTTP · stdio 가 공유).
  */
 
-/** execute = 도구 1개 (기본), split = query (readOnly · help) + mutate (그 외) */
-export type ToolExposure = "execute" | "split"
+/**
+ * execute = 도구 1개 (기본), split = query (readOnly · help) + mutate (그 외),
+ * command = 명령어 1개 = 도구 1개 (도구 이름 = 명령어 ID, outputSchema, help 없음, §12.2)
+ */
+export type ToolExposure = "execute" | "split" | "command"
 
 export type DispatcherToolName = "execute" | "query" | "mutate"
 
@@ -31,14 +36,22 @@ export interface DispatcherAnnotations {
   openWorldHint?: boolean
 }
 
+/** tools/list 도구 하나. dispatcher (execute · query · mutate) 또는 명령어별 도구 (command 노출) */
 export interface DispatcherTool {
-  name: DispatcherToolName
+  /** dispatcher = DispatcherToolName, command 노출 = 명령어 ID */
+  name: string
   description: string
-  /** JSON Schema 2020-12. command 에 x-mcp-header: "Command" */
+  /** JSON Schema 2020-12. dispatcher = command 에 x-mcp-header: "Command", command 노출 = 명령어 input */
   inputSchema: JsonSchema
   annotations: DispatcherAnnotations
   /** readOnly 명령어만 실행 (split 의 query). 그 외 = PERMISSION_DENIED */
   readOnly: boolean
+  /** command 노출: 이 도구가 실행하는 명령어 ID (인자 = 명령어 input 그대로). 없음 = dispatcher ({ command, args }) */
+  command?: string
+  /** command 노출: output 의 JSON Schema 2020-12 (output 이 있을 때) */
+  outputSchema?: JsonSchema
+  /** command 노출: tools/list 도구 _meta (COMMAND_META_KEY = CLI 원격의 help · 플래그 파싱용 메타데이터) */
+  _meta?: Record<string, unknown>
 }
 
 export interface TextContent {
@@ -60,9 +73,10 @@ export const EXECUTION_ERROR = "EXECUTION_ERROR"
 /** 도구 설명에 나열할 명령어 수 상한. 넘으면 help 안내만 */
 const DESCRIPTION_COMMAND_LIMIT = 50
 
-/** 노출 방식별 dispatcher 도구 (정렬 순서 고정: execute · query, mutate) */
+/** 노출 방식별 도구 (정렬 순서 고정: execute · query, mutate · 명령어 ID 순) */
 export function dispatcherTools(registry: Registry, exposure: ToolExposure = "execute"): DispatcherTool[] {
   const all = [...registry.commands.values()]
+  if (exposure === "command") return all.map(commandTool)
   if (exposure === "split") {
     const reads = all.filter((e) => e.command.readOnly)
     const writes = all.filter((e) => !e.command.readOnly)
@@ -103,6 +117,28 @@ export function dispatcherTools(registry: Registry, exposure: ToolExposure = "ex
   ]
 }
 
+/**
+ * command 노출의 명령어별 도구 (§12.2). 이름 = 정식 ID (별칭은 도구 아님), annotations = execute 와 같은 계산을 명령어 하나에.
+ * _meta[COMMAND_META_KEY] = tools/list 만으로 CLI 원격의 help · 별칭 · positional 을 만들 메타데이터
+ */
+function commandTool(entry: RegisteredCommand): DispatcherTool {
+  const { id, description: _d, inputSchema: _i, outputSchema: _o, file: _f, ...meta } = describeCommand(entry)
+  const c = entry.command
+  const tool: DispatcherTool = {
+    name: id,
+    description: c.description,
+    inputSchema: entry.inputSchema,
+    annotations: c.readOnly
+      ? { title: id, readOnlyHint: true, destructiveHint: false }
+      : { title: id, readOnlyHint: false, destructiveHint: c.destructive },
+    readOnly: false,
+    command: id,
+    _meta: { [COMMAND_META_KEY]: meta },
+  }
+  if (entry.outputSchema !== undefined) tool.outputSchema = entry.outputSchema
+  return tool
+}
+
 export function findDispatcherTool(tools: readonly DispatcherTool[], name: string): DispatcherTool | undefined {
   return tools.find((t) => t.name === name)
 }
@@ -132,7 +168,9 @@ export async function callDispatcher(
   options: DispatchOptions,
 ): Promise<DispatchResult> {
   try {
-    const { command, args } = parseDispatcherArguments(tool, rawArguments)
+    // command 노출: 인자 = 명령어 input 그대로 (검증 = invoke 의 Zod safeParse)
+    const { command, args } =
+      tool.command !== undefined ? { command: tool.command, args: rawArguments } : parseDispatcherArguments(tool, rawArguments)
     if (command === HELP_COMMAND) {
       const target = (args as { target?: unknown } | undefined)?.target
       if (target !== undefined && typeof target !== "string") {
