@@ -13,8 +13,8 @@ const srcBin = join(pkg, "src/cli/bin.ts")
 const distBin = join(pkg, "dist/cli/bin.js")
 const example = join(root, "examples/01-minimal")
 
-// NODE_OPTIONS=--conditions=src (npm test) 를 빼서 레지스트리 설치와 같은 해석 (default = dist)
-const { NODE_OPTIONS: _, ...distEnv } = process.env
+// NODE_OPTIONS · BUN_OPTIONS=--conditions=src (npm test · npm run test:bun) 를 빼서 레지스트리 설치와 같은 해석 (default = dist)
+const { NODE_OPTIONS: _node, BUN_OPTIONS: _bun, ...distEnv } = process.env
 
 const built = exec("npm", ["run", "build", "-w", "@obov/mext"], { cwd: root, env: distEnv })
 built.catch(() => {}) // 각 test 의 await 에서 실패 보고
