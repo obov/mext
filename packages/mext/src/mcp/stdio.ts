@@ -1,3 +1,4 @@
+import { Console } from "node:console"
 import type { Readable } from "node:stream"
 import { Writable } from "node:stream"
 import type { McpServer, McpServerFactory } from "@modelcontextprotocol/server"
@@ -276,6 +277,7 @@ export function redirectStdout(): StdoutRedirect {
   const toStderr = (...args: unknown[]): boolean =>
     (process.stderr.write as (...a: unknown[]) => boolean).apply(process.stderr, args)
   stdout.write = toStderr as typeof stdout.write
+  const restoreConsole = process.versions.bun === undefined ? () => {} : redirectBunConsole(toStderr)
   // EPIPE 등은 wire 의 write 콜백으로 transport 에 전달된다. process.stdout 의 미처리 error 로 죽지 않게
   const ignore = (): void => {}
   stdout.on("error", ignore)
@@ -292,7 +294,29 @@ export function redirectStdout(): StdoutRedirect {
       if (restored) return
       restored = true
       if (stdout.write === (toStderr as typeof stdout.write)) stdout.write = original
+      restoreConsole()
       stdout.off("error", ignore)
     },
+  }
+}
+
+/**
+ * Bun 의 console 은 process.stdout.write 를 거치지 않고 fd 1 에 직접 쓴다.
+ * console 메서드를 stderr 로 쓰는 Console 의 메서드로 바꾸고 (Bun 전용 console.write 포함), 원복 함수를 반환한다.
+ * Node 의 console 은 process.stdout.write 를 거치므로 바꾸지 않는다 (group 들여쓰기 등 기존 출력 유지)
+ */
+function redirectBunConsole(toStderr: (...args: unknown[]) => boolean): () => void {
+  const target = console as unknown as Record<string, unknown>
+  const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr }) as unknown as Record<string, unknown>
+  const saved = new Map<string, unknown>()
+  for (const key of Object.keys(target)) {
+    const replacement =
+      key === "write" ? toStderr : typeof stderrConsole[key] === "function" ? (stderrConsole[key] as Function).bind(stderrConsole) : undefined
+    if (typeof target[key] !== "function" || key === "Console" || replacement === undefined) continue
+    saved.set(key, target[key])
+    target[key] = replacement
+  }
+  return () => {
+    for (const [key, value] of saved) target[key] = value
   }
 }
