@@ -387,6 +387,7 @@ stdio
 ```text
 실행           mext dev --stdio · mext start --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
 메시지         stdin · stdout 줄 단위 JSON-RPC. stdout 에는 MCP 메시지만, 그 외 출력은 stderr
+               (console.* · process.stdout.write 모두. Bun 의 console 은 process.stdout.write 를 거치지 않는다)
 취소           notifications/cancelled → ctx.signal abort
 종료           stdin EOF 에서 바로 종료
 해당 없음      헤더 검증 · Origin · 바인딩 · Authorization
@@ -484,6 +485,21 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 ## 10. 생명주기 · 빌드 산출물
 
 Next.js 의 `next dev` · `next build` · `next start` 와 같은 3단계.
+
+런타임
+
+미구현: Bun (stdio console 출력 · 안내 명령 · engines · test:bun)
+
+```text
+지원           Node.js >= 22.18 · Bun >= 1.4. 운영자 mext CLI (run · dev · build · start · login · mcp) · server.js ·
+               handler.js · 고객 CLI · 로컬 bin 모두. 두 런타임의 동작 · 출력 · exit code 는 같다
+TypeScript     dev · run · build 의 .ts 파일 = 런타임이 직접 import (Node 타입 제거 · Bun 내장). 별도 로더 없음
+안내 명령      실행 안내 (mext build 의 Start: · mext mcp install 의 stdio 명령) = 현재 런타임 기준.
+               Node = node · npx, Bun = bun · bunx
+shebang        .mext/cli/bin.js · .mext/bin.js = #!/usr/bin/env node 유지 (npm bin 관례). Bun 만 있는 환경 = bun <파일>
+engines        @obov/mext · 고객 CLI package.json engines = { node, bun }
+검증           같은 테스트 모음을 두 런타임에서 통과 (npm test · npm run test:bun)
+```
 
 명령
 
