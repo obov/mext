@@ -67,7 +67,8 @@ async function mext(argv: string[], io: MextIo = {}): Promise<Run> {
 async function login(options: Partial<AuthCommandOptions>, argv: string[], io: MextIo = {}): Promise<Run> {
   const out = { stdout: "", stderr: "" }
   const resolved = ioFor(io, out) as CliIo
-  const code = await loginCommand({ bin: "mext", platform: "darwin", ...options })(argv, {
+  // 기본 opener = no-op. 주입 없는 테스트가 실제 브라우저를 열지 않게 한다
+  const code = await loginCommand({ bin: "mext", platform: "darwin", openBrowser: () => {}, ...options })(argv, {
     ...resolved,
     env: resolved.env ?? {},
   })
