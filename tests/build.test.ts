@@ -129,7 +129,7 @@ describe("examples 01 ~ 04 build", () => {
       assert.equal(manifest.description, expected.description)
       assert.deepEqual(manifest.namespaces, expected.namespaces)
       assert.deepEqual(
-        manifest.commands.map(({ module, ...rest }) => rest),
+        manifest.commands.map(({ module: _module, ...rest }) => rest),
         expected.commands,
       )
       assert.deepEqual(

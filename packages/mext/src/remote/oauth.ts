@@ -150,7 +150,7 @@ export async function registerClient(
   doFetch: Fetch = fetch,
 ): Promise<OAuthClient> {
   if (options.clientId !== undefined) {
-    if (/^https:\/\//.test(options.clientId) && as.client_id_metadata_document_supported !== true) {
+    if (options.clientId.startsWith("https://") && as.client_id_metadata_document_supported !== true) {
       throw new OAuthFlowError(`${as.issuer} does not support Client ID Metadata Documents (client_id ${options.clientId}).`)
     }
     return { client_id: options.clientId, token_endpoint_auth_method: "none" }
@@ -563,7 +563,7 @@ export interface DeviceLoginOptions {
   signal?: AbortSignal
   fetch?: Fetch
   /** polling 대기 (테스트 주입). 기본 setTimeout */
-  sleep?(ms: number, signal?: AbortSignal): Promise<void>
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   /** 사용자 코드 준비됨 (안내 출력 · 브라우저 열기) */
   onDeviceCode(device: DeviceAuthorization): void
 }

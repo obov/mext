@@ -448,6 +448,7 @@ describe("tasks 확장: ctx.ask · cancel · heartbeat · ttl", () => {
       },
     }
     const server = await startServer({ state: broken })
+    // oxlint-disable-next-line typescript/unbound-method -- 원본 참조 보관 · 복원
     const write = process.stderr.write
     const lines: string[] = []
     process.stderr.write = ((chunk: string) => (lines.push(String(chunk)), true)) as typeof process.stderr.write

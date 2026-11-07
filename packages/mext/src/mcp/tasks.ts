@@ -142,7 +142,7 @@ export interface TaskRequestOptions {
 
 export interface TaskRequest {
   /** invoke 의 detach. task 명령어가 아니면 undefined (동기) */
-  detach(entry: RegisteredCommand): Promise<DetachedExecution | undefined>
+  detach: (entry: RegisteredCommand) => Promise<DetachedExecution | undefined>
   /** 생성 중 store · bus 예외 (있으면 요청 = -32603) */
   readonly failure: unknown
 }
@@ -234,7 +234,10 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
   /** 답 · 취소 도착 알림: 같은 프로세스 = 직접, 그 외 = bus (없으면 실행 프로세스가 폴링) */
   const notify = async (taskId: string, type: "input" | "cancel"): Promise<void> => {
     const local = running.get(taskId)
-    if (local) return void (await local.wake())
+    if (local) {
+      await local.wake()
+      return
+    }
     if (bus) await storeCall(() => bus.publish(taskChannel(taskId), JSON.stringify({ type })))
   }
 

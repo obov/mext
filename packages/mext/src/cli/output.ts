@@ -208,7 +208,7 @@ export function emitError(
   const { code, message, ...details } = error.body
   const info: CliErrorInfo = {
     code: typeof code === "string" ? code : "EXECUTION_ERROR",
-    message: typeof message === "string" ? message : String(message ?? ""),
+    message: typeof message === "string" ? message : message == null ? "" : JSON.stringify(message),
     details,
     reasons: reasonsOf(details),
     body: error.body,

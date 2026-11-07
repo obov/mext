@@ -314,7 +314,7 @@ describe("subscriptions/listen (HTTP)", () => {
         published.push(`${channel} ${message}`)
         await shared.bus.publish(channel, message)
       },
-      subscribe: shared.bus.subscribe,
+      subscribe: (channel: string, onMessage: (message: string) => void) => shared.bus.subscribe(channel, onMessage),
     }
     const url = "http://127.0.0.1/mcp"
     const instance = (state: MextState) => {

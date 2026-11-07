@@ -160,7 +160,8 @@ test("빌드 시 manifest: ID · 설명 · JSON Schema 2020-12 · 메타데이�
   assert.deepEqual(create?.scopes, ["orders:write"])
   // io: input → default 있는 필드는 required 아님
   const list = manifest.commands.find((c) => c.id === "users.list-all")
-  assert.equal((list?.inputSchema as { required?: unknown }).required, undefined)
+  assert.ok(list)
+  assert.equal((list.inputSchema as { required?: unknown }).required, undefined)
   // JSON 왕복 가능
   assert.deepEqual(JSON.parse(JSON.stringify(manifest)), manifest)
   assert.deepEqual(buildManifest(await loadRegistry(fixture("basic"))), manifest)

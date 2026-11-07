@@ -180,7 +180,7 @@ export function readBuildManifest(dir: string | URL): BuildManifest {
   const manifest = JSON.parse(text) as BuildManifest
   if (manifest.schemaVersion !== MANIFEST_SCHEMA_VERSION) {
     throw new Error(
-      `${fileURLToPath(base)} was built with manifest schemaVersion ${String(manifest.schemaVersion)} (expected ${MANIFEST_SCHEMA_VERSION}). Run "mext build" again`,
+      `${fileURLToPath(base)} was built with manifest schemaVersion ${String(manifest.schemaVersion)} (expected ${String(MANIFEST_SCHEMA_VERSION)}). Run "mext build" again`,
     )
   }
   if (manifest.mextVersion !== mextVersion()) {

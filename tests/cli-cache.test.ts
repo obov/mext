@@ -91,8 +91,10 @@ before(async () => {
       const msg = JSON.parse(body) as { method?: string; params?: { arguments?: { command?: string } } }
       if (msg.method === "tools/list") counts.list++
       else if (msg.method === "server/discover") counts.discover++
-      else if (msg.method === "tools/call") msg.params?.arguments?.command === "help" ? counts.help++ : counts.call++
-      else counts.other++
+      else if (msg.method === "tools/call") {
+        if (msg.params?.arguments?.command === "help") counts.help++
+        else counts.call++
+      } else counts.other++
       const headers = new Headers()
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v)
       const response = await handler.fetch(new Request(`http://${req.headers.host}${req.url}`, { method: "POST", headers, body }))

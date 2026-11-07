@@ -274,6 +274,7 @@ export interface StdoutRedirect {
  */
 export function redirectStdout(): StdoutRedirect {
   const stdout = process.stdout
+  // oxlint-disable-next-line typescript/unbound-method -- 원본 참조 보관 · 복원 (호출은 call(stdout))
   const original = stdout.write
   const toStderr = (...args: unknown[]): boolean =>
     (process.stderr.write as (...a: unknown[]) => boolean).apply(process.stderr, args)
