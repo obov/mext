@@ -240,7 +240,7 @@ describe("mext mcp install CLI", () => {
     const { out, io } = capture()
     assert.equal(await runCli(["mcp", "install"], io), 0)
     assert.match(out.stdout, /claude mcp add --transport http mext http:\/\/127\.0\.0\.1:3100\/mcp/)
-    assert.match(out.stdout, /claude mcp add mext -- npx mext dev --stdio/)
+    assert.ok(out.stdout.includes(`claude mcp add mext -- ${process.versions.bun === undefined ? "npx" : "bunx"} mext dev --stdio`), out.stdout)
 
     const custom = capture()
     assert.equal(await runCli(["mcp", "install", "--name", "acme", "--url=https://acme.example.com/mcp"], custom.io), 0)

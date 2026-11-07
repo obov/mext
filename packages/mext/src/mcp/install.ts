@@ -1,4 +1,5 @@
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
+import { packageExec } from "../runtime.ts"
 
 export interface McpInstallOptions {
   /** MCP 클라이언트에 등록할 서버 이름. 기본 "mext" */
@@ -6,7 +7,7 @@ export interface McpInstallOptions {
   /** Streamable HTTP 엔드포인트. 기본 http://127.0.0.1:3100/mcp. false = HTTP 안내 생략 (로컬 bin 은 stdio 만) */
   url?: string | false
   /**
-   * stdio 실행 명령. 기본 "npx mext dev --stdio" (운영 = "npx mext start --stdio"). false = stdio 안내 생략 (고객 CLI 는 원격만)
+   * stdio 실행 명령. 기본 "<npx|bunx> mext dev --stdio" (운영 = "<npx|bunx> mext start --stdio", 현재 런타임 기준). false = stdio 안내 생략 (고객 CLI 는 원격만)
    */
   stdioCommand?: string | false
   /** 토큰이 필요한 서버면 Authorization 헤더 예시 포함 */
@@ -20,7 +21,7 @@ export interface McpInstallOptions {
 export function mcpInstallText(options: McpInstallOptions = {}): string {
   const name = options.name ?? "mext"
   const url = options.url ?? `http://${DEFAULT_HOST}:${DEFAULT_PORT}${MCP_PATH}`
-  const stdio = options.stdioCommand === undefined ? "npx mext dev --stdio" : options.stdioCommand
+  const stdio = options.stdioCommand === undefined ? `${packageExec} mext dev --stdio` : options.stdioCommand
   const n = shellQuote(name)
   if (url === false) {
     if (stdio === false) throw new TypeError("mcpInstallText: url and stdioCommand cannot both be false")
@@ -53,7 +54,7 @@ export function mcpInstallText(options: McpInstallOptions = {}): string {
   }
   if (stdio !== false) {
     lines.push("", "Claude Code (stdio, runs commands locally):", `  claude mcp add ${n} -- ${stdio}`)
-    if (options.stdioCommand === undefined) lines.push("  # production (after mext build):", `  claude mcp add ${n} -- npx mext start --stdio`)
+    if (options.stdioCommand === undefined) lines.push("  # production (after mext build):", `  claude mcp add ${n} -- ${packageExec} mext start --stdio`)
   }
   const config: Record<string, unknown> = { type: "http", url }
   if (options.auth) config.headers = { Authorization: "Bearer <token>" }

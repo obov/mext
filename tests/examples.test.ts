@@ -364,7 +364,7 @@ describe("01-minimal: CLI (로컬 · 원격) = MCP (HTTP · stdio)", () => {
     const r = await mext(MINIMAL, ["mcp", "install", "--name", "minimal"])
     assert.equal(r.code, 0)
     assert.match(r.stdout, /claude mcp add --transport http minimal http:\/\/127\.0\.0\.1:3100\/mcp/)
-    assert.match(r.stdout, /claude mcp add minimal -- npx mext dev --stdio/)
+    assert.ok(r.stdout.includes(`claude mcp add minimal -- ${process.versions.bun === undefined ? "npx" : "bunx"} mext dev --stdio`), r.stdout)
   })
 })
 

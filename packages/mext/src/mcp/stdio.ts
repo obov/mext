@@ -4,6 +4,7 @@ import { Writable } from "node:stream"
 import type { McpServer, McpServerFactory } from "@modelcontextprotocol/server"
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio"
 import type { MextApp } from "../command.ts"
+import { isBun } from "../runtime.ts"
 import type { McpCapabilities, McpConnectHandler, McpConnection } from "../config.ts"
 import { localPrincipal, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
@@ -277,7 +278,7 @@ export function redirectStdout(): StdoutRedirect {
   const toStderr = (...args: unknown[]): boolean =>
     (process.stderr.write as (...a: unknown[]) => boolean).apply(process.stderr, args)
   stdout.write = toStderr as typeof stdout.write
-  const restoreConsole = process.versions.bun === undefined ? () => {} : redirectBunConsole(toStderr)
+  const restoreConsole = !isBun ? () => {} : redirectBunConsole(toStderr)
   // EPIPE 등은 wire 의 write 콜백으로 transport 에 전달된다. process.stdout 의 미처리 error 로 죽지 않게
   const ignore = (): void => {}
   stdout.on("error", ignore)

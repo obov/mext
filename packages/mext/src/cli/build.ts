@@ -1,6 +1,7 @@
 import { relative } from "node:path"
 import { buildProject, type BuildOptions, type BuildResult } from "../build.ts"
 import type { BuildManifestCommand } from "../manifest.ts"
+import { runtimeExec } from "../runtime.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
@@ -48,7 +49,7 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
     ...(manifest.routes?.length
       ? [...table([["Route", "Methods"], ...manifest.routes.map((r) => [r.path, r.methods.join(" · ")])]).map((l) => `  ${l}`), ""]
       : []),
-    `Start: node ${dir}/server.js [--stdio]`,
+    `Start: ${runtimeExec} ${dir}/server.js [--stdio]`,
   ]
   const cli = result.cli
   if (cli) {

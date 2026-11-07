@@ -596,8 +596,10 @@ test("mcp install 안내: claude mcp add (HTTP · stdio), 설정 파일은 쓰�
   const text = mcpInstallText({ name: "myapp", url: "https://api.example.com/mcp", auth: true })
   assert.match(text, /claude mcp add --transport http myapp https:\/\/api\.example\.com\/mcp/)
   assert.match(text, /--header "Authorization: Bearer <token>"/)
-  assert.match(text, /claude mcp add myapp -- npx mext dev --stdio/)
-  assert.match(text, /claude mcp add myapp -- npx mext start --stdio/)
+  // 현재 런타임 기준 (Node = npx · Bun = bunx)
+  const px = process.versions.bun === undefined ? "npx" : "bunx"
+  assert.ok(text.includes(`claude mcp add myapp -- ${px} mext dev --stdio`), text)
+  assert.ok(text.includes(`claude mcp add myapp -- ${px} mext start --stdio`), text)
   const remoteOnly = mcpInstallText({ name: "myapp", url: "https://api.example.com/mcp", stdioCommand: false })
   assert.doesNotMatch(remoteOnly, /--stdio/)
   assert.match(mcpInstallText(), /claude mcp add --transport http mext http:\/\/127\.0\.0\.1:3100\/mcp/)

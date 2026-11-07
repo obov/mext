@@ -140,7 +140,7 @@ describe(".mext/cli 패키지", () => {
       type: "module",
       bin: { [BIN]: "./bin.js" },
       files: ["bin.js"],
-      engines: { node: ">=22" },
+      engines: { node: ">=22", bun: ">=1.4" },
     })
     for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
       assert.equal((pkg as Record<string, unknown>)[field], undefined, field)

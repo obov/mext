@@ -9,6 +9,7 @@ import { CLI_BUILTIN_COMMANDS, LOCAL_BIN_BUILTIN_COMMANDS, type CliConfig } from
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import type { BuildManifest } from "./manifest.ts"
 import type { Registry } from "./registry.ts"
+import { BUN_ENGINE } from "./runtime.ts"
 import { envPrefix } from "./remote/credentials.ts"
 
 /**
@@ -147,7 +148,7 @@ export async function buildCustomerCli(options: BuildCustomerCliOptions): Promis
     type: "module",
     bin: { [cli.bin]: `./${CLI_BIN_FILE}` },
     files: [CLI_BIN_FILE],
-    engines: { node: CLI_NODE_ENGINE },
+    engines: { node: CLI_NODE_ENGINE, bun: BUN_ENGINE },
   }
   writeFileSync(join(dir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`)
   writeFileSync(join(dir, "README.md"), readme(cli.bin, url, packageName))

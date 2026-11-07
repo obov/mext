@@ -223,7 +223,7 @@ describe("mext build (fixtures/build/ok)", () => {
       ["tasks.add", "write", "tasks:write"],
       ["tasks.remove", "destructive · confirm", "tasks:write"],
     ])
-    assert.match(run.stdout, /Start: node \.mext\/server\.js \[--stdio\]/)
+    assert.ok(run.stdout.includes(`Start: ${process.versions.bun === undefined ? "node" : "bun"} .mext/server.js [--stdio]`), run.stdout)
   })
 
   test("package.json dependencies 에 없는 외부 패키지 = 경고 (stderr), 내장 모듈 · 선언된 패키지는 경고 없음", () => {

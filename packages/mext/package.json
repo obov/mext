@@ -27,7 +27,8 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.18",
+    "bun": ">=1.4"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
