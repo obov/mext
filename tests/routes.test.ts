@@ -15,7 +15,7 @@ import {
   type BuildManifest,
   type McpFetchHandler,
 } from "@obov/mext"
-import { createFetchHandler, startFromBuild, type FetchHandler } from "@obov/mext/start"
+import { startFromBuild, type FetchHandler } from "@obov/mext/start"
 
 // routes (§12.4): 스캔 · 동적 세그먼트 · 매칭 순서 · 405 · HEAD · 500 + stderr · Origin 무관 · 충돌 빌드 오류 ·
 // mext build → start · handler.js (lazy import) · mext dev (routes/ 감시)

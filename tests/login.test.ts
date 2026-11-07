@@ -220,7 +220,7 @@ async function startAuthServer(
       }
       if (params.grant_type === "refresh_token") {
         const clientId = refreshTokens.get(params.refresh_token ?? "")
-        if (clientId !== params.client_id) return send(res, 400, { error: "invalid_grant" })
+        if (clientId === undefined || clientId !== params.client_id) return send(res, 400, { error: "invalid_grant" })
         return send(res, 200, issue(clientId))
       }
       return send(res, 400, { error: "unsupported_grant_type" })
