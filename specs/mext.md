@@ -488,8 +488,6 @@ Next.js 의 `next dev` · `next build` · `next start` 와 같은 3단계.
 
 런타임
 
-미구현: Bun (stdio console 출력 · 안내 명령 · engines · test:bun)
-
 ```text
 지원           Node.js >= 22.18 · Bun >= 1.4. 운영자 mext CLI (run · dev · build · start · login · mcp) · server.js ·
                handler.js · 고객 CLI · 로컬 bin 모두. 두 런타임의 동작 · 출력 · exit code 는 같다

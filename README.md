@@ -13,12 +13,22 @@ routes/ ────────────────────────
 ## 설치
 
 ```bash
-npm install @obov/mext zod        # Node >= 22.18. dev · run 은 TypeScript 그대로 실행 (빌드 없음)
+npm install @obov/mext zod        # Node >= 22.18 · Bun >= 1.4. dev · run 은 TypeScript 그대로 실행 (빌드 없음)
 npm install -D rolldown           # mext build 에만 필요 (선택 peer)
 npm install @opentelemetry/api    # 선택. 있으면 명령어 실행마다 span (instrumentation.ts)
 ```
 
 `npx mext` 는 프로젝트에 `@obov/mext` 를 설치한 뒤 실행한다. 설치 전에는 npm 의 다른 패키지 `mext` 를 내려받는다.
+
+Bun (>= 1.4) 도 같은 기능을 지원한다. `npm` · `npx` · `node` 자리에 `bun` · `bunx --bun` · `bun` 을 쓴다.
+`--bun` 이 없으면 bunx 는 bin 의 shebang (`#!/usr/bin/env node`) 대로 Node 로 실행한다.
+
+```bash
+bun add @obov/mext zod
+bun add -d rolldown
+bunx --bun mext dev
+bunx --bun mext build && bun .mext/server.js
+```
 
 ## 시작
 
@@ -143,11 +153,12 @@ examples/07-stateful       state (memoryState) · tasks · subscriptions/listen 
 ```bash
 npm install
 npm run check                     # typecheck (packages · tests · examples) + node --test. 빌드 불필요
+npm run test:bun                  # 같은 테스트를 Bun 에서 (bun test, BUN_OPTIONS=--conditions=src)
 npm run build                     # packages/mext/dist (npm 패키지 내용 · npx mext 가 실행하는 bin)
 ```
 
 `@obov/mext` 의 exports · bin 은 `dist/` 를 가리킨다. 저장소 안에서 원본 `.ts` 를 실행하려면 `src` condition:
 `npm test` · 예제 `npm run mext -- run …` 은 `--conditions=src` 로 실행한다. 예제 README 의 `npx mext …` 는 `npm run build` 후 동작한다.
-테스트 파일 하나만 돌릴 때는 `NODE_OPTIONS=--conditions=src node --test tests/<name>.test.ts`.
+테스트 파일 하나만 돌릴 때는 `NODE_OPTIONS=--conditions=src node --test tests/<name>.test.ts` · `BUN_OPTIONS=--conditions=src bun test tests/<name>.test.ts`.
 
 사양: [specs/mext.md](specs/mext.md)
