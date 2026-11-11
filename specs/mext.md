@@ -140,6 +140,7 @@ aliases                선택. 별칭
 
 ```text
 ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에서 추출 (CLI 원격 실행 · MCP 동일). CLI 로컬 실행 · MCP stdio = kind local
+ctx.caller       미구현: 호출자 맥락. 표면 · 행위자 · client (아래 호출자 맥락)
 ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (CLI 는 SIGINT 에서 스트림을 닫는다), CLI 로컬 = SIGINT, MCP stdio = notifications/cancelled
 ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
@@ -184,6 +185,8 @@ interface Principal {
   kind: "local" | "token" | "anonymous"
   scopes: string[]                   // "*" = 전체
   claims?: Record<string, unknown>   // 검증된 토큰 내용. 토큰 원문은 포함하지 않는다
+  actor?: Actor                      // 미구현: 행위자. 없음 = 미확정 (아래 호출자 맥락)
+  surface?: string                   // 미구현: 논리 표면. 없음 = 어댑터 기본 (아래 호출자 맥락)
 }
 ```
 
@@ -192,6 +195,50 @@ HTTP · CLI 원격    mext.config.ts 의 auth 함수가 요청마다 Authorizati
                    auth 미설정 = anonymous, scopes 없음 → readOnly 명령어만 실행
                    잘못된 토큰 = 401 UNAUTHENTICATED. anonymous 로 낮추지 않는다
 로컬 · stdio       { id: "local:<OS 사용자>", kind: "local", scopes: ["*"] }. mext.config.ts 로 변경 가능
+```
+
+호출자 맥락 = `ctx.caller`. 미구현: 이 절 전체 (`auth` · `localPrincipal` 인자 포함)
+
+```ts
+interface Caller {
+  surface: string                           // 논리 표면. "cli" | "mcp" | "stdio" 또는 auth · localPrincipal 이 정한 이름
+  transport: "local" | "http" | "stdio"     // 핸들러를 실행한 어댑터
+  actor?: Actor                             // 없음 = 서버가 정하지 않음
+  client?: ReportedClient                   // 자가 신고
+}
+interface Actor {
+  kind: "human" | "agent" | "service" | "system"
+  id?: string
+}
+interface ReportedClient {                  // 클라이언트가 보낸 값 그대로. 검증되지 않는다
+  name: string
+  version?: string
+}
+```
+
+```text
+surface         principal.surface, 없으면 어댑터 기본: mext run · 로컬 bin = cli, POST /mcp = mcp, stdio = stdio
+                principal.surface = kebab-case 이름 (예: 웹 앱 세션 = "web"). 같은 POST /mcp 요청을 호출자별로 나누는 수단
+transport       핸들러를 실행한 어댑터. principal.surface 와 무관
+actor           principal.actor 그대로. auth · localPrincipal 이 정한 값만 쓴다. mext 는 추정하지 않고 (없음 = undefined),
+                client 신고 값 · 헤더로 정하지 않는다
+client          MCP clientInfo. 2026-07-28 = 요청 _meta, stdio 2025 = initialize. HTTP 2025 요청 · 로컬 CLI = 없음
+                클라이언트가 고른 값 = 권한 · 노출 판정의 근거가 아니다. 기록 · 표시용
+원격 CLI        고객 CLI · mext run --url = 서버가 핸들러를 실행 → 기본 surface mcp, transport http.
+                MCP 클라이언트와 같은 경로라 mext 는 둘을 구분하지 못한다 (client.name 은 자가 신고).
+                구분이 필요하면 auth 가 토큰 (발급 대상 · claims) 으로 판별해 principal.surface · actor 를 정한다
+형식 오류       principal.actor · surface 형식 오류 = auth 예외와 같음 (HTTP 500 + stderr), localPrincipal = 실행 오류
+적용            명령어 ctx 만. 자원 · 프롬프트 · route ctx 에는 없다
+```
+
+```ts
+auth: (req) => Principal | Promise<Principal>
+// req = { authorization, headers, surface, client }
+//   authorization   Authorization 헤더 원문
+//   headers         요청 헤더 (Web Headers). 세션 쿠키 · 프록시가 붙인 헤더
+//   surface         어댑터 기본 표면 ("mcp")
+//   client          ReportedClient | undefined. 자가 신고 값. 주체 · 행위자 판정에 쓰지 않는다
+localPrincipal: Principal | ((req: { surface: "cli" | "stdio" }) => Principal | Promise<Principal>)
 ```
 
 CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
