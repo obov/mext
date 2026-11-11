@@ -714,7 +714,24 @@ state         재시작 = 새 자식의 새 state. memoryState 의 실행 중 ta
 소켓          부모가 listen 소켓 · HTTP 연결 유지, 요청마다 현재 자식으로 중계. 재시작 중 연결 거부 없음
 재시작 중     새 자식 준비까지 요청 대기 후 새 자식이 처리. 진행 중 요청은 이전 자식이 끝까지 처리 후 종료
 로드 오류     stderr 출력. 이전 자식이 계속 처리, 이전 자식이 없으면 503 + JSON-RPC 오류. 다음 변경에 재시도
-잠금          .mext/dev/lock = { pid, url, startedAt }. 실행 중인 dev 가 있으면 두 번째 mext dev = 오류 (URL · PID 안내)
+잠금          .mext/dev/lock = { pid, url, startedAt, auditToken }. 실행 중인 dev 가 있으면 두 번째 mext dev = 오류 (URL · PID 안내)
+              미구현: auditToken = 실행마다 임의 값 (감사 tap 의 endpoint 용). 파일 권한 600 · dev 종료 시 파일 삭제. 로그 · 오류 메시지에 출력하지 않는다
+감사 tap      미구현: mext dev (HTTP) 만. 서버 자식이 감사 이벤트 (§11.1) 를 감독 프로세스로 넘기고, 감독 프로세스가 dev 전용 endpoint 로 내보낸다
+              용도 = mext inspect 의 감사 표시 · 에이전트 검증 (inspector.md §6). 프로젝트 설정 (mext.config.ts) 을 바꾸지 않는다
+              mext dev --stdio · mext start · server.js · handler.js · 로컬 bin · 고객 CLI = 없다 (코드 경로 없음)
+  endpoint    GET /__mext/dev/audit (감독 프로세스의 주소). 응답 = NDJSON 스트림 (연결 유지): 보관 중인 이벤트 후 새 이벤트
+              한 줄 = { "seq": <1부터 증가>, "event": AuditEvent }. ?after=<seq> = 그 뒤 이벤트부터. 15초마다 빈 줄 (keepalive)
+              Authorization: Bearer <auditToken> 필수. 없음 · 다름 = 403. Origin 헤더가 있으면 loopback 출처만 (그 외 403). GET 외 = 405
+              routes/ 는 이 경로를 만들 수 없다 (`_` 접두 폴더 = private, §12.4) → 충돌 없음
+  보관        감독 프로세스 메모리에 최근 200건. 디스크에 쓰지 않는다. 자식 교체 (재시작) 뒤에도 유지, dev 종료 = 소멸
+  범위        프로젝트 audit 설정과 무관하게 모든 호출: readOnly 명령어 포함 · expose 로 숨긴 명령어의 호출 시도 포함 (outcome hidden)
+  입력        프로젝트 audit 설정이 있으면 그 설정 (audit.input: false = 입력 없음). 설정이 없으면 §11.1 기본값 = 검증된 입력 포함
+              명령어의 audit.input (false · 가림 함수) 은 항상 적용. 전제 = dev 전용 · 토큰으로 보호 · 메모리 한정
+              이벤트 형식 = AuditEvent 그대로: 토큰 원문 · scopes · claims · 핸들러 반환값은 없다
+  프로젝트    tap 유무와 무관하게 같다: 응답 (내용 · 형식), 프로젝트 audit.sink 호출 여부 · 인자 (프로젝트 설정의 includeReadOnly ·
+              includeHidden · input 기준), onerror 호출. tap 의 예외는 삼키고, tap 전달을 기다리지 않는다 (응답 · 프로젝트 sink 를 늦추지 않는다)
+              명령어의 audit 함수 (target · summary · input) 는 프로젝트가 기록하지 않는 호출 (readOnly · audit 설정 없음) 에도 tap 을 위해 호출된다.
+              그 예외는 프로젝트 onerror 로 가지 않는다
 stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 ```
 
