@@ -211,13 +211,56 @@ import 경로   생성 파일 위치 기준 상대 경로, .ts 확장자 (mext �
 제약          저장소 밖 (소스 없이 배포된 서버) 의 타입은 만들 수 없다. 그때는 describe() 의 JSON Schema 를 쓴다
 ```
 
-## 5. 브라우저에서 직접 호출
+## 5. 브라우저에서 호출 — 같은 출처 연결
+
+브라우저는 웹 앱과 같은 출처의 `/mcp` 를 호출한다. mext 서버는 CORS 응답 (preflight `OPTIONS` · `Access-Control-Allow-*`) 을 보내지 않는다 (결정).
+다른 출처의 mext 서버를 브라우저에서 직접 호출하는 구성은 지원하지 않는다.
+
+```ts
+const client = createClient<Commands>({ url: "/mcp", token: () => session.accessToken })
+```
+
+연결 방법 두 가지. 둘 다 mext 쪽 경로는 `/mcp` 그대로다 (다른 경로로 받았으면 `/mcp` 로 바꿔 넘긴다).
+
+```ts
+// 1. 프록시: 웹 서버가 /mcp 요청을 mext 서버 (mext start · mext dev) 로 넘긴다
+// Vite 개발 서버
+export default defineConfig({ server: { proxy: { "/mcp": "http://127.0.0.1:3100" } } })
+
+// Bun · Hono · Next.js route 등 Web 표준 서버: 요청을 그대로 다시 보낸다 (본문 · 헤더 · 취소 신호)
+async function proxyMcp(request: Request): Promise<Response> {
+  return fetch("http://127.0.0.1:3100/mcp", {
+    method: request.method,
+    headers: request.headers,          // Authorization · MCP-Protocol-Version · Mcp-* · Origin 을 지우지 않는다
+    body: request.body,
+    duplex: "half",
+    signal: request.signal,            // 브라우저가 끊으면 mext 요청도 끊는다 (ctx.signal 취소)
+  })                                   // 응답 = 스트림 그대로 반환 (text/event-stream 을 모으지 않는다)
+}
+```
+
+```ts
+// 2. 마운트: mext build 산출물의 fetch 처리기를 웹 서버 프로세스 안에서 부른다 (mext 서버 프로세스 없음, mext.md §10)
+import mext from "./.mext/handler.js"
+
+Bun.serve({ fetch: (request) => (new URL(request.url).pathname === "/mcp" ? mext.fetch(request) : app.fetch(request)) })
+```
 
 ```text
-같은 출처      웹 앱 서버가 handler.js (mext.md §10) 를 /mcp 에 연결하거나 /mcp 를 mext 서버로 넘기면 추가 설정 없음. 권장
-Origin        다른 출처 = mext 서버가 Origin 을 검사한다 (mext.md §6 보안). server.allowedOrigins 에 웹 앱 출처 추가
-토큰          token 함수가 돌려준 값은 브라우저 메모리 · 요청 헤더에 있다. 쿠키 세션이면 token 없이 headers 도 없이 auth 가 쿠키를 읽는다
-              (auth 인자 headers, mext.md §4)
-미결:         다른 출처 호출의 CORS (preflight OPTIONS · Access-Control-Allow-*). 지금 mext 서버는 POST 외 메서드에 405 를 주고 CORS 헤더를
-              보내지 않는다 → 브라우저의 다른 출처 직접 호출은 실패한다. 같은 출처 연결로 쓴다
+프록시 주의     Authorization 헤더를 그대로 넘긴다 (지우면 anonymous 또는 401). 쿠키 세션이면 Cookie 도
+               응답 text/event-stream = 버퍼링 · 압축 없이 흘려보낸다 (진행률이 끝에 한꺼번에 오거나, 취소가 서버에 닿지 않는다)
+               mext 는 SSE 응답에 X-Accel-Buffering: no 를 붙인다 (nginx). 그 외 프록시는 버퍼링을 끈다
+               클라이언트 연결 종료를 mext 요청 종료로 잇는다 (취소 = 응답 스트림 종료, mext.md §6)
+               요청 본문 상한 4MB. 프록시의 상한 · 읽기 시간 제한이 더 작으면 그 값
+Origin 검사     mext 는 요청의 Origin 헤더를 server.allowedOrigins 와 비교한다 (mext.md §6 보안). 요청의 Host 와 비교하지 않는다:
+               같은 출처 요청인지 mext 는 알지 못한다 (프록시 · 마운트 모두)
+               브라우저는 같은 출처 POST 에도 Origin (웹 앱 출처) 을 붙이고, 프록시는 그 값을 그대로 넘긴다
+               allowedOrigins 미지정 = loopback 출처 (http://localhost:5173 등) 만 통과 → 개발은 설정 없이 동작
+               배포 (https://app.example.com) = 403 "origin … is not allowed". server.allowedOrigins: ["https://app.example.com"] 을 적는다
+               마운트 (handler.js) 도 같은 검사 · 같은 설정 (mext.config.ts 의 server.allowedOrigins)
+               프록시가 Origin 을 지우면 검사를 건너뛴다 (Origin 없는 요청 = 통과). 브라우저가 아닌 호출 (서버 · CLI) 도 Origin 이 없다
+               Origin 검사는 다른 사이트의 브라우저 요청을 막는 장치다. 지우지 말고 allowedOrigins 에 웹 앱 출처를 적는다
+토큰            token 함수가 돌려준 값은 브라우저 메모리 · 요청 헤더에 있다. 쿠키 세션이면 token · headers 없이 auth 가 쿠키를 읽는다
+               (auth 인자 headers, mext.md §4)
+OAuth 메타데이터  프록시 · TLS 뒤에서는 oauth.resource 를 공개 URL 로 지정한다 (기본 = 요청 Host 기준)
 ```
