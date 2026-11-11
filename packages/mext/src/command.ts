@@ -1,4 +1,5 @@
 import type * as z from "zod"
+import { commandAuditProblem, type AuditTarget } from "./audit.ts"
 import type { Caller } from "./caller.ts"
 import type { Principal } from "./principal.ts"
 
@@ -64,6 +65,20 @@ export type InputSchema = z.ZodObject
 
 type InputKey<I extends InputSchema> = keyof z.input<I> & string
 
+/**
+ * 명령어의 감사 옵션 (spec §11.1). config.audit.sink 가 있을 때만 쓰인다.
+ * result = 핸들러 반환값 (output 파싱 후). 실패 · 거부 = undefined.
+ * 타입이 unknown 인 이유: 반환 타입으로 두면 audit 을 execute 앞에 쓸 때 반환 타입 추론이 unknown 으로 굳는다
+ */
+export interface CommandAudit<I extends InputSchema = InputSchema> {
+  /** 대상. type · id 외 값 (버전 해시 등) 을 자유롭게 싣는다. undefined = 대상 없음 */
+  target?: (input: z.output<I>, result: unknown) => AuditTarget | undefined
+  /** 사람이 읽는 한 줄 */
+  summary?: string | ((input: z.output<I>, result: unknown) => string | undefined)
+  /** 입력 기록. 함수 = 가린 값 (실행 전에 계산), false = 기록하지 않는다. 기본 = 검증된 입력 그대로 */
+  input?: boolean | ((input: z.output<I>) => unknown)
+}
+
 export interface CommandDefinition<I extends InputSchema, R> {
   /** 필수. help · MCP 설명의 원본 */
   description: string
@@ -86,6 +101,8 @@ export interface CommandDefinition<I extends InputSchema, R> {
    * true = 기본 ttlMs (DEFAULT_TASK_TTL_MS). ttlMs = 종료 후 tasks/get 으로 조회할 수 있는 시간
    */
   task?: boolean | { ttlMs: number }
+  /** 감사 이벤트의 대상 · 요약 · 입력 가림 (spec §11.1) */
+  audit?: CommandAudit<I>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -113,6 +130,8 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown> {
   readonly aliases: readonly string[]
   /** task 명령어 (§12.6). 없음 = 항상 동기 */
   readonly task?: TaskOptions
+  /** 감사 옵션 (§11.1). 없음 = 기본 (검증된 입력 그대로, 대상 · 요약 없음) */
+  readonly audit?: Readonly<CommandAudit<I>>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -134,6 +153,11 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
     }
   }
   const task = taskOptions(d.task)
+  if (d.audit !== undefined) {
+    const problem = commandAuditProblem(d.audit)
+    if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
+  }
+  const audit = d.audit === undefined ? undefined : Object.freeze({ ...d.audit })
   const execute = d.execute
   return Object.freeze({
     [COMMAND]: true as const,
@@ -148,6 +172,7 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
     positional: Object.freeze([...(d.positional ?? [])]),
     aliases: Object.freeze([...(d.aliases ?? [])]),
     ...(task ? { task } : {}),
+    ...(audit ? { audit } : {}),
     execute(input: z.output<I>, ctx: CommandContext) {
       return execute.call(definition, input, ctx)
     },

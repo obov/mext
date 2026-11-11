@@ -62,6 +62,8 @@ interface OtelTracer {
 }
 
 interface OtelSpan {
+  /** 없는 구현 (테스트 대역) 도 허용 */
+  spanContext?(): { traceId?: unknown; spanId?: unknown } | undefined
   setAttribute(key: string, value: string): unknown
   setStatus(status: { code: number; message?: string }): unknown
   recordException(exception: unknown): unknown
@@ -166,6 +168,12 @@ async function resolveOtel(importer: () => Promise<unknown>): Promise<OtelApi | 
 
 const TRACER_NAME = "@obov/mext"
 
+/** span 식별자 (감사 이벤트의 traceId · spanId, §11.1). 유효하지 않은 (전부 0) 값은 넘기지 않는다 */
+export interface TraceIds {
+  traceId: string
+  spanId?: string
+}
+
 export interface ObserveOptions {
   instrumentation?: Instrumentation
   transport?: Transport
@@ -179,12 +187,13 @@ export interface ObserveOptions {
  * 속성 = mext.command.id · mext.transport · mext.principal.kind. 인자 · 결과 · 토큰은 기록하지 않는다.
  * 실패: status ERROR + mext.error.code. 핸들러 예외만 recordException (MextError · CommandError 메시지는 입력 일부를 담을 수 있어 제외).
  * 취소 (signal abort · MRTR 대기) = status 없음.
+ * fn 인자 = span 의 traceId · spanId (span 없음 = undefined)
  */
 export function observeCommand<T>(
   command: string,
   options: ObserveOptions,
   signal: () => AbortSignal | undefined,
-  fn: () => Promise<T>,
+  fn: (trace?: TraceIds) => Promise<T>,
 ): Promise<T> {
   return observeSpan(`mext.command ${command}`, { "mext.command.id": command }, options, signal, fn)
 }
@@ -198,7 +207,7 @@ export function observeSpan<T>(
   attributes: Record<string, string>,
   options: ObserveOptions,
   signal: () => AbortSignal | undefined,
-  fn: () => Promise<T>,
+  fn: (trace?: TraceIds) => Promise<T>,
 ): Promise<T> {
   const otel = options.instrumentation?.otel
   if (!otel) return fn()
@@ -211,7 +220,7 @@ export function observeSpan<T>(
   const tracer = otel.trace.getTracer(TRACER_NAME)
   return tracer.startActiveSpan(name, { attributes: all }, parent, async (span) => {
     try {
-      return await fn()
+      return await fn(traceIds(span))
     } catch (error) {
       if (!signal()?.aborted) {
         if (isDeclaredError(error)) {
@@ -228,6 +237,15 @@ export function observeSpan<T>(
       span.end()
     }
   })
+}
+
+/** span 의 traceId · spanId. SDK 미등록 (non-recording span, 전부 0) · 형식 오류 = undefined */
+function traceIds(span: OtelSpan): TraceIds | undefined {
+  const context = span.spanContext?.()
+  const traceId = context?.traceId
+  if (typeof traceId !== "string" || traceId === "" || /^0+$/.test(traceId)) return undefined
+  const spanId = context?.spanId
+  return typeof spanId === "string" && spanId !== "" && !/^0+$/.test(spanId) ? { traceId, spanId } : { traceId }
 }
 
 /**

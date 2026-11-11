@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import { auditConfigProblem, type AuditConfig } from "./audit.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import type { MextApp } from "./command.ts"
 import { isSegment } from "./ids.ts"
@@ -50,6 +51,11 @@ export interface MextConfig {
   state?: MextState
   /** HTTP 경로 폴더 (§12.4). 설정 파일 위치 (cwd) 기준. 기본 "routes". 폴더 없음 = route 없음 */
   routesDir?: string
+  /**
+   * 감사 (§11.1). sink = 변경 명령어 호출 1건마다 AuditEvent 1건 (모든 어댑터). 없으면 감사 없음.
+   * mext 는 저장소에 의존하지 않는다: 저장 · 조회는 sink 가 한다
+   */
+  audit?: AuditConfig
 }
 
 /** localPrincipal 함수의 인자 */
@@ -125,7 +131,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "promptsDir"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "promptsDir", "audit"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -196,11 +202,11 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
   return value
 }
 
-/** 서버 선언 (모든 transport): config.mcp 의 name · instructions · capabilities + secret (requestStateKey) + state. onConnect 는 stdio 만 따로 */
+/** 서버 선언 (모든 transport): config.mcp 의 name · instructions · capabilities + secret (requestStateKey) + state + audit. onConnect 는 stdio 만 따로 */
 export function mcpDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
-): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string; state?: MextState } {
+): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string; state?: MextState; audit?: AuditConfig } {
   const mcp = config.mcp
   const secret = resolveSecret(config, env)
   return {
@@ -209,6 +215,7 @@ export function mcpDeclarations(
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
     ...(secret !== undefined ? { requestStateKey: secret } : {}),
     ...(config.state !== undefined ? { state: config.state } : {}),
+    ...(config.audit !== undefined ? { audit: config.audit } : {}),
   }
 }
 
@@ -279,6 +286,10 @@ function validateConfig(value: unknown): MextConfig {
   }
   if (c.state !== undefined) {
     const problem = stateProblem(c.state)
+    if (problem !== undefined) fail(problem)
+  }
+  if (c.audit !== undefined) {
+    const problem = auditConfigProblem(c.audit)
     if (problem !== undefined) fail(problem)
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)

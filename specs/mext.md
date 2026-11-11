@@ -128,7 +128,7 @@ input                  필수. Zod 스키마. 검증 · CLI 플래그 · help ·
 output                 선택. MCP outputSchema 의 원본 (tools: "command", §12.2). 있으면 모든 어댑터가 반환값을 검증
 readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
 task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
-audit                  미구현: 선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
+audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -611,8 +611,6 @@ span = `@opentelemetry/api` (선택 peer) 가 있으면 명령어 실행마다 `
 실패 span = status ERROR + `mext.error.code` (MextError · CommandError code · `EXECUTION_ERROR`). exception 이벤트는 핸들러 오류만. MCP `params._meta` 의 `traceparent` · `tracestate` = 부모 trace context (등록된 propagator 로 해석).
 
 ### 11.1 감사 (audit)
-
-미구현: 이 절 전체
 
 누가 어느 표면으로 무엇을 바꿨는지의 기록. 도입 프로젝트가 주입한 sink 로 호출 1건마다 이벤트 1건을 넘긴다.
 mext 는 저장소에 의존하지 않는다 (저장 · 조회 = 도입 프로젝트). span (§11) 은 표본 관측, 감사는 빠짐없는 기록.

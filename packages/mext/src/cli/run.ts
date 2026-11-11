@@ -1,3 +1,4 @@
+import { startAudit } from "../audit.ts"
 import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal, type MextConfig } from "../config.ts"
 import { MextError } from "../errors.ts"
 import { isSegment } from "../ids.ts"
@@ -136,7 +137,13 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
     }
 
     const principal = await resolveLocalPrincipal(config, "cli")
-    authorize(entry, principal) // 권한 → 입력 검증 순서 (invoke 와 같음)
+    try {
+      authorize(entry, principal) // 권한 → 입력 검증 순서 (invoke 와 같음)
+    } catch (error) {
+      // invoke 전 거부도 감사 1건 (§11.1)
+      await startAudit(entry, { principal, transport: "local", ...(config.audit ? { audit: config.audit } : {}) })?.finish({ error }, false)
+      throw error
+    }
     const parsed = await parseArgs(entry, rest.slice(consumed), { readStdin: () => readAll(io.stdin) })
     const yes = lead.yes || parsed.yes
     const app = await createApp(config)
@@ -154,6 +161,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
         app,
         instrumentation,
         transport: "local",
+        ...(config.audit ? { audit: config.audit } : {}),
       })
       if (controller.signal.aborted) throw new CliInterrupted()
       io.stdout.write(json ? formatJson(result.value) : formatResult(result.value))

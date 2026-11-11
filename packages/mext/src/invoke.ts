@@ -1,4 +1,5 @@
 import * as z from "zod"
+import { startAudit, type AuditConfig } from "./audit.ts"
 import { callerOf, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
@@ -42,12 +43,21 @@ export interface InvokeOptions {
    * undefined = 동기 실행 (지금과 같음). span · onCommandError 는 분리 실행 전체를 덮는다
    */
   detach?: (entry: RegisteredCommand) => Promise<DetachedExecution | undefined>
+  /** 감사 (config.audit, §11.1). 없음 = 이벤트 없음 */
+  audit?: AuditConfig
+  /**
+   * 이 호출이 입력 대기로 끝났는지 (MRTR 라운드: 답 없는 ctx.ask 가 있어 결과를 버리고 InputRequiredResult 를 돌려준다).
+   * true = 감사 이벤트 없음 (답을 받아 끝난 라운드가 1건)
+   */
+  pendingInput?: () => boolean
 }
 
 /** detach 의 반환. execute 의 ctx 를 요청과 분리한다 (R2: 응답 종료 ≠ 취소) */
 export interface DetachedExecution {
   /** invoke 결과의 detached (MCP = CreateTaskResult) */
   handle: unknown
+  /** 감사 이벤트의 taskId (§11.1) */
+  taskId?: string
   signal: AbortSignal
   ask: AskHandler
   progress: (update: ProgressUpdate) => void
@@ -68,6 +78,7 @@ export interface InvokeResult {
  * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · INPUT_UNAVAILABLE · INPUT_DECLINED).
  * 핸들러 예외는 그대로 전파 (instrumentation 있으면 onCommandError 보고 후).
  * instrumentation.otel 있으면 findCommand 뒤 전체를 `mext.command <id>` span 으로 감싼다.
+ * options.audit 있으면 호출 1건 = 감사 이벤트 1건 (§11.1. UNKNOWN_COMMAND · 입력 검증 실패 · 입력 대기 라운드 제외).
  */
 export async function invoke(
   registry: Registry,
@@ -80,11 +91,21 @@ export async function invoke(
   let signal = options.signal
   let handoff: ((result: InvokeResult) => void) | undefined
   const handedOff = options.detach ? new Promise<InvokeResult>((resolve) => (handoff = resolve)) : undefined
-  const run = observeCommand(entry.id, options, () => signal, async () => {
+  // 감사 (§11.1). sink 없음 · 대상 아님 = undefined
+  const trail = startAudit(entry, options)
+  const body = async (): Promise<InvokeResult> => {
     authorize(entry, options.principal, { readOnly: options.readOnly })
     // lazy Registry (mext start) = 여기서 명령어 모듈 import. 권한 · ID 오류는 import 없이
     const command = await loadCommand(entry)
-    const input = await parseInput(entry, rawInput)
+    let input: z.output<InputSchema>
+    try {
+      input = await parseInput(entry, rawInput)
+    } catch (error) {
+      // 입력 검증 실패 = 감사 이벤트 없음
+      trail?.skip()
+      throw error
+    }
+    trail?.validated(command, input)
     const ctx = createContext(entry, options)
     ctx.signal.throwIfAborted()
     if (entry.command.requiresConfirmation) {
@@ -98,12 +119,16 @@ export async function invoke(
       signal = detached.signal
       handoff!({ command: entry.id, value: undefined, detached: detached.handle })
       const taskCtx = createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress })
+      trail?.task(detached.taskId)
+      // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전
       try {
         const value = await parseOutput(entry.id, command, await command.execute(input, taskCtx))
+        await trail?.finish({ value }, false)
         await detached.settle({ value })
         return { command: entry.id, value }
       } catch (error) {
         await reportCommandError(error, entry.id, options, taskCtx.signal)
+        await trail?.finish({ error }, taskCtx.signal.aborted)
         await detached.settle({ error })
         throw error
       }
@@ -115,7 +140,27 @@ export async function invoke(
       await reportCommandError(error, entry.id, options, ctx.signal)
       throw error
     }
-  })
+  }
+  const run = observeCommand(
+    entry.id,
+    options,
+    () => signal,
+    !trail
+      ? body
+      : async (trace) => {
+          trail.trace(trace)
+          try {
+            const result = await body()
+            if (options.pendingInput?.()) trail.skip()
+            await trail.finish({ value: result.value }, false)
+            return result
+          } catch (error) {
+            if (options.pendingInput?.()) trail.skip()
+            await trail.finish({ error }, signal?.aborted === true)
+            throw error
+          }
+        },
+  )
   // 분리 실행 = handoff 로 먼저 resolve. 이후 run 의 거부는 race 가 받는다 (미처리 거부 없음)
   return handedOff ? Promise.race([handedOff, run]) : run
 }

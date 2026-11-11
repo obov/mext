@@ -58,6 +58,8 @@ export interface McpStdioOptions {
   state?: MextState
   /** McpCoreOptions.taskTiming (테스트) */
   taskTiming?: McpCoreOptions["taskTiming"]
+  /** 감사 (config.audit, §11.1) */
+  audit?: McpCoreOptions["audit"]
 }
 
 export interface McpStdioServer {
@@ -88,6 +90,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.state ? { state: options.state } : {}),
     ...(options.onerror ? { onerror: options.onerror } : {}),
     ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
+    ...(options.audit ? { audit: options.audit } : {}),
     transport: "stdio",
   })
   const onConnect = options.onConnect

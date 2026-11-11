@@ -43,7 +43,7 @@ export function rpc(url: string, method: string, params: Record<string, unknown>
     headers["Mcp-Name"] = String(params.name)
     const command = (params.arguments as { command?: unknown } | undefined)?.command
     if (typeof command === "string") headers["Mcp-Param-Command"] = command
-  }
+  } else if (typeof params.taskId === "string") headers["Mcp-Name"] = params.taskId
   if (options.token !== undefined) headers.Authorization = `Bearer ${options.token}`
   Object.assign(headers, options.headers)
   return fetch(url, {

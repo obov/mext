@@ -416,6 +416,7 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
     }
     return {
       handle,
+      taskId,
       signal: controller.signal,
       ask,
       progress,

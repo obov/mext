@@ -80,6 +80,8 @@ export interface McpHttpOptions {
   taskTiming?: McpCoreOptions["taskTiming"]
   /** McpCoreOptions.taskExecution. handler.js = "waitUntil" */
   taskExecution?: McpCoreOptions["taskExecution"]
+  /** 감사 (config.audit, §11.1) */
+  audit?: McpCoreOptions["audit"]
 }
 
 /** fetch 의 두 번째 인자. waitUntil = 응답 후 실행 유지 (handler.js 플랫폼, tasks §10) */
@@ -142,6 +144,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.state ? { state: options.state } : {}),
     ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
     ...(options.taskExecution ? { taskExecution: options.taskExecution } : {}),
+    ...(options.audit ? { audit: options.audit } : {}),
     transport: "http",
   })
   const tasks = options.state?.store !== undefined && hasTaskCommands(options.registry)

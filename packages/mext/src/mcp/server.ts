@@ -13,6 +13,7 @@ import {
   type ServerContext,
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server"
+import type { AuditConfig } from "../audit.ts"
 import { reportedClient, type ReportedClient } from "../caller.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
 import type { McpCapabilities } from "../config.ts"
@@ -76,6 +77,8 @@ export interface McpCoreOptions {
   instrumentation?: Instrumentation
   /** onCommandError · span 의 transport. HTTP · stdio 어댑터가 지정 */
   transport?: Transport
+  /** 감사 (config.audit, §11.1) */
+  audit?: AuditConfig
   /**
    * _meta["dev.mext/manifestHash"] 값. 기본 = registry 명령어로 계산 (mext dev = 스캔 결과).
    * mext start = manifest.json 의 manifestHash (같은 함수로 계산한 값)
@@ -280,6 +283,7 @@ async function runTool(
       resourceUpdated,
       ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier(ctx) } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
+      ...(options.audit ? { audit: options.audit } : {}),
       ...(task ? { detach: task.detach } : {}),
     })
     // task 생성 중 store 예외 = 요청 실패 (-32603, §12.1). McpServer 의 도구 오류 변환을 rethrowStoreErrors 가 건너뛴다

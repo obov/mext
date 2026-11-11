@@ -1,0 +1,254 @@
+import { callerOf, type ReportedClient, type Surface } from "./caller.ts"
+import type { Command } from "./command.ts"
+import { isDeclaredError, isMextError } from "./errors.ts"
+import type { TraceIds, Transport } from "./instrumentation.ts"
+import type { Actor, Principal } from "./principal.ts"
+import type { RegisteredCommand } from "./registry.ts"
+
+/**
+ * 감사 (spec §11.1). invoke 경계에서 호출 1건 = AuditEvent 1건을 config.audit.sink 로 넘긴다.
+ * mext 는 저장소에 의존하지 않는다. sink 미설정 = startAudit 가 undefined (이벤트 · 측정 없음).
+ * span (§11) 과 달리 표본이 아니다: 대상 명령어의 모든 호출을 sink 에 넘긴다
+ */
+
+/** mext.config.ts 의 audit */
+export interface AuditConfig {
+  /** 이벤트 1건 전달. 응답 전에 await 한다. 예외 = onerror (응답 불변) */
+  sink: (event: AuditEvent) => unknown
+  /** readOnly 명령어도 기록. 기본 false = 변경 명령어만 */
+  includeReadOnly?: boolean
+  /** false = 입력을 기록하지 않는다. 기본 true (명령어 audit.input 으로 가림) */
+  input?: boolean
+  /** sink · 명령어 audit 함수 (target · summary · input) 의 예외 보고. 기본 stderr 1줄 */
+  onerror?: (error: unknown) => void
+}
+
+export type AuditOutcome = "success" | "error" | "denied"
+
+/** 대상. type · id 외 값 (버전 해시 등) 을 자유롭게 싣는다 */
+export interface AuditTarget {
+  type: string
+  id?: string
+  [key: string]: unknown
+}
+
+export interface AuditEvent {
+  /** 정식 명령어 ID (별칭으로 호출해도) */
+  command: string
+  readOnly: boolean
+  /** 시작 시각 (ISO 8601) */
+  at: string
+  /** 종료까지 (ms). task = 분리 실행 종료까지 */
+  durationMs: number
+  /** ctx.caller.surface 와 같은 값: 서버가 정한 논리 표면 */
+  surface: Surface
+  /** 핸들러를 실행한 어댑터 */
+  transport: Transport
+  /** 서버 (auth · localPrincipal) 가 정한 행위자. 없음 = 미확정 */
+  actor?: Actor
+  /** 자가 신고 clientInfo. 검증되지 않은 값 */
+  client?: ReportedClient
+  /** scopes · claims · 토큰은 넣지 않는다 */
+  principal: { id: string; kind: Principal["kind"] }
+  outcome: AuditOutcome
+  /** error · denied 의 code (MextError · CommandError code · EXECUTION_ERROR · INTERRUPTED) · message */
+  error?: { code: string; message: string }
+  /** 검증된 입력 (명령어 audit.input 으로 가린 값). 입력 검증 전 거부 · 기록을 끈 경우 = 없음 */
+  input?: unknown
+  target?: AuditTarget
+  summary?: string
+  traceId?: string
+  spanId?: string
+  /** 분리 실행 (tasks 확장) 의 taskId */
+  taskId?: string
+}
+
+/** 취소 (ctx.signal abort 후 예외) 의 error.code */
+export const AUDIT_INTERRUPTED = "INTERRUPTED"
+
+/** startAudit 의 입력 (InvokeOptions 의 부분) */
+export interface AuditContext {
+  audit?: AuditConfig
+  principal: Principal
+  transport?: Transport
+  client?: ReportedClient
+  /** W3C trace context carrier. span 이 없을 때 traceparent 의 traceId */
+  traceContext?: Record<string, unknown>
+}
+
+/** 호출 1건의 기록. finish · skip 중 먼저 온 것만 적용 (이벤트는 많아야 1건) */
+export interface AuditTrail {
+  /** 입력 검증 통과. 명령어 audit 옵션 (target · summary) 을 쓸 수 있고, 가린 입력을 이 시점에 계산 */
+  validated(command: Command, input: Record<string, unknown>): void
+  /** span 의 traceId · spanId (observeCommand 가 넘긴다) */
+  trace(ids: TraceIds | undefined): void
+  /** 분리 실행 (task) */
+  task(taskId: string | undefined): void
+  /** 기록하지 않고 끝 (입력 검증 실패 · MRTR 입력 대기 라운드) */
+  skip(): void
+  /** 종료 → 이벤트 전달 (sink await). aborted = ctx.signal 취소 여부. 거부하지 않는다 */
+  finish(result: { value: unknown } | { error: unknown }, aborted: boolean): Promise<void>
+}
+
+/**
+ * 호출 1건의 감사 시작. sink 없음 · 대상 아님 (readOnly 인데 includeReadOnly 아님) = undefined.
+ * entry.command 의 메타데이터만 쓴다 (lazy Registry = 모듈 import 전에도 호출 가능)
+ */
+export function startAudit(entry: RegisteredCommand, context: AuditContext): AuditTrail | undefined {
+  const config = context.audit
+  if (!config) return undefined
+  const readOnly = entry.command.readOnly
+  if (readOnly && config.includeReadOnly !== true) return undefined
+  const at = new Date().toISOString()
+  const started = performance.now()
+  let done = false
+  let command: Command | undefined
+  let input: { value: unknown } | undefined
+  let validatedInput: Record<string, unknown> = {}
+  let trace: TraceIds | undefined
+  let taskId: string | undefined
+  return {
+    validated(loaded, value) {
+      command = loaded
+      validatedInput = value
+      const option = loaded.audit?.input
+      if (config.input === false || option === false) return
+      if (typeof option !== "function") input = { value }
+      // input 함수 예외 = 입력 없이 기록 (가리지 않은 값으로 대체하지 않는다)
+      else guarded(config, () => void (input = { value: option(value) }))
+    },
+    trace(ids) {
+      trace = ids
+    },
+    task(id) {
+      taskId = id
+    },
+    skip() {
+      done = true
+    },
+    async finish(result, aborted) {
+      if (done) return
+      done = true
+      const caller = callerOf(context.principal, context.transport ?? "local", context.client)
+      const value = "value" in result ? result.value : undefined
+      const event: AuditEvent = {
+        command: entry.id,
+        readOnly,
+        at,
+        durationMs: Math.max(0, Math.round(performance.now() - started)),
+        surface: caller.surface,
+        transport: caller.transport,
+        ...(caller.actor !== undefined ? { actor: caller.actor } : {}),
+        ...(caller.client !== undefined ? { client: caller.client } : {}),
+        principal: { id: context.principal.id, kind: context.principal.kind },
+        ..."error" in result ? failure(result.error, aborted) : { outcome: "success" as const },
+        ...(input ? { input: input.value } : {}),
+      }
+      const options = command?.audit
+      if (options?.target) {
+        guarded(config, () => {
+          const target = options.target!(validatedInput, value)
+          if (isTarget(target)) event.target = target
+        })
+      }
+      if (options?.summary !== undefined) {
+        guarded(config, () => {
+          const summary = typeof options.summary === "function" ? options.summary(validatedInput, value) : options.summary
+          if (typeof summary === "string") event.summary = summary
+        })
+      }
+      const ids = trace ?? traceparentIds(context.traceContext)
+      if (ids?.traceId !== undefined) event.traceId = ids.traceId
+      if (ids?.spanId !== undefined) event.spanId = ids.spanId
+      if (taskId !== undefined) event.taskId = taskId
+      await deliver(config, event)
+    },
+  }
+}
+
+/**
+ * sink 전달. sink 예외 정책은 이 함수 한 곳: 지금 = onerror 보고 후 삼킨다 (응답 불변, onCommandError 와 같은 원칙).
+ * 응답을 실패로 바꾸는 정책 (spec §11.1 미결) 으로 바꾸려면 여기서 다시 던진다
+ */
+async function deliver(config: AuditConfig, event: AuditEvent): Promise<void> {
+  try {
+    await config.sink(event)
+  } catch (error) {
+    report(config, error)
+  }
+}
+
+/** 명령어 audit 함수 (target · summary · input) 실행. 예외 = onerror, 그 필드 없이 계속 */
+function guarded(config: AuditConfig, fn: () => void): void {
+  try {
+    fn()
+  } catch (error) {
+    report(config, error)
+  }
+}
+
+function report(config: AuditConfig, error: unknown): void {
+  try {
+    ;(config.onerror ?? defaultOnError)(error)
+  } catch {
+    // 보고는 응답을 바꾸지 않는다
+  }
+}
+
+function defaultOnError(error: unknown): void {
+  const message = error instanceof Error ? (error.stack ?? error.message) : String(error)
+  process.stderr.write(`mext: audit threw: ${message}\n`)
+}
+
+/**
+ * 예외 → outcome · error. 거부 = PERMISSION_DENIED · INPUT_DECLINED. 그 외 = error:
+ * 취소 후 예외 = INTERRUPTED, MextError · CommandError = 그 code, 나머지 = EXECUTION_ERROR (응답과 같은 code · message)
+ */
+function failure(error: unknown, aborted: boolean): Pick<AuditEvent, "outcome" | "error"> {
+  if (isMextError(error, "PERMISSION_DENIED") || isMextError(error, "INPUT_DECLINED")) {
+    return { outcome: "denied", error: { code: error.code, message: error.message } }
+  }
+  if (aborted) return { outcome: "error", error: { code: AUDIT_INTERRUPTED, message: "Cancelled before completion." } }
+  if (isDeclaredError(error)) return { outcome: "error", error: { code: error.code, message: error.message } }
+  return { outcome: "error", error: { code: "EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) } }
+}
+
+function isTarget(value: unknown): value is AuditTarget {
+  return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string"
+}
+
+/** traceparent ("00-<traceId 32 hex>-<parent 16 hex>-<flags>") 의 traceId. 호출 쪽 span 이라 spanId 는 쓰지 않는다 */
+function traceparentIds(carrier: Record<string, unknown> | undefined): TraceIds | undefined {
+  const value = carrier?.traceparent
+  const match = typeof value === "string" ? /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}/.exec(value) : null
+  return match && !/^0+$/.test(match[1]!) ? { traceId: match[1]! } : undefined
+}
+
+/** defineCommand 의 audit 형식 문제. 없으면 undefined */
+export function commandAuditProblem(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "audit must be an object ({ target, summary, input })"
+  const a = value as Record<string, unknown>
+  const unknown = Object.keys(a).filter((k) => k !== "target" && k !== "summary" && k !== "input")
+  if (unknown.length > 0) return `unknown audit key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`
+  if (a.target !== undefined && typeof a.target !== "function") return "audit.target must be a function"
+  if (a.summary !== undefined && typeof a.summary !== "string" && typeof a.summary !== "function") {
+    return "audit.summary must be a string or a function"
+  }
+  if (a.input !== undefined && typeof a.input !== "boolean" && typeof a.input !== "function") {
+    return "audit.input must be false or a function"
+  }
+  return undefined
+}
+
+/** mext.config.ts 의 audit 형식 문제. 없으면 undefined */
+export function auditConfigProblem(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "audit must be an object ({ sink })"
+  const a = value as Record<string, unknown>
+  const unknown = Object.keys(a).filter((k) => !["sink", "includeReadOnly", "input", "onerror"].includes(k))
+  if (unknown.length > 0) return `unknown audit key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`
+  if (typeof a.sink !== "function") return "audit.sink must be a function"
+  if (a.includeReadOnly !== undefined && typeof a.includeReadOnly !== "boolean") return "audit.includeReadOnly must be a boolean"
+  if (a.input !== undefined && typeof a.input !== "boolean") return "audit.input must be a boolean"
+  if (a.onerror !== undefined && typeof a.onerror !== "function") return "audit.onerror must be a function"
+  return undefined
+}

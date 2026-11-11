@@ -5,6 +5,7 @@ export type {
   Ask,
   AskRequest,
   Command,
+  CommandAudit,
   CommandContext,
   CommandDefinition,
   ConfirmRequest,
@@ -76,6 +77,8 @@ export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
 export type { Actor, ActorKind, Principal } from "./principal.ts"
 export { callerOf, defaultSurface, surfaceOf } from "./caller.ts"
 export type { BuiltinSurface, Caller, ReportedClient, Surface } from "./caller.ts"
+export { startAudit } from "./audit.ts"
+export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, AuditTrail } from "./audit.ts"
 export {
   CommandError,
   inputDeclined,
@@ -101,6 +104,7 @@ export type {
   InstrumentationModule,
   LoadInstrumentationOptions,
   OtelApi,
+  TraceIds,
   Transport,
 } from "./instrumentation.ts"
 export { collectRegistry, createLazyRegistry, createRegistry, loadCommand, resolveCommand } from "./registry.ts"

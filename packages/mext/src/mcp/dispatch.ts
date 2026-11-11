@@ -234,7 +234,14 @@ async function invokeRound(
   const session = createAskSession(answers, modes)
   const signal = options.signal ? AbortSignal.any([options.signal, session.signal]) : session.signal
   try {
-    const result = await invoke(registry, command, args, { ...rest, signal, ask: session.ask, readOnly: tool.readOnly })
+    const result = await invoke(registry, command, args, {
+      ...rest,
+      signal,
+      ask: session.ask,
+      readOnly: tool.readOnly,
+      // 입력 대기로 끝난 라운드 = 감사 이벤트 없음 (§11.1)
+      pendingInput: () => hasPending(session),
+    })
     return hasPending(session) ? inputRequiredResult(session, input.signer, binding) : result
   } catch (error) {
     if (hasPending(session)) return inputRequiredResult(session, input.signer, binding)
