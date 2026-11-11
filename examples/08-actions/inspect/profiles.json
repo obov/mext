@@ -1,0 +1,15 @@
+{
+  "default": "editor",
+  "profiles": {
+    "editor": { "description": "사람 편집자 (web 표면)", "token": { "env": "ACTIONS_EDITOR_TOKEN" } },
+    "intern": { "description": "사람 인턴 (web 표면, 검토 권한 없음)", "token": { "env": "ACTIONS_INTERN_TOKEN" } },
+    "reader": { "description": "사람 읽기 전용 (web 표면, scopes 없음)", "token": { "env": "ACTIONS_READER_TOKEN" } },
+    "agent": {
+      "description": "에이전트 (mcp 표면)",
+      "token": { "env": "ACTIONS_AGENT_TOKEN" },
+      "clientInfo": { "name": "happy-agent", "version": "1.0.0" }
+    },
+    "script": { "description": "스크립트 (mcp 표면, 행위자 미지정: 승인 = 입력 요청)", "token": { "env": "ACTIONS_SCRIPT_TOKEN" } },
+    "anonymous": { "description": "토큰 없음 (readOnly 만)" }
+  }
+}

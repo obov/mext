@@ -2,7 +2,7 @@
 
 [한국어](README.md)
 
-Seven examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
+Eight examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
 
 ## Setup (repo root, once)
 
@@ -38,6 +38,9 @@ npx mext run articles search deploy --json      # resources and prompts are MCP-
 
 cd ../07-stateful
 npx mext run deploy staging                     # local = synchronous. Server + tasks-capable client = task
+
+cd ../08-actions
+npm run demo                                    # server (port 3210) + the mext inspect web UI. Switch callers on the page
 ```
 
 ## Run as a server (remote CLI, MCP)
@@ -60,5 +63,6 @@ Production build: `npx mext build` → `npx mext start` (output in `.mext/`, not
 | [05-local-bin](05-local-bin/README.md) | local bin (`cli.local`), files on the user's machine, CommandError, cli.errors, `mcp serve` |
 | [06-resources](06-resources/README.md) | resources, prompts, completion, `tools: "command"` (outputSchema). Stateless |
 | [07-stateful](07-stateful/README.md) | `state: memoryState()`, tasks, subscriptions/listen, URL-mode `ctx.ask`, routes |
+| [08-actions](08-actions/README.md) | caller (`ctx.caller`), `expose`, `authorize`, approval (`needsApproval`), audit, typed client, `mext inspect` demo (`npm run demo`). README in Korean |
 
 The per-example READMEs are in Korean.

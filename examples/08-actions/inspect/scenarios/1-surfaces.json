@@ -1,0 +1,35 @@
+{
+  "name": "1. 호출자별 차이",
+  "description": "같은 서버 · 같은 명령어도 호출자 (표면 · 행위자 · scopes) 에 따라 보이는 것과 결과가 다르다",
+  "as": "editor",
+  "steps": [
+    { "name": "편집자 = web 표면의 사람", "call": "whoami", "expect": { "value": { "surface": "web", "actor": { "kind": "human", "id": "ada" }, "principal": { "role": "editor" } } } },
+    { "name": "에이전트 = mcp 표면의 agent", "as": "agent", "call": "whoami", "expect": { "value": { "surface": "mcp", "actor": { "kind": "agent", "id": "happy-bot" }, "client": { "name": "happy-agent" } } } },
+    { "name": "스크립트 = 행위자 미지정", "as": "script", "call": "whoami", "expect": { "value": { "surface": "mcp", "actor": null } } },
+    { "name": "토큰 없음 = anonymous", "as": "anonymous", "call": "whoami", "expect": { "value": { "principal": { "kind": "anonymous" } } } },
+
+    { "name": "편집자에게는 검토 · 감사 명령어가 보인다", "commands": { "visible": ["posts.review", "audit.recent", "posts.publish"] } },
+    { "name": "에이전트에게는 검토 · 감사 명령어가 없다 (expose)", "as": "agent", "commands": { "visible": ["posts.list", "posts.create", "posts.publish"], "hidden": ["posts.review", "audit.recent"] } },
+    { "name": "숨긴 명령어 호출 = 없는 명령어와 같다", "as": "agent", "call": "posts.review", "input": { "id": "p2" }, "expect": { "error": "UNKNOWN_COMMAND" } },
+
+    { "name": "읽기 전용 사용자는 만들 수 없다 (scopes)", "as": "reader", "call": "posts.create", "input": { "title": "Nope" }, "expect": { "error": { "code": "PERMISSION_DENIED", "reason": "scope" } } },
+    { "name": "anonymous 는 변경 명령어를 부를 수 없다", "as": "anonymous", "call": "posts.create", "input": { "title": "Nope" }, "expect": { "error": { "code": "PERMISSION_DENIED", "reason": "anonymous" } } },
+    { "name": "anonymous 도 읽기는 된다", "as": "anonymous", "call": "posts.get", "input": { "id": "p3" }, "expect": { "value": { "status": "published" } } },
+
+    {
+      "name": "에이전트가 초안을 만든다 (감사: mcp 표면 · agent)",
+      "as": "agent",
+      "call": "posts.create",
+      "input": { "title": "Draft by the agent" },
+      "expect": {
+        "value": { "status": "draft", "author": "happy-bot", "reviewedBy": null },
+        "audit": [{ "command": "posts.create", "outcome": "success", "surface": "mcp", "actor": { "kind": "agent" }, "target": { "type": "post" } }]
+      },
+      "save": { "postId": "id" }
+    },
+    { "name": "인턴은 검토할 수 없다 (authorize)", "as": "intern", "call": "posts.review", "input": { "id": "{{postId}}" }, "expect": { "error": { "code": "PERMISSION_DENIED", "reason": "authorize" } } },
+    { "name": "편집자가 검토한다", "call": "posts.review", "input": { "id": "{{postId}}" }, "expect": { "value": { "reviewedBy": "ada" } } },
+    { "name": "프로젝트의 감사 기록에 남았다 (audit.sink)", "call": "audit.recent", "input": { "limit": 1 }, "expect": { "value": { "events": [{ "command": "posts.review", "outcome": "success", "surface": "web", "principal": "ada" }] } } },
+    { "name": "정리", "as": "script", "call": "posts.remove", "input": { "id": "{{postId}}" }, "answers": { "confirm": true }, "expect": { "value": { "removed": true } } }
+  ]
+}

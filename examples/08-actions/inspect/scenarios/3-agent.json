@@ -1,0 +1,20 @@
+{
+  "name": "3. 봇에게 시키기 (Happy)",
+  "description": "실제 에이전트에게 말로 지시하고, 서버에 남은 감사 이벤트로 판정한다 (읽기 전용 명령만)",
+  "steps": [
+    {
+      "name": "봇이 whoami · posts.list 를 호출한다",
+      "agent": "먼저 reload_mcp_servers 를 호출해 MCP 서버 설정을 다시 읽어 주세요. 그다음 mext_example MCP 서버 (http://127.0.0.1:3210/mcp) 의 execute 도구로 whoami 명령을 실행하고, 이어서 posts.list 명령을 실행해 주세요. 그 밖의 명령은 실행하지 마세요. 끝나면 서버가 본 호출자 (surface · actor) 와 글 수를 한두 문장으로 알려 주세요.",
+      "from": { "actor": { "kind": "agent" } },
+      "timeoutMs": 180000,
+      "expect": {
+        "audit": [
+          { "command": "whoami", "outcome": "success", "surface": "mcp", "actor": { "kind": "agent", "id": "happy-bot" } },
+          { "command": "posts.list", "outcome": "success" }
+        ],
+        "none": [{ "readOnly": false }]
+      }
+    },
+    { "name": "글 상태는 그대로다", "as": "editor", "call": "posts.get", "input": { "id": "p3" }, "expect": { "value": { "status": "published" } } }
+  ]
+}

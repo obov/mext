@@ -1,0 +1,28 @@
+{
+  "name": "mext-example-08-actions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "node scripts/demo.ts",
+    "inspect": "node scripts/mext.ts inspect",
+    "scenarios": "node scripts/mext.ts inspect run inspect/scenarios/1-surfaces.json inspect/scenarios/2-approval.json",
+    "scenarios:agent": "node scripts/mext.ts inspect run --agent ../../packages/mext-agent-happy/src/index.ts inspect/scenarios/3-agent.json",
+    "client": "node --conditions=src scripts/client.ts",
+    "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
+    "dev": "node --conditions=src ../../packages/mext/src/cli/bin.ts dev --port 3210",
+    "build": "node --conditions=src ../../packages/mext/src/cli/bin.ts build",
+    "start": "node --conditions=src ../../packages/mext/src/cli/bin.ts start",
+    "types": "node --conditions=src ../../packages/mext/src/cli/bin.ts types",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "rolldown": "^1.2.16",
+    "typescript": "^7.0.2"
+  }
+}

@@ -257,6 +257,7 @@ examples/04-long-running   ctx.progress · ctx.signal 취소 · instrumentation.
 examples/05-local-bin      로컬 bin (cli.local) · CommandError · cli.errors · mcp serve
 examples/06-resources      resources · prompts · completion · tools: "command" (outputSchema)
 examples/07-stateful       state (memoryState) · tasks · subscriptions/listen · URL 모드 ctx.ask · routes
+examples/08-actions        호출자 (ctx.caller) · expose · authorize · 승인 · 감사 · 타입 client · mext inspect 데모 (npm run demo)
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.
