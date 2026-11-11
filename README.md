@@ -128,6 +128,50 @@ MYAPP_TOKEN=… · MYAPP_URL=…          # API key · 서버 URL 변경
 
 로컬 bin = `cli: { bin: "textcheck", local: true }`. `mext build` → `.mext/bin.js` 가 핸들러를 사용자 PC 에서 실행 (서버 · login 없음, `textcheck mcp serve` = stdio MCP). 도입 프로젝트 패키지 자체를 배포 (`bin` · `files: [".mext"]`). 예시: [examples/05-local-bin](examples/05-local-bin/README.md).
 
+## 타입 client (`@obov/mext/client`)
+
+웹 앱 · 다른 서비스가 mext 서버의 명령어를 타입과 함께 호출한다. 브라우저 · Node · Bun 에서 같은 코드 (서버 코드 · Node 전용 모듈 없음). 사양: [specs/client.md](specs/client.md).
+
+```ts
+// mext.config.ts: types: true → mext dev · mext build · mext types 가 mext.gen.ts (명령어 ID → 입력 · 출력 타입) 를 쓴다
+import { createClient, isCallError } from "@obov/mext/client"
+import type { Commands } from "../api/mext.gen.ts"          // 타입만 import (런타임 코드 없음)
+
+const client = createClient<Commands>({ url: "/mcp", token: () => session.accessToken })   // 토큰은 호출자가 넘긴다 (client 는 저장하지 않는다)
+const user = await client.call("users.get", { id: "usr_123" })                              // 입력 · 출력 타입 = 명령어 정의
+await client.call("users.delete", { id: "usr_123" }, { confirmed: true, onProgress, signal }) // 확인 표시 (CLI --yes) · 진행률 · 취소
+const result = await client.safeCall("users.get", { id: "nope" })                           // { ok: false, error } (CallError: code · details)
+```
+
+브라우저는 웹 앱과 **같은 출처**의 `/mcp` 를 호출한다. mext 서버는 CORS 응답을 보내지 않는다. 연결 방법 두 가지:
+
+```ts
+// 1. 프록시: 웹 서버가 /mcp 를 mext 서버 (mext start · mext dev) 로 넘긴다
+export default defineConfig({ server: { proxy: { "/mcp": "http://127.0.0.1:3100" } } })    // Vite 개발 서버
+
+async function proxyMcp(request: Request): Promise<Response> {                              // Web 표준 서버 (Bun · Hono · Next.js route …)
+  return fetch("http://127.0.0.1:3100/mcp", {
+    method: request.method,
+    headers: request.headers,      // Authorization · MCP-Protocol-Version · Mcp-* · Origin 을 지우지 않는다
+    body: request.body,
+    duplex: "half",
+    signal: request.signal,        // 브라우저가 끊으면 mext 요청도 끊는다 (취소)
+  })                               // 응답 스트림 그대로 반환 (text/event-stream 을 모으지 않는다)
+}
+
+// 2. 마운트: mext build 산출물의 fetch 처리기를 웹 서버 프로세스 안에서 부른다 (mext 서버 프로세스 없음)
+import mext from "./.mext/handler.js"
+Bun.serve({ fetch: (request) => (new URL(request.url).pathname === "/mcp" ? mext.fetch(request) : app.fetch(request)) })
+```
+
+```text
+Authorization   프록시가 그대로 넘긴다. 지우면 anonymous 또는 401
+SSE             진행률 응답 (text/event-stream) 을 버퍼링 · 압축 없이 흘려보낸다. 모으면 진행률이 끝에 한꺼번에 오고 취소가 서버에 닿지 않는다
+Origin 검사     mext 는 Origin 헤더를 server.allowedOrigins 와 비교한다 (Host 와 비교하지 않는다). 미지정 = loopback 출처만 통과 → 개발은 설정 없이 동작
+                배포 출처 (https://app.example.com) 는 같은 출처 요청이어도 403 → server.allowedOrigins: ["https://app.example.com"] 을 적는다 (마운트도 같다)
+                목록을 적으면 loopback 도 목록에 있어야 통과한다
+```
+
 ## 관측 (instrumentation.ts)
 
 프로젝트 루트 `instrumentation.ts` (선택). `register()` = 프로세스당 1회, 설정 · 명령어 import 전 (dev · start · run · stdio). OpenTelemetry SDK (`@vercel/otel` · `@opentelemetry/sdk-node` NodeSDK) 를 여기서 시작한다. `onCommandError(error, { command, transport, principal })` = 핸들러 예외 보고.
