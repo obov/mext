@@ -342,4 +342,19 @@ send          mode 를 다시 읽어 { id (새 메시지 ID), text, delivery: "q
               그 run 이 뒤늦게 한 서버 호출은 다음 agent 단계의 관찰 구간에 들어올 수 있다 (서버 쪽에서는 구분할 수 없다)
 전제 (봇 쪽)   대상 봇 폴더의 mcp.toml 에 이 서버 등록 (§3 mcp-config 가 스니펫 출력. plugin · inspector 는 그 파일을 쓰지 않는다)
               Happy 에서 그 봇에게 메시지를 한 번 이상 보낸 상태 (mode)
+미구현: mode() = 지금의 mode 를 돌려준다 (GET mode). 지시를 보내기 전에 권한 모드 (permissionMode) 를 확인할 때. happyAgent 의 반환 = AgentClient + mode
+미구현: trace 옵션 (진단) = 설정한 에이전트의 이벤트마다 종류와 모양 한 줄 (run 상태 · 메시지 역할 · 블록 종류와 상태 · 도구 이름). 본문 · 다른 에이전트의 이벤트는 싣지 않는다
+```
+
+실제 Happy 데몬에서 확인한 것 (2026-11-11, standalone, 봇 하나 · 읽기 전용 예제 서버):
+
+```text
+이벤트        run 의 id = 받아들인 메시지의 ID. agent 메시지 = 빈 content 로 만들어진 뒤 message.updated 로 채워진다
+              tool_call = running (여러 번, 검토 결과 review 가 붙는다) → completed + result. text = 빈 블록 → message.delta → message.updated (전체)
+              그 밖에 agent.updated · agent.context.updated 가 많이 온다 (쓰지 않는다)
+MCP client    Happy 의 MCP client = 2025-11-25 (initialize · notifications/initialized · tools/list), clientInfo { name: "happy-agent" } 는 initialize 에만 싣는다
+              mext 서버는 요청마다 독립이라 (stateless) 이 client 의 호출 감사 이벤트에는 client 필드가 없다. traceparent 도 없다 (traceId 없음)
+              → from 으로 봇의 호출을 가려낼 때 = client.name 이 아니라 등록한 토큰의 actor · principal (인증 없는 서버 = 가려낼 값이 없다: from 생략)
+              도구 이름 = mcp__<서버 이름>__execute. 호출 뒤 notifications/cancelled · GET /mcp (405) 를 보내지만 동작에 영향 없다
+권한 검토      Auto 모드: reload_mcp_servers · MCP 도구 호출마다 검토를 거친다 (둘 다 allowed, 호출당 10~20초). 지시 하나 = 20~25초
 ```
