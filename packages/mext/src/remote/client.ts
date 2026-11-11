@@ -1,4 +1,4 @@
-import { VERSION } from "../version.ts"
+import { VERSION } from "../version-constant.ts"
 
 /**
  * 원격 실행용 최소 MCP 클라이언트 (Streamable HTTP, 프로토콜 2026-07-28, stateless).
@@ -70,6 +70,8 @@ export interface RequestOptions {
 export interface CallToolOptions extends RequestOptions {
   /** input_required 응답 처리 → 이번 라운드의 inputResponses. 없으면 RemoteInputRequiredError */
   onInputRequired?: (request: InputRequired, round: number) => Promise<InputResponses>
+  /** tools/call 요청 params._meta 에 실을 값 (예: 확인 표시 "dev.mext/approval"). 재시도 라운드에도 같은 값 */
+  meta?: Record<string, unknown>
 }
 
 /** HTTP 401. challenge = WWW-Authenticate 파싱 결과, data = JSON-RPC error.data (mext 는 UNAUTHENTICATED toJSON) */
@@ -252,8 +254,9 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
   ): Promise<CallToolResult> => {
     const headers: Record<string, string> = { "Mcp-Name": tool.name, ...paramHeaders(tool, args) }
     let retry: { inputResponses?: InputResponses; requestState?: string } = {}
+    const meta = opts.meta ? { _meta: opts.meta } : {}
     for (let round = 0; ; round++) {
-      const result = await request("tools/call", { name: tool.name, arguments: args, ...retry }, opts, headers)
+      const result = await request("tools/call", { name: tool.name, arguments: args, ...retry, ...meta }, opts, headers)
       if (result.resultType !== "input_required") return result as CallToolResult
       const required: InputRequired = {}
       if (isRecord(result.inputRequests)) required.inputRequests = result.inputRequests as InputRequired["inputRequests"]
