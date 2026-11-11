@@ -196,7 +196,7 @@ export function authorize(entry: RegisteredCommand, principal: Principal, option
 }
 
 /**
- * 실행 가드 (defineCommand authorize, §4). true · undefined = 통과. 그 외 반환값 · 예외 = PERMISSION_DENIED (reason "authorize").
+ * 실행 가드 (defineCommand authorize, §4). true 만 통과. 그 외 반환값 (undefined 포함) · 예외 = PERMISSION_DENIED (reason "authorize").
  * CommandError = 그 message 로 거부. 그 외 예외 = 거부 + onCommandError 보고 (message 는 응답에 싣지 않는다).
  * 취소 · mext 오류 (ctx.ask 의 INPUT_UNAVAILABLE 등) · 입력 대기 중의 예외는 바꾸지 않는다
  */
@@ -227,7 +227,7 @@ async function guard(
     await reportCommandError(error, entry.id, options, ctx.signal)
     throw denied(isCommandError(error) && error.message !== "" ? error.message : GUARD_DENIED(entry.id), error)
   }
-  if (verdict !== true && verdict !== undefined) throw denied(GUARD_DENIED(entry.id))
+  if (verdict !== true) throw denied(GUARD_DENIED(entry.id))
 }
 
 const GUARD_DENIED = (id: string): string => `${id} is not permitted for this caller.`

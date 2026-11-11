@@ -110,17 +110,14 @@ export interface CommandDefinition<I extends InputSchema, R> {
   expose?: Exposure
   /**
    * 실행 가드 (spec §4). 입력 검증 뒤 · 확인 (requiresConfirmation) 과 execute 전에 호출한다. scopes 검사는 그 전에 그대로.
-   * true · 반환 없음 = 통과. false · 그 외 반환값 · 예외 = PERMISSION_DENIED (reason "authorize").
-   * 반환 없음도 통과이므로 값이 없을 수 있는 식은 `=== true` 로 비교해 돌려준다.
+   * true 만 통과. 그 외 반환값 (false · undefined · 반환 없음) · 예외 = PERMISSION_DENIED (reason "authorize").
+   * 반환 타입이 boolean 이라 반환 없는 가드 · `return user?.isAdmin` (boolean | undefined) 은 컴파일 오류다.
    * CommandError 를 던지면 그 message 가 거부 message. 그 외 예외 = 거부 + onCommandError 보고.
    * ctx = execute 와 같은 ctx (ctx.caller 의 표면 · 행위자). MRTR 재시도마다 다시 호출되므로 부작용 없는 판정만
    */
-  authorize?(input: z.output<I>, ctx: CommandContext): AuthorizeResult | Promise<AuthorizeResult>
+  authorize?(input: z.output<I>, ctx: CommandContext): boolean | Promise<boolean>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
-
-/** authorize 가드의 반환값. true · undefined = 통과, false = 거부 */
-export type AuthorizeResult = boolean | void
 
 /** task 명령어의 기본 ttlMs (1시간) */
 export const DEFAULT_TASK_TTL_MS = 3_600_000
@@ -151,7 +148,7 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown> {
   /** 표면별 노출 (§4). 없음 = 모든 표면 */
   readonly expose?: Exposure
   /** 실행 가드 (§4). 없음 = 가드 없음. lazy Registry 의 메타데이터 명령어에는 없다 (모듈 로드 후의 명령어에서 읽는다) */
-  authorize?(input: z.output<I>, ctx: CommandContext): AuthorizeResult | Promise<AuthorizeResult>
+  authorize?(input: z.output<I>, ctx: CommandContext): boolean | Promise<boolean>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 

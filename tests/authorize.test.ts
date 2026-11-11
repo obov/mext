@@ -30,7 +30,7 @@ import { state } from "./fixtures/boundary/state.ts"
 import { call, CLIENT_CAPABILITIES_KEY, errorOf, exec, result, rpc, StdioClient, withHttp, type RpcOptions } from "./support/boundary.ts"
 
 // 실행 가드 (spec §4 authorize): 입력 검증 뒤 · 확인 (requiresConfirmation) 과 execute 전.
-// true · 반환 없음 = 통과, 그 외 반환값 · 예외 = PERMISSION_DENIED (reason "authorize"). scopes 검사는 그 전에 그대로
+// true 만 통과, 그 외 반환값 (undefined 포함) · 예외 = PERMISSION_DENIED (reason "authorize"). scopes 검사는 그 전에 그대로
 
 const root = join(import.meta.dirname, "..")
 const FIXTURE = join(import.meta.dirname, "fixtures/boundary")
@@ -177,17 +177,25 @@ describe("authorize: invoke", () => {
     assert.deepEqual(log, ["guard:p1:false:web:human"])
   })
 
-  test("통과 = true · undefined (Promise 포함). 그 외 반환값 = 거부", async () => {
-    for (const value of [true, undefined]) {
-      verdict.value = value
-      assert.deepEqual((await invoke(registry, "posts.guarded", { n: "7" }, on(human))).value, { n: 7 })
-    }
-    for (const value of [false, null, 0, "", "yes", 1, {}]) {
+  test("통과 = true 만 (Promise 포함). undefined · 반환 없음 · 그 외 반환값 = 거부", async () => {
+    verdict.value = true
+    assert.deepEqual((await invoke(registry, "posts.guarded", { n: "7" }, on(human))).value, { n: 7 })
+    for (const value of [undefined, false, null, 0, "", "yes", "true", 1, {}]) {
       verdict.value = value
       const error = await denied(invoke(registry, "posts.guarded", {}, on(human)))
       assert.equal(error.reason, "authorize", JSON.stringify(value))
     }
-    assert.equal(log.filter((l) => l === "execute").length, 2)
+    assert.equal(log.filter((l) => l === "execute").length, 1)
+    // 타입을 우회한 반환 없는 가드 (JS · any) 도 거부
+    const silent = createRegistry({
+      commands: [
+        {
+          id: "silent.guard",
+          command: defineCommand({ description: "Guard returns nothing", input: z.object({}), authorize: (() => {}) as never, execute: () => "ran" }),
+        },
+      ],
+    })
+    assert.equal((await denied(invoke(silent, "silent.guard", {}, on(human)))).reason, "authorize")
     // 입력 = 스키마 출력 (coerce · default 적용 후)
     assert.equal(log[0], "guard:number:7")
   })
@@ -291,6 +299,24 @@ describe("authorize: invoke", () => {
       },
       execute: ({ id }) => ({ id, count: 1 }),
     })
+    // 반환 없는 가드 · 값이 없을 수 있는 식을 그대로 돌려주는 가드 = 컴파일 오류 (tsc 가 @ts-expect-error 를 검사한다)
+    const user: { isAdmin?: boolean } | undefined = undefined as { isAdmin?: boolean } | undefined
+    defineCommand({
+      ...base,
+      // @ts-expect-error authorize 는 boolean 을 돌려줘야 한다 (반환 없음)
+      authorize: () => {},
+    })
+    defineCommand({
+      ...base,
+      // @ts-expect-error authorize 는 boolean 을 돌려줘야 한다 (boolean | undefined)
+      authorize: () => user?.isAdmin,
+    })
+    defineCommand({
+      ...base,
+      // @ts-expect-error authorize 는 boolean 을 돌려줘야 한다 (Promise<void>)
+      authorize: async () => {},
+    })
+    defineCommand({ ...base, authorize: () => user?.isAdmin === true })
     type Returned = ReturnType<typeof typed.execute> extends { id: string; count: number } | Promise<{ id: string; count: number }> ? true : false
     const check: Returned = true
     assert.equal(check, true)

@@ -298,7 +298,6 @@ export default defineCommand({
 인자            input = 입력 검증을 통과한 값. ctx = execute 가 받는 것과 같은 ctx (caller · principal · app · signal)
 판정            true 만 통과. 그 외 반환값 (false · undefined · 반환 없음 포함) · 예외 = PERMISSION_DENIED. Promise 가능
                 타입 = boolean | Promise<boolean>. 반환 없는 가드 · boolean | undefined 를 돌려주는 가드 (`return user?.isAdmin`) = 컴파일 오류
-                미구현: 지금 = undefined 도 통과, 타입 boolean | void
 순서            ID 해석 (expose) → scopes · anonymous · split query 검사 → 모듈 import → 입력 검증 → authorize →
                 확인 (requiresConfirmation) → task 생성 (§12.6) → execute
                 scopes 검사는 그대로 (입력 검증 · 모듈 import 전). authorize 는 그 뒤의 추가 검사이고 scopes 를 대체하지 않는다
