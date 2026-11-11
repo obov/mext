@@ -130,6 +130,7 @@ readOnly · destructive · requiresConfirmation · scopes   안전성 메타데�
 task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
 audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
 expose                 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
+authorize              미구현: 선택. 실행 가드 (input, ctx). false · 예외 = PERMISSION_DENIED (아래 실행 가드)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -158,7 +159,7 @@ ctx.resourceUpdated(uri)
 UNKNOWN_COMMAND     요청 ID · suggested (유사 ID) · usage
 INVALID_ARGUMENT    missing_fields · expected_schema · examples
 UNAUTHENTICATED     토큰 없음 · 잘못된 토큰. CLI 는 login 안내
-PERMISSION_DENIED   필요한 scopes · 보유 scopes
+PERMISSION_DENIED   필요한 scopes · 보유 scopes · reason (anonymous · read_only · scope · authorize)
 ```
 
 핸들러 정의 오류 = `CommandError`
@@ -278,6 +279,36 @@ manifestHash    서버가 보내는 값 (§5) = 그 호출자에게 보이는 �
 로컬 bin        .mext/manifest.json 으로 실행 시 판정. <bin> <ns> <cmd> = cli, <bin> mcp serve = stdio
 대상            명령어만. 자원 · 프롬프트 · route 는 대상 아님
 표면 추가       새 어댑터 = 기본 표면 이름 하나 (예: HTTP action). expose 키로 그대로 쓴다
+```
+
+실행 가드 = `authorize`. 미구현: 이 절 전체
+
+```ts
+export default defineCommand({
+  description: "Approve a reviewed post",
+  input: z.object({ id: z.string(), confirm: z.boolean().default(false) }),
+  scopes: ["posts:approve"],
+  expose: { "*": false, cli: true, web: true },
+  authorize: (input, ctx) => ctx.caller.actor?.kind === "human" && input.confirm,
+  async execute({ id }, ctx) { /* … */ },
+})
+```
+
+```text
+인자            input = 입력 검증을 통과한 값. ctx = execute 가 받는 것과 같은 ctx (caller · principal · app · signal)
+판정            true · undefined (반환 없음) = 통과. 그 외 반환값 (false 포함) · 예외 = PERMISSION_DENIED. Promise 가능
+순서            ID 해석 (expose) → scopes · anonymous · split query 검사 → 모듈 import → 입력 검증 → authorize →
+                확인 (requiresConfirmation) → task 생성 (§12.6) → execute
+                scopes 검사는 그대로 (입력 검증 · 모듈 import 전). authorize 는 그 뒤의 추가 검사이고 scopes 를 대체하지 않는다
+거부 본문       PERMISSION_DENIED { command, reason: "authorize", required_scopes, held_scopes }. message = 고정 문구
+                CommandError 를 던지면 그 message 를 쓴다 (code · details 는 전달하지 않는다)
+예외            CommandError 외의 예외 = 거부 (닫힌 쪽으로 실패) + onCommandError 보고. 원래 message 는 응답에 싣지 않는다
+                ctx.signal 취소 후의 예외 · mext 오류 (ctx.ask 의 INPUT_UNAVAILABLE 등) 는 바꾸지 않고 전파
+재실행          MRTR 재시도 (§12.4) 마다 다시 판정한다. 부작용 없는 판정만 둔다
+task            거부 = task 를 만들지 않고 동기 응답
+감사            denied 1건 (입력 · target · summary 포함, §11.1)
+expose 와 차이  expose = 표면에서 명령어를 없는 것으로 (UNKNOWN_COMMAND). authorize = 보이는 명령어의 호출별 판정 (PERMISSION_DENIED)
+manifest        함수라 manifest · help · tools/list 에 없다. manifestHash 영향 없음
 ```
 
 CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
@@ -711,7 +742,7 @@ interface AuditTarget {              // 종류 · ID 외 값 (버전 해시 등)
               sink 미설정 = 이벤트를 만들지 않는다 (감사 없는 동작과 같다)
 대상          readOnly 가 아닌 명령어. includeReadOnly: true = 전부
 outcome       success = 핸들러 반환 (output 검증 통과)
-              denied  = PERMISSION_DENIED (scopes · anonymous · split query) · INPUT_DECLINED (확인 · 입력 요청 거절)
+              denied  = PERMISSION_DENIED (scopes · anonymous · split query · authorize 가드) · INPUT_DECLINED (확인 · 입력 요청 거절)
               error   = 그 외. CommandError code · EXECUTION_ERROR · INPUT_UNAVAILABLE · INTERRUPTED (ctx.signal 취소 후 예외)
 기록 없음     UNKNOWN_COMMAND (명령어가 정해지지 않는다)
               명령어 입력 검증 실패 INVALID_ARGUMENT (실행 전. 검증되지 않은 입력에는 가림 규칙을 적용할 수 없다)
@@ -947,7 +978,7 @@ export default defineCommand({
                 handler.js = 요청에 waitUntil 이 있을 때만 (§10)
 생성 조건        task 명령어 + 선언 조건 + 요청 clientCapabilities.extensions["io.modelcontextprotocol/tasks"]
                 하나라도 없으면 동기 실행 (지금과 같음)
-생성 시점        입력 검증 · 권한 검사 · requiresConfirmation 확인 (MRTR) 통과 후. 그 전 실패 = 동기 응답
+생성 시점        입력 검증 · 권한 검사 (scopes · authorize 가드) · requiresConfirmation 확인 (MRTR) 통과 후. 그 전 실패 = 동기 응답
 응답            CreateTaskResult (resultType "task" · taskId · status working · ttlMs · pollIntervalMs 2000). store 기록 후 응답
 taskId          임의 128비트 base64url. principal 에 묶임. 다른 principal 의 조회 = 없는 task 와 같은 오류 (-32602)
 실행            요청을 받은 프로세스가 응답 후 계속 실행 (HTTP 응답 = application/json)
