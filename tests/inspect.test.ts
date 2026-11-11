@@ -340,7 +340,7 @@ describe("시나리오 파일 형식 (§4)", () => {
           "title: unknown key",
           'as: unknown profile "nobody" (profiles: anonymous, editor, reader, intern, agent, plain, offline)',
           'steps[1]: use either "call" or "commands", not both',
-          'steps[2]: needs "call" (a command ID) or "commands"',
+          'steps[2]: needs "call" (a command ID), "commands", or "agent" (an instruction)',
           "steps[3].expects: unknown key",
           'steps[4].as: unknown profile "ghost" (profiles: anonymous, editor, reader, intern, agent, plain, offline)',
           'steps[4].expect: "error" cannot be combined with "ok": true or "value"',

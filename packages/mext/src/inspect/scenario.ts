@@ -1,6 +1,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
+import type { AuditEvent } from "../audit.ts"
 import { CallError } from "../client/typed.ts"
+import { AGENT_TIMEOUT_MS, checkAudit, connectAgent, instructAgent, type AgentClient, type AgentExpect, type AgentObservation } from "./agent.ts"
+import { isRecord, partial, type Failure } from "./compare.ts"
 import { orderedBody, outcomeOf, type Answers, type CallOutcome, type CallRecord, type ErrorBody, type Inspector } from "./inspector.ts"
 import { findProfile, INSPECT_DIR, ProfileUnavailableError, type ProfileSet } from "./profiles.ts"
 
@@ -19,6 +22,8 @@ export interface Expect {
   value?: unknown
   /** 오류 code, 또는 오류 본문의 일부 */
   error?: string | Record<string, unknown>
+  /** 이 호출의 감사 이벤트 목록 (trace ID 가 같은 것) 의 일부 비교 */
+  audit?: Record<string, unknown>[]
 }
 
 export interface CallStep {
@@ -40,7 +45,21 @@ export interface CommandsStep {
   commands: { visible?: string[]; hidden?: string[] }
 }
 
-export type ScenarioStep = CallStep | CommandsStep
+/** 에이전트에게 지시하고 서버의 감사 이벤트를 비교 (§7) */
+export interface AgentStep {
+  name?: string
+  /** 지시문 ({{변수}} 치환) */
+  agent: string
+  /** 이 에이전트의 호출을 가려내는 조건 (이벤트의 일부) */
+  from?: Record<string, unknown>
+  expect?: AgentExpect
+  timeoutMs?: number
+}
+
+export type ScenarioStep = CallStep | CommandsStep | AgentStep
+
+/** agent 단계 결과의 as */
+export const AGENT_AS = "agent"
 
 export interface Scenario {
   /** 읽은 파일 (절대 경로) */
@@ -51,12 +70,7 @@ export interface Scenario {
   steps: ScenarioStep[]
 }
 
-export interface Failure {
-  /** 다른 곳 (ok · value.status · error.code · commands.hidden · input · save.<변수>) */
-  path: string
-  expected: unknown
-  actual: unknown
-}
+export type { Failure }
 
 export interface StepResult {
   /** 1부터 */
@@ -65,8 +79,8 @@ export interface StepResult {
   as: string
   pass: boolean
   durationMs: number
-  /** call = 성공 값 또는 오류 본문 · commands = 보인 명령어 ID */
-  outcome: CallOutcome | { ok: true; commands: string[] } | undefined
+  /** call = 성공 값 또는 오류 본문 · commands = 보인 명령어 ID · agent = 관찰 (감사 이벤트 · 에이전트의 말) */
+  outcome: CallOutcome | { ok: true; commands: string[] } | AgentObservation | undefined
   failures: Failure[]
   /** call 단계의 호출 기록 ID (Inspector.history) */
   record?: number
@@ -126,6 +140,7 @@ export function loadScenario(file: string, profiles?: ProfileSet): Scenario {
 const SCENARIO_KEYS = ["name", "description", "as", "steps"]
 const CALL_KEYS = ["name", "as", "call", "input", "confirmed", "answers", "decline", "expect", "save"]
 const COMMANDS_KEYS = ["name", "as", "commands"]
+const AGENT_KEYS = ["name", "agent", "from", "expect", "timeoutMs"]
 
 /** 시나리오 내용 검증 (문제를 모두 모아 한 번에) */
 export function parseScenario(value: unknown, file: string, profiles?: ProfileSet): Scenario {
@@ -144,6 +159,15 @@ export function parseScenario(value: unknown, file: string, profiles?: ProfileSe
       issues.push(`${at}: unknown profile "${as}" (profiles: ${profiles.profiles.map((p) => p.name).join(", ")})`)
     }
     return as
+  }
+  /** 감사 이벤트의 일부 목록 */
+  const eventPatterns = (at: string, list: unknown): Record<string, unknown>[] | undefined => {
+    if (list === undefined) return undefined
+    if (!Array.isArray(list) || !list.every(isRecord)) {
+      issues.push(`${at}: must be an array of objects (parts of audit events)`)
+      return undefined
+    }
+    return list as Record<string, unknown>[]
   }
   unknownKeys("", value, SCENARIO_KEYS)
   const scenario: Scenario = { file, name: basename(file, ".json"), steps: [] }
@@ -165,9 +189,44 @@ export function parseScenario(value: unknown, file: string, profiles?: ProfileSe
       if (!isRecord(raw)) return void issues.push(`${at}: must be an object`)
       const hasCall = raw.call !== undefined
       const hasCommands = raw.commands !== undefined
+      const hasAgent = raw.agent !== undefined
       if (hasCall && hasCommands) return void issues.push(`${at}: use either "call" or "commands", not both`)
-      if (!hasCall && !hasCommands) return void issues.push(`${at}: needs "call" (a command ID) or "commands"`)
+      if (hasAgent && (hasCall || hasCommands)) return void issues.push(`${at}: "agent" cannot be combined with "call" or "commands"`)
+      if (!hasCall && !hasCommands && !hasAgent) return void issues.push(`${at}: needs "call" (a command ID), "commands", or "agent" (an instruction)`)
       const before = issues.length
+      if (hasAgent) {
+        unknownKeys(`${at}.`, raw, AGENT_KEYS)
+        const step: AgentStep = { agent: "" }
+        if (raw.name !== undefined) {
+          if (typeof raw.name !== "string") issues.push(`${at}.name: must be a string`)
+          else step.name = raw.name
+        }
+        if (typeof raw.agent !== "string" || raw.agent.trim() === "") issues.push(`${at}.agent: must be the instruction text`)
+        else step.agent = raw.agent
+        if (raw.from !== undefined) {
+          if (!isRecord(raw.from)) issues.push(`${at}.from: must be an object (part of an audit event)`)
+          else step.from = raw.from
+        }
+        if (raw.timeoutMs !== undefined) {
+          if (typeof raw.timeoutMs !== "number" || !Number.isFinite(raw.timeoutMs) || raw.timeoutMs <= 0) issues.push(`${at}.timeoutMs: must be a positive number`)
+          else step.timeoutMs = raw.timeoutMs
+        }
+        if (raw.expect !== undefined) {
+          const e = raw.expect
+          if (!isRecord(e)) issues.push(`${at}.expect: must be { "audit"?: [ … ], "none"?: [ … ] }`)
+          else {
+            unknownKeys(`${at}.expect.`, e, ["audit", "none"])
+            const expect: AgentExpect = {}
+            for (const key of ["audit", "none"] as const) {
+              const list = eventPatterns(`${at}.expect.${key}`, e[key])
+              if (list) expect[key] = list
+            }
+            step.expect = expect
+          }
+        }
+        if (issues.length === before) scenario.steps.push(step)
+        return
+      }
       unknownKeys(`${at}.`, raw, hasCall ? CALL_KEYS : COMMANDS_KEYS)
       if (raw.name !== undefined && typeof raw.name !== "string") issues.push(`${at}.name: must be a string`)
       const stepAs = profileName(`${at}.as`, raw.as)
@@ -232,8 +291,10 @@ export function parseScenario(value: unknown, file: string, profiles?: ProfileSe
         const e = raw.expect
         if (!isRecord(e)) issues.push(`${at}.expect: must be { "ok"?: boolean, "value"?: …, "error"?: code | { … } }`)
         else {
-          unknownKeys(`${at}.expect.`, e, ["ok", "value", "error"])
+          unknownKeys(`${at}.expect.`, e, ["ok", "value", "error", "audit"])
           const expect: Expect = {}
+          const audit = eventPatterns(`${at}.expect.audit`, e.audit)
+          if (audit) expect.audit = audit
           if (e.ok !== undefined) {
             if (typeof e.ok !== "boolean") issues.push(`${at}.expect.ok: must be true or false`)
             else expect.ok = e.ok
@@ -267,6 +328,10 @@ export interface RunScenarioOptions {
   bail?: boolean
   signal?: AbortSignal
   onStep?: (result: StepResult) => void
+  /** agent 단계가 지시할 에이전트 (§7). 없음 = agent 단계 실패 (AGENT_UNAVAILABLE). close 는 만든 쪽이 한다 */
+  agent?: AgentClient
+  /** agent 단계: idle 뒤 감사 이벤트를 기다리는 시간 (기본 500ms) */
+  agentSettleMs?: number
 }
 
 /** 단계 순서대로 실행. 실패한 단계가 있어도 끝까지 (bail 제외) */
@@ -276,8 +341,13 @@ export async function runScenario(inspector: Inspector, scenario: Scenario, opti
   const steps: StepResult[] = []
   for (const [i, step] of scenario.steps.entries()) {
     if (options.signal?.aborted) break
-    const as = inspector.profile(step.as ?? scenario.as).name
-    const result = "call" in step ? await runCall(inspector, step, as, vars, options.signal) : await runCommands(inspector, step, as)
+    const as = "agent" in step ? AGENT_AS : inspector.profile(step.as ?? scenario.as).name
+    const result =
+      "agent" in step
+        ? await runAgent(inspector, step, vars, options)
+        : "call" in step
+          ? await runCall(inspector, step, as, vars, options.signal)
+          : await runCommands(inspector, step, as)
     const full: StepResult = { step: i + 1, name: step.name ?? defaultName(step, as), as, ...result, pass: result.failures.length === 0 }
     steps.push(full)
     options.onStep?.(full)
@@ -312,12 +382,57 @@ async function runCall(inspector: Inspector, step: CallStep, as: string, vars: M
   })
   const outcome = outcomeOf(record)
   compare(step.expect, outcome, failures)
+  if (step.expect?.audit) {
+    if (!inspector.auditConnected) failures.push({ path: "audit", expected: "an audit source", actual: AUDIT_UNAVAILABLE })
+    else partial(step.expect.audit, await auditOf(inspector, record, step.expect.audit.length, signal), "audit", failures)
+  }
   for (const [name, path] of Object.entries(step.save ?? {})) {
     const value = outcome.ok ? valueAt(outcome.value, path) : undefined
     if (value === undefined) failures.push({ path: `save.${name}`, expected: path, actual: undefined })
     else vars.set(name, value)
   }
   return { durationMs: record.durationMs, outcome, failures, record: record.id }
+}
+
+const AUDIT_UNAVAILABLE = "AUDIT_UNAVAILABLE: audit events are not available for this target (run against the mext dev server of this project, or pass an audit source to createInspector)"
+const AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE: no agent client (use mext inspect run --agent <module>, or runScenario(…, { agent }))"
+/** 호출의 감사 이벤트가 응답보다 늦게 올 때 기다리는 시간 */
+const CALL_AUDIT_WAIT_MS = 2_000
+
+/** 이 호출의 감사 이벤트 (trace ID 가 같은 것). 기대한 수만큼 올 때까지 잠깐 기다린다 */
+async function auditOf(inspector: Inspector, record: CallRecord, count: number, signal: AbortSignal | undefined): Promise<AuditEvent[]> {
+  const read = (): AuditEvent[] => inspector.auditEvents().filter((event) => event.traceId === record.traceId)
+  const deadline = Date.now() + CALL_AUDIT_WAIT_MS
+  while (read().length < count && Date.now() < deadline && signal?.aborted !== true) await new Promise((resolve) => setTimeout(resolve, 20))
+  return read()
+}
+
+async function runAgent(inspector: Inspector, step: AgentStep, vars: Map<string, unknown>, options: RunScenarioOptions): Promise<StepRun> {
+  const started = Date.now()
+  const failures: Failure[] = []
+  const missing: string[] = []
+  const text = substitute(step.agent, vars, missing) as string
+  for (const name of missing) failures.push({ path: "agent", expected: `{{${name}}}`, actual: undefined })
+  const agent = options.agent
+  if (!agent) failures.push({ path: "agent", expected: "an agent client", actual: AGENT_UNAVAILABLE })
+  if (!inspector.auditConnected) failures.push({ path: "audit", expected: "an audit source", actual: AUDIT_UNAVAILABLE })
+  if (failures.length > 0 || !agent) return { durationMs: 0, outcome: undefined, failures }
+  try {
+    await connectAgent(agent, options.signal)
+  } catch (error) {
+    failures.push({ path: "agent", expected: "connected", actual: error instanceof Error ? error.message : String(error) })
+    return { durationMs: Date.now() - started, outcome: undefined, failures }
+  }
+  const observation = await instructAgent(inspector, agent, {
+    text,
+    timeoutMs: step.timeoutMs ?? AGENT_TIMEOUT_MS,
+    ...(step.from ? { from: step.from } : {}),
+    ...(options.agentSettleMs !== undefined ? { settleMs: options.agentSettleMs } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  })
+  if (!observation.ok) failures.push({ path: "agent", expected: "idle", actual: observation.problem })
+  checkAudit(step.expect, observation.events, failures)
+  return { durationMs: Date.now() - started, outcome: observation, failures }
 }
 
 async function runCommands(inspector: Inspector, step: CommandsStep, as: string): Promise<StepRun> {
@@ -348,6 +463,7 @@ export function listErrorBody(error: unknown): ErrorBody {
 }
 
 function defaultName(step: ScenarioStep, as: string): string {
+  if ("agent" in step) return `agent: ${step.agent.length > 60 ? `${step.agent.slice(0, 57)}…` : step.agent}`
   return "call" in step ? `${step.call} as ${as}` : `commands as ${as}`
 }
 
@@ -371,22 +487,6 @@ export function compare(expect: Expect | undefined, outcome: CallOutcome, failur
   if (typeof expect.error === "string") {
     if (outcome.error.code !== expect.error) failures.push({ path: "error.code", expected: expect.error, actual: outcome.error.code })
   } else if (expect.error !== undefined) partial(expect.error, outcome.error, "error", failures)
-}
-
-/** 일부 비교: 객체 = 적은 키만 (재귀) · 배열 = 길이와 각 요소 · 그 외 = 같은 값 */
-function partial(expected: unknown, actual: unknown, path: string, failures: Failure[]): void {
-  if (Array.isArray(expected)) {
-    if (!Array.isArray(actual)) return void failures.push({ path, expected, actual })
-    if (actual.length !== expected.length) return void failures.push({ path: `${path}.length`, expected: expected.length, actual: actual.length })
-    expected.forEach((item, i) => partial(item, actual[i], `${path}.${i}`, failures))
-    return
-  }
-  if (isRecord(expected)) {
-    if (!isRecord(actual)) return void failures.push({ path, expected, actual })
-    for (const [key, value] of Object.entries(expected)) partial(value, actual[key], `${path}.${key}`, failures)
-    return
-  }
-  if (!Object.is(expected, actual)) failures.push({ path, expected, actual })
 }
 
 const WHOLE = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/
@@ -463,8 +563,4 @@ export function appendStep(file: string, step: ScenarioStep): number {
   }
   writeFileSync(file, `${JSON.stringify(content, null, 2)}\n`)
   return (content.steps as unknown[]).length
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }

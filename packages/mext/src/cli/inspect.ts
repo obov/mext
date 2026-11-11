@@ -1,4 +1,6 @@
+import { existsSync } from "node:fs"
 import { relative, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { entryFromHelp } from "../client/runner.ts"
 import { CallError } from "../client/typed.ts"
 import type { CommandInfo, CommandList, CommandSummary } from "../client/types.ts"
@@ -15,6 +17,7 @@ import {
   type Inspector,
   type InspectTarget,
 } from "../inspect/inspector.ts"
+import { isAgentClient, type AgentClient, type AgentPluginContext } from "../inspect/agent.ts"
 import { resolveAudit } from "../inspect/audit.ts"
 import { startUiServer, UI_DEFAULT_PORT } from "../inspect/ui-server.ts"
 import { INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, type ProfileSet } from "../inspect/profiles.ts"
@@ -26,6 +29,7 @@ import {
   ScenarioFileError,
   scenarioFiles,
   stepFromRecord,
+  type Scenario,
   type ScenarioResult,
   type StepResult,
 } from "../inspect/scenario.ts"
@@ -55,16 +59,17 @@ interface Flags {
   answers?: Answers
   save?: string
   port?: string
+  agent?: string
 }
 
-const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port"] as const
+const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "agent"] as const
 const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail"] as const
 /** 하위 명령별로 받는 플래그 (공통 제외) */
 const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
   commands: [],
   show: [],
   call: ["confirmed", "decline", "raw", "answers", "save"],
-  run: ["bail"],
+  run: ["bail", "agent"],
   profiles: [],
   ui: ["port"],
 }
@@ -133,7 +138,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
         .map((s) => s.trim())
         .filter((s) => s !== "")
     } else if (name === "answers") flags.answers = parseAnswers(value)
-    else flags[name as "url" | "profiles" | "save" | "port"] = value
+    else flags[name as "url" | "profiles" | "save" | "port" | "agent"] = value
   }
   const [sub, ...args] = positionals
   if (sub === undefined || sub === "help") {
@@ -161,7 +166,9 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     if (flags.as || flags.json) throw new UsageError(`--${flags.as ? "as" : "json"} is not a flag of "${INSPECT_PROG} ui" (pick profiles in the page)`)
     return ui(target, profiles, flags, io)
   }
-  const inspector = createInspector({ url: target.url, profiles, env: io.env })
+  // run = 감사 이벤트를 비교한다 (expect.audit · agent 단계): 대상이 이 프로젝트의 mext dev 면 감사 출처를 잇는다
+  const audit = sub === "run" ? resolveAudit(target, io.cwd) : undefined
+  const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit?.available ? { audit: audit.source } : {}) })
   // 이름 확인 (없는 프로필 = 사용법 오류)
   const names = (flags.as ?? [profiles.default]).map((name) => inspector.profile(name).name)
   if (names.length === 0) throw new UsageError("--as requires at least one profile name")
@@ -181,7 +188,11 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     }
     default: {
       if (flags.as && flags.as.length > 1) throw new UsageError("--as takes one profile for run (steps name their own profile with \"as\")")
-      return runScenarios(inspector, profiles, args, flags, io)
+      try {
+        return await runScenarios(inspector, profiles, args, flags, io)
+      } finally {
+        inspector.close()
+      }
     }
   }
 }
@@ -477,6 +488,32 @@ async function parseInput(
 
 async function runScenarios(inspector: Inspector, profiles: ProfileSet, paths: readonly string[], flags: Flags, io: CliIo): Promise<number> {
   const scenarios = scenarioFiles(io.cwd, paths).map((file) => loadScenario(file, profiles))
+  const needsAgent = scenarios.some((scenario) => scenario.steps.some((step) => "agent" in step))
+  if (needsAgent && flags.agent === undefined) {
+    throw new UsageError('these scenarios have "agent" steps: pass --agent <module> (a module whose default export is an AgentClient, or a function that makes one)')
+  }
+  const agent = flags.agent !== undefined ? await loadAgent(flags.agent, io) : undefined
+  try {
+    return await runLoaded(inspector, scenarios, agent, flags, io)
+  } finally {
+    await agent?.close?.().catch(() => {})
+  }
+}
+
+/** --agent <모듈>: default export = AgentClient, 또는 그것을 만드는 함수 ({ cwd, env }) */
+async function loadAgent(path: string, io: CliIo): Promise<AgentClient> {
+  const file = resolve(io.cwd, path)
+  if (!existsSync(file)) throw new UsageError(`--agent: ${shown(io.cwd, file)} not found`)
+  const module = (await import(pathToFileURL(file).href)) as { default?: unknown }
+  const plugin = module.default
+  const client: unknown = typeof plugin === "function" ? await (plugin as (context: AgentPluginContext) => unknown)({ cwd: io.cwd, env: io.env }) : plugin
+  if (!isAgentClient(client)) {
+    throw new UsageError(`--agent: the default export of ${shown(io.cwd, file)} must be an AgentClient ({ connect, send, onEvent }) or a function that returns one`)
+  }
+  return client
+}
+
+async function runLoaded(inspector: Inspector, scenarios: readonly Scenario[], agent: AgentClient | undefined, flags: Flags, io: CliIo): Promise<number> {
   const results: ScenarioResult[] = []
   for (const scenario of scenarios) {
     // --as = 시나리오 · 단계가 프로필을 적지 않았을 때의 기본값
@@ -484,6 +521,7 @@ async function runScenarios(inspector: Inspector, profiles: ProfileSet, paths: r
     if (!flags.json) io.stdout.write(`${scenario.name}${scenario.file ? ` (${shown(io.cwd, scenario.file)})` : ""}\n`)
     const result = await runScenario(inspector, effective, {
       bail: flags.bail,
+      ...(agent ? { agent } : {}),
       ...(io.signal ? { signal: io.signal } : {}),
       onStep: (step) => {
         if (!flags.json) io.stdout.write(stepLines(step))
@@ -511,7 +549,15 @@ function stepLines(step: StepResult): string {
   const lines = [`  ${step.pass ? "✓" : "✗"} ${step.step}. ${step.name} (as ${step.as}, ${step.durationMs}ms)`]
   for (const f of step.failures) lines.push(`      ${f.path}: expected ${JSON.stringify(f.expected)}, got ${JSON.stringify(f.actual)}`)
   const outcome = step.outcome
-  if (!step.pass && outcome && !outcome.ok) lines.push(`      result: ${outcome.error.code}: ${outcome.error.message}`)
+  if (outcome && "events" in outcome) {
+    // agent 단계: 실패하면 서버가 본 것 (감사 이벤트) 과 에이전트가 한 말을 같이 보여 준다
+    if (!step.pass) {
+      lines.push(`      server saw ${outcome.events.length} call${outcome.events.length === 1 ? "" : "s"} from the agent${outcome.events.length > 0 ? ":" : ""}`)
+      for (const event of outcome.events) lines.push(`        ${event.outcome} ${event.command}${event.error ? ` (${event.error.code})` : ""}`)
+      const said = outcome.messages.at(-1)
+      if (said !== undefined) lines.push(`      agent said: ${said.length > 200 ? `${said.slice(0, 197)}…` : said}`)
+    }
+  } else if (!step.pass && outcome && !outcome.ok) lines.push(`      result: ${outcome.error.code}: ${outcome.error.message}`)
   return `${lines.join("\n")}\n`
 }
 
@@ -587,7 +633,10 @@ export function inspectHelp(): string {
     ]).map((l) => `  ${l}`),
     "",
     "Flags of run:",
-    ...table([["--bail", "Stop a scenario at its first failing step"]]).map((l) => `  ${l}`),
+    ...table([
+      ["--bail", "Stop a scenario at its first failing step"],
+      ["--agent <module>", 'Agent client for "agent" steps (default export: { connect, send, onEvent })'],
+    ]).map((l) => `  ${l}`),
     "",
     "Exit code: 0 = every call succeeded / every scenario passed, 1 = an error result or a failed scenario, 2 = usage or file format error.",
   ]

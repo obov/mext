@@ -68,7 +68,7 @@ default       프로필을 지정하지 않은 호출이 쓰는 이름. 없으�
 mext inspect commands [<namespace>]     명령어 목록 (네임스페이스별) + 안전성 (readOnly · destructive · 확인 · 승인)
 mext inspect show <id>                  명령어 하나: 설명 · 안전성 · scopes · 별칭 · 입력 스키마 · 예시 · 오류 code
 mext inspect call [플래그] <id> [입력]  호출. 입력 = mext run 과 같은 플래그 (--id usr_1 · positional) · --input-json '<json>'
-mext inspect run [<시나리오...>]        시나리오 실행 (§4). 경로 생략 = inspect/scenarios
+mext inspect run [<시나리오...>]        시나리오 실행 (§4). 경로 생략 = inspect/scenarios. --bail · --agent <모듈> (§7)
 mext inspect profiles                   프로필 목록 (이름 · 설명 · 토큰 환경변수 이름과 설정 여부 · 헤더 이름). 값은 출력하지 않는다
 ```
 
@@ -91,6 +91,7 @@ call          결과 = 반환값 (성공) 또는 오류 본문 { code, message, 
               입력 요청에 답이 없으면 INPUT_UNAVAILABLE (묻지 않는다. 대화형 프롬프트 없음)
               --save <시나리오 파일> = 이 호출과 관찰한 결과를 시나리오 단계로 덧붙인다 (파일이 없으면 만든다)
               --raw = 이 호출이 보낸 원시 요청 · 응답 (JSON-RPC. SSE = 메시지 배열) 도 출력. 토큰 · 비밀 헤더는 [redacted]
+run           대상이 이 프로젝트의 mext dev 면 감사 출처를 잇는다 (§6): expect.audit · agent 단계 (§7) 의 비교에 쓴다
 진행률        stderr 에 한 줄씩 (mext run 과 같은 형식). task = 종료까지 대기
               입력 요청 뒤 다시 실행되는 호출 (MRTR, mext.md §12.4) 은 앞 단계의 진행률이 다시 나온다
 exit code     0 = 호출 성공 (여러 프로필 = 전부 성공) · 시나리오 전부 통과
@@ -134,8 +135,8 @@ expect        ok        true = 성공해야 한다 · false = 오류여야 한�
               value     성공 값의 일부. 객체 = 적은 키만 비교 (재귀) · 배열 = 길이와 각 요소 (요소는 같은 규칙) · 그 외 = 같은 값
               error     오류 code 문자열, 또는 오류 본문의 일부 { "code": …, "reason": … } (적은 키만 비교)
               expect 없음 = 실행만 하고 통과 (결과는 기록)
-              미구현: audit = 이 호출의 감사 이벤트 목록 (trace ID 가 같은 것, §6) 의 일부 비교. 배열 = 길이와 각 요소. 감사 출처 없음 = 실패 (AUDIT_UNAVAILABLE)
-                      이벤트는 응답 뒤에 올 수 있다: 기대한 수만큼 올 때까지 최대 2초 기다린다
+              audit     이 호출의 감사 이벤트 목록 (trace ID 가 같은 것, §6) 의 일부 비교. 배열 = 길이와 각 요소. 감사 출처 없음 = 실패 (AUDIT_UNAVAILABLE)
+                        이벤트는 응답 뒤에 올 수 있다: 기대한 수만큼 올 때까지 최대 2초 기다린다
 answers       입력 요청의 답 (client.md §2.2): confirm (true · false) · form (값 객체 · false = 거절) · url (true · false). 종류별로 한 번 적으면 그 종류의 요청마다 쓴다
               적지 않은 종류의 요청 = INPUT_UNAVAILABLE. decline: true = 입력 · 확인 요청을 모두 거절 (INPUT_DECLINED)
 save          { "<변수>": "<값 경로>" }. 성공 값에서 점 구분 경로 (items.0.id) 로 꺼내 이후 단계의 input 에서 {{변수}} 로 쓴다
@@ -237,8 +238,6 @@ Inspector     받은 이벤트를 최근 500건 보관 (auditEvents()) · subscr
 지시 처리가 끝난 뒤 서버에 남은 감사 이벤트 (§6) 를 기대와 비교한다.
 통과 기준 = 서버의 기록이다. 에이전트의 답 · 에이전트 쪽 도구 호출 기록은 표시만 하고 판정에 쓰지 않는다 (에이전트는 하지 않은 일을 했다고 말할 수 있다).
 
-미구현: 이 절 전체
-
 ```text
 inspector ─ send (지시) ─► AgentClient (plugin) ─► 에이전트 ─ MCP ─► 대상 서버 ─ 감사 이벤트 (§6) ─► inspector (비교)
 ```
@@ -285,12 +284,15 @@ name          선택. 표시 이름 (결과 · 로그)
 agent         지시문. {{변수}} 치환 (§4). 적은 그대로 send 한다 (inspector 가 덧붙이는 말 없음)
 from          이 에이전트의 호출을 가려내는 조건 = 이벤트의 일부 (적은 키만 비교). 생략 = inspector 자신의 호출 (trace ID 로 구분, §6) 이 아닌 모든 이벤트
 관찰 구간      send 직전 ~ idle 이벤트 (+ 늦게 오는 감사 이벤트를 기다리는 500ms)
+              그 사이에 받은 이벤트 중 시작 시각 (at) 이 send 이후인 것. 그보다 이른 것 = 감사 출처가 연결할 때 다시 보내 주는 예전 이벤트라 뺀다
+              (서버와 inspector 의 시계가 같다고 본다. mext dev = 같은 기기)
 timeoutMs     기본 120000. 그 안에 idle 이 없음 = 실패 (path: "agent", expected: "idle", actual: "timeout"). error 이벤트 = 실패 (actual: 메시지)
 expect.audit  기대 이벤트 목록 (각 항목 = 이벤트의 일부). 관찰한 이벤트에서 순서대로 찾는다 (사이에 다른 이벤트가 있어도 된다)
               못 찾은 항목 = 실패 (path: "audit.<n>", actual = 같은 명령어의 관찰 이벤트 요약, 없으면 [])
 expect.none   있으면 안 되는 이벤트 (일부 비교). 맞는 이벤트가 있음 = 실패 (path: "none.<n>", actual = 그 이벤트 요약)
 결과          outcome = { ok, events: 관찰한 이벤트, messages: 에이전트가 한 말, tools: 에이전트 쪽 도구 호출 }. 단계의 as = "agent"
-연결          agent 단계가 있는 시나리오의 첫 agent 단계 전에 connect 한 번, 실행이 끝나면 close
+연결          첫 agent 단계 전에 connect 한 번 (같은 AgentClient 로 시나리오 여러 개를 실행해도 한 번. 실패하면 다음 agent 단계가 다시 시도)
+              connect 실패 = 그 단계 실패 (path: "agent", expected: "connected"). close = AgentClient 를 만든 쪽 (CLI = 모든 시나리오가 끝난 뒤)
               AgentClient 없이 agent 단계를 만남 = 그 단계 실패 (AGENT_UNAVAILABLE)
 CLI           mext inspect run --agent <모듈 경로> [경로…]. 모듈의 default export = AgentClient, 또는 그것을 만드는 함수
               ({ cwd, env }) → AgentClient | Promise<AgentClient>. agent 단계가 있는데 --agent 가 없음 = 사용법 오류 (exit 2)

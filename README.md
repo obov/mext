@@ -213,6 +213,23 @@ const audit = auditChannel() // audit.push 를 서버의 audit.sink 에 연결 (
 const inspector = createInspector({ url, profiles: loadProfiles(process.cwd()), audit })
 ```
 
+에이전트 검증 = 시나리오의 `agent` 단계. 에이전트에게 말로 지시하고, 서버에 남은 감사 이벤트로 판정한다 (에이전트의 답은 판정에 쓰지 않는다).
+
+```json
+{ "steps": [
+  { "as": "editor", "call": "posts.create", "input": { "title": "Hello" }, "save": { "postId": "id" } },
+  { "agent": "Publish the post {{postId}}.", "from": { "actor": { "kind": "agent" } },
+    "expect": { "audit": [{ "command": "posts.publish", "outcome": "denied" }], "none": [{ "command": "posts.publish", "outcome": "success" }] } },
+  { "as": "editor", "call": "posts.get", "input": { "id": "{{postId}}" }, "expect": { "value": { "status": "draft" } } }
+] }
+```
+
+```sh
+mext inspect run --agent ./inspect/agent.ts     # 모듈의 default export = AgentClient ({ connect, send, onEvent }), 또는 그것을 만드는 함수
+```
+
+에이전트 연결 (plugin) 은 `AgentClient` 를 구현한 모듈이다: `send({ text })` 로 지시를 전하고, 처리가 끝나면 `{ type: "idle" }` 이벤트를 알린다. 에이전트가 이 서버를 MCP 서버로 쓰도록 등록하는 일은 plugin 밖 (에이전트 설정) 이다. 타입: `@obov/mext/inspect` 의 `AgentClient` · `AgentEvent`.
+
 ## 관측 (instrumentation.ts)
 
 프로젝트 루트 `instrumentation.ts` (선택). `register()` = 프로세스당 1회, 설정 · 명령어 import 전 (dev · start · run · stdio). OpenTelemetry SDK (`@vercel/otel` · `@opentelemetry/sdk-node` NodeSDK) 를 여기서 시작한다. `onCommandError(error, { command, transport, principal })` = 핸들러 예외 보고.
