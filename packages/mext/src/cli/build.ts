@@ -60,6 +60,7 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   }
   const local = result.localBin
   if (local) lines.push(`Local bin: ${dir}/bin.js (bin ${local.bin}@${local.version}). Run: ${local.bin} help (after npm link · npm install -g)`)
+  if (result.types !== undefined) lines.push(`Types: ${relative(cwd, result.types) || result.types} (createClient<Commands>() from "@obov/mext/client")`)
   return `${lines.join("\n")}\n`
 }
 

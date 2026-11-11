@@ -10,6 +10,7 @@ import { runLogout } from "./logout.ts"
 import { mcpCommand } from "./mcp.ts"
 import { runCommand } from "./run.ts"
 import { startCommand } from "./start.ts"
+import { typesCommand } from "./types.ts"
 
 /** mext 의 하위 명령 (run · dev · mcp install · login · logout · build · start) */
 export interface CliSubcommand {
@@ -32,6 +33,7 @@ export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "logout", summary: "Revoke and remove stored credentials (mext logout --url <url>)", run: runLogout },
   { name: "build", summary: "Build .mext/ for production: bundle, manifest, server.js (mext build --help)", run: (argv, io) => runBuild(argv, io) },
   { name: "start", summary: "Production MCP server from .mext/ (mext start, mext start --stdio)", run: startCommand },
+  { name: "types", summary: "Generate command types for the typed client (mext types --help)", run: typesCommand },
 ]
 
 /**

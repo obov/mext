@@ -13,6 +13,7 @@ import { collectRegistry } from "./registry.ts"
 import { collectResources, collectResourceSet, describeResource, resourceEntries } from "./resource.ts"
 import { collectRoutes } from "./route.ts"
 import { collectCommands } from "./scan.ts"
+import { resolveTypesPath, writeTypes } from "./typegen.ts"
 import { mextVersion } from "./version.ts"
 
 /** mext build 산출 폴더 (도입 프로젝트 루트 기준) */
@@ -70,6 +71,8 @@ export interface BuildResult {
   cli?: CustomerCliBuild
   /** 로컬 bin (.mext/bin.js). config.cli.local 일 때 */
   localBin?: { bin: string; version: string }
+  /** 명령어 타입 생성 파일 (config.types 가 있을 때, specs/client.md §4). 절대 경로 */
+  types?: string
 }
 
 /** rolldown 을 찾을 수 없음. message 에 설치 명령 */
@@ -289,13 +292,25 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   // manifest.json 은 마지막: 중간 실패한 빌드는 manifest 가 없어 mext start 가 "mext build 먼저" 로 거부
   writeFileSync(join(outDir, BUILD_MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)
 
+  // 명령어 타입 (specs/client.md §4): config.types 가 있을 때만. 산출 폴더 밖 (프로젝트 소스 옆) 에 쓴다
+  const typesPath = resolveTypesPath(cwd, config.types)
+  if (typesPath !== undefined) writeTypes(commandsDir, typesPath)
+
   const files = [
     ...emitted,
     ...Object.keys(generated),
     BUILD_MANIFEST_FILE,
     ...(cli?.files.map((f) => `${CLI_DIR}/${f}`) ?? []),
   ].sort()
-  return { outDir, manifest, files, warnings, ...(cli ? { cli } : {}), ...(localBin ? { localBin } : {}) }
+  return {
+    outDir,
+    manifest,
+    files,
+    warnings,
+    ...(cli ? { cli } : {}),
+    ...(localBin ? { localBin } : {}),
+    ...(typesPath !== undefined ? { types: typesPath } : {}),
+  }
 }
 
 /**

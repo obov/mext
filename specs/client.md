@@ -164,8 +164,6 @@ INPUT_UNAVAILABLE   client 생성: onInput 없이 입력 요청을 받음 · 라
 
 ## 3. 타입
 
-미구현: 이 절 전체
-
 ```ts
 /** 명령어 ID → 입력 · 출력 타입. 생성 파일 (§4) 이 채운다 */
 type CommandTypes<C> = { input: /* z.input<input 스키마> */; output: /* 아래 */ }
@@ -181,8 +179,6 @@ output        output 스키마가 있으면 z.output<output 스키마> (서버�
 ```
 
 ## 4. 타입 생성
-
-미구현: 이 절 전체
 
 ```ts
 // mext.gen.ts — mext 가 생성. 수정하지 않는다

@@ -17,6 +17,11 @@ export interface MextConfig {
   resourcesDir?: string
   /** MCP 프롬프트 폴더 (§12.3). 설정 파일 위치 (cwd) 기준. 기본 "prompts". 폴더 없음 = 프롬프트 없음 */
   promptsDir?: string
+  /**
+   * 명령어 타입 생성 파일 (specs/client.md §4). true = ./mext.gen.ts, 문자열 = 그 경로 (프로젝트 루트 기준).
+   * 있으면 mext dev · mext build 가 생성한다. 없음 · false = 만들지 않는다 (mext types 는 설정 없이도 동작)
+   */
+  types?: boolean | string
   /** ctx.app 팩토리. 실행 프로세스당 1회 */
   app?: () => MextApp | Promise<MextApp>
   /**
@@ -131,7 +136,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "promptsDir", "audit"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "promptsDir", "audit", "types"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -265,6 +270,9 @@ function validateConfig(value: unknown): MextConfig {
   if (c.resourcesDir !== undefined && typeof c.resourcesDir !== "string") fail("resourcesDir must be a string")
   if (c.routesDir !== undefined && typeof c.routesDir !== "string") fail("routesDir must be a string")
   if (c.promptsDir !== undefined && typeof c.promptsDir !== "string") fail("promptsDir must be a string")
+  if (c.types !== undefined && typeof c.types !== "boolean" && (typeof c.types !== "string" || !c.types.endsWith(".ts"))) {
+    fail('types must be true or a .ts file path (e.g. "./mext.gen.ts")')
+  }
   if (c.app !== undefined && typeof c.app !== "function") fail("app must be a function")
   if (c.auth !== undefined && typeof c.auth !== "function") fail("auth must be a function")
   if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split" && c.tools !== "command") {

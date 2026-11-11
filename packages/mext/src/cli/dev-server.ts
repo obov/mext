@@ -5,6 +5,7 @@
  */
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
+import { relative } from "node:path"
 import { loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
@@ -12,6 +13,7 @@ import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
+import { resolveTypesPath, writeTypes } from "../typegen.ts"
 
 /** 자식 → 부모 */
 export type DevChildMessage =
@@ -65,6 +67,7 @@ async function main(): Promise<void> {
     await loadPromptSet(promptsDir),
   )
   const routes = await loadRoutes(routesDir)
+  generateTypes(cwd, config.types, commandsDir)
   const listener = createMcpHttpHandler({
     registry,
     instrumentation,
@@ -100,6 +103,17 @@ main().catch(async (error: unknown) => {
   await send({ type: "error", message: describeLoadError(error) })
   process.exit(1)
 })
+
+/** 명령어 타입 생성 (config.types, specs/client.md §4). 실패 = stderr 1줄 (서버는 계속) */
+function generateTypes(cwd: string, types: boolean | string | undefined, commandsDir: string): void {
+  const out = resolveTypesPath(cwd, types)
+  if (out === undefined) return
+  try {
+    if (writeTypes(commandsDir, out).changed) process.stderr.write(`mext dev: wrote ${relative(cwd, out) || out}\n`)
+  } catch (error) {
+    process.stderr.write(`mext dev: cannot write command types (${error instanceof Error ? error.message : String(error)})\n`)
+  }
+}
 
 /** SyntaxError 는 stack 첫 줄들에 파일 위치가 있다 (ESM 파싱 오류). 그 외는 message (MextBuildError = issue 목록) */
 function describeLoadError(error: unknown): string {

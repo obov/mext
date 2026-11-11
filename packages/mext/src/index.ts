@@ -130,6 +130,8 @@ export { BUILD_DIR, BUILD_MANIFEST_FILE, buildProject, HANDLER_JS, RolldownUnava
 export type { BuildOptions, BuildResult, BuildWarning, RolldownModule, RolldownOutputItem } from "./build.ts"
 export { formatBuildSummary, runBuild } from "./cli/build.ts"
 export { mextVersion } from "./version.ts"
+export { renderTypes, resolveTypesPath, TYPES_FILE, writeTypes } from "./typegen.ts"
+export type { WriteTypesResult } from "./typegen.ts"
 export * from "./mcp/index.ts"
 export { CLI_BUILTIN_COMMANDS, CONFIG_FILE, createApp, defineConfig, loadConfig, resolveCommandsDir, resolveLocalPrincipal } from "./config.ts"
 export { resolveResourcesDir } from "./config.ts"
