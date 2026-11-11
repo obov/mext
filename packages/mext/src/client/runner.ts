@@ -1,5 +1,5 @@
 import { COMMAND, type Command } from "../command.ts"
-import { MextError, type MextErrorCode, type MextErrorDetails } from "../errors.ts"
+import { inputDeclined, MextError, type MextErrorCode, type MextErrorDetails } from "../errors.ts"
 import { isSegment } from "../ids.ts"
 import type { CommandHelp, Help } from "../mcp/help.ts"
 import type { NamespaceInfo, RegisteredCommand, Registry } from "../registry.ts"
@@ -35,7 +35,7 @@ import {
   formatResult,
   type CliErrorFormatter,
 } from "../cli/output.ts"
-import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
+import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
 import { VERSION } from "../version.ts"
 import { openSchema, schemaCacheDir, schemaCacheFile, type FetchedHelp, type Schema, type ToolListing } from "./cache.ts"
 import { manifestFromTools, manifestHelp, type ClientManifest } from "./manifest.ts"
@@ -183,20 +183,31 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
     const input = planned.input as Record<string, unknown>
     const args = exposed ? input : { command: entry.id, args: input }
     const onInputRequired = inputHandler(io, lines, yes, json, entry.id, controller.signal)
-    let result = await s.call((o) =>
-      s.client.callTool(tool, args, {
-        ...o,
-        progressToken: "mext-cli",
-        onNotification: (method, params) => {
-          if (method !== "notifications/progress" || typeof params.progress !== "number") return
-          const update: { progress: number; total?: number; message?: string } = { progress: params.progress }
-          if (typeof params.total === "number") update.total = params.total
-          if (typeof params.message === "string") update.message = params.message
-          io.stderr.write(formatProgress(update))
-        },
-        onInputRequired,
-      }),
-    )
+    // 승인 (§4 승인 원격 CLI): --yes = 확인 표시 (client 방식 표면) + confirm 입력 요청 승인 (ask 방식, inputHandler)
+    const callOnce = (confirmed: boolean): Promise<CallToolResult> =>
+      s.call((o) =>
+        s.client.callTool(tool, args, {
+          ...o,
+          ...(confirmed ? { meta: { [APPROVAL_META_KEY]: { confirmed: true } } } : {}),
+          progressToken: "mext-cli",
+          onNotification: (method, params) => {
+            if (method !== "notifications/progress" || typeof params.progress !== "number") return
+            const update: { progress: number; total?: number; message?: string } = { progress: params.progress }
+            if (typeof params.total === "number") update.total = params.total
+            if (typeof params.message === "string") update.message = params.message
+            io.stderr.write(formatProgress(update))
+          },
+          onInputRequired,
+        }),
+      )
+    let result = await callOnce(yes)
+    // 확인 표시 없이 client 방식 표면에 닿음 = TTY 면 로컬 ask 와 같은 프롬프트 → 승인 = 확인 표시를 실어 1회 다시 호출
+    if (!yes && io.isTTY && approvalReason(result) === "unconfirmed") {
+      const answer = await lines.question(`${confirmationPrompt(command, input)} [y/N] `, controller.signal)
+      if (controller.signal.aborted) throw new CliInterrupted()
+      if (!/^y(es)?$/i.test((answer ?? "").trim())) throw inputDeclined(entry.id, "confirm")
+      result = await callOnce(true)
+    }
     // tasks 확장 (§12.6): 종료까지 폴링 → completed result = 동기 결과와 같은 경로 (출력 · exit code)
     if (isTaskResult(result)) {
       result = await awaitTask(result, {
@@ -233,6 +244,19 @@ type Plan =
 /** 서버 도구 노출 방식: 번들 형태 = 내장 manifest tools, 범용 = server/discover _meta["dev.mext/tools"] (스키마 캐시) */
 async function exposureOf(options: RemoteRunOptions, schema: Schema): Promise<string | undefined> {
   return options.manifest ? options.manifest.tools : schema.exposure()
+}
+
+/** isError 결과가 APPROVAL_REQUIRED 면 그 reason (§4 승인) */
+function approvalReason(result: CallToolResult): string | undefined {
+  if (result.isError !== true) return undefined
+  const sc = result.structuredContent
+  const body = isRecord(sc) && isRecord(sc.error) ? sc.error : undefined
+  return body?.code === "APPROVAL_REQUIRED" && typeof body.reason === "string" ? body.reason : undefined
+}
+
+/** 승인 프롬프트 문구. 로컬 ask (invoke.ts confirmationMessage) 와 같은 형식, 입력 = CLI 가 보낸 값 (invoke.ts 는 Zod 를 import 해 번들에 넣지 않는다) */
+function confirmationPrompt(command: CommandHelp, input: Record<string, unknown>): string {
+  return `Run ${command.id} with ${JSON.stringify(input)}?${command.destructive ? " This command is destructive." : ""}`
 }
 
 /** 서버 help 재조회 대상 로컬 오류 */
@@ -477,6 +501,7 @@ function commandOf(meta: {
   scopes?: readonly string[]
   examples?: readonly unknown[]
   positional?: readonly string[]
+  needsApproval?: unknown
 }): Command {
   return {
     [COMMAND]: true,
@@ -490,10 +515,16 @@ function commandOf(meta: {
     examples: [...(meta.examples ?? [])] as Command["examples"],
     positional: [...(meta.positional ?? [])],
     aliases: [],
+    // 조건부 승인 (help 의 needsApproval: "conditional") = help 렌더러용 자리 표시 (호출하지 않는다)
+    ...(meta.needsApproval === "conditional" ? { needsApproval: remoteOnly } : {}),
     execute() {
       throw new Error("remote command")
     },
   }
+}
+
+function remoteOnly(): never {
+  throw new Error("remote command")
 }
 
 /** 원격 명령어 help → RegisteredCommand (CLI 필드 = inputSchema 분석) */
@@ -564,6 +595,7 @@ const MEXT_CODES: readonly MextErrorCode[] = [
   "UNAUTHENTICATED",
   "PERMISSION_DENIED",
   "INPUT_UNAVAILABLE",
+  "APPROVAL_REQUIRED",
 ]
 
 /** 서버 핸들러 예외 등 mext 구조화 오류 외의 도구 오류. --json = 서버 오류 본문 그대로, exit 1 */
@@ -631,6 +663,10 @@ function report(error: unknown, io: CliIo, prog: string, json: boolean, ctx: Rep
   if (e instanceof MextError && e.code === "PERMISSION_DENIED" && ctx.auth === "none") {
     const reason = (e.details as MextErrorDetails["PERMISSION_DENIED"]).reason
     if (reason === "anonymous") text += `Run "${ctx.login}" to log in.\n`
+  }
+  // 확인 표시 없이 거부 (TTY 없음): 로컬 ask 의 안내와 같은 문구
+  if (e instanceof MextError && e.code === "APPROVAL_REQUIRED" && (e.details as MextErrorDetails["APPROVAL_REQUIRED"]).reason === "unconfirmed") {
+    text += "Pass --yes to approve.\n"
   }
   return emitError(io, { body: errorBody(e), text, exitCode: exitCodeOf(e), json }, ctx.formatter)
 }

@@ -374,7 +374,7 @@ manifest · help 항상 필요 = requiresConfirmation: true (needsApproval: true
 manifestHash    조건식 명령어만 값이 바뀐다 (needsApproval: "conditional" 을 입력에 포함). 그 외 명령어는 같은 값
 클라이언트      승인이 필요할 수 있는 명령어 = manifest · help 의 requiresConfirmation · needsApproval 로 미리 알거나, APPROVAL_REQUIRED (unconfirmed) 를 받고
                 확인 창 → 확인 표시를 실어 같은 호출을 다시 보낸다. 결과 · 오류 형식은 다른 호출과 같다
-원격 CLI        미구현: 고객 CLI · mext run --url. 서버가 이 호출자의 표면에 둔 확인 방식을 CLI 는 모른다 → 두 방식에 같은 사용법 (로컬 CLI 와 같다)
+원격 CLI        고객 CLI · mext run --url. 서버가 이 호출자의 표면에 둔 확인 방식을 CLI 는 모른다 → 두 방식에 같은 사용법 (로컬 CLI 와 같다)
                 --yes = 확인 표시를 싣고 (client 방식) confirm 입력 요청도 승인한다 (ask 방식). 타입 client 의 confirmed: true 와 같다
                 --yes 없이 APPROVAL_REQUIRED (unconfirmed) 를 받음 = TTY 면 "Run <id> with <입력>? [y/N]" → 승인 = 확인 표시를 실어 1회 다시 호출,
                 거절 = INPUT_DECLINED. TTY 없음 = APPROVAL_REQUIRED 그대로 + "--yes" 안내 (exit 77)

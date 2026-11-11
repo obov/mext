@@ -1,5 +1,5 @@
 import { MextError } from "../errors.ts"
-import { COMMAND_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
+import { APPROVAL_META_KEY, COMMAND_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import type { Help } from "../mcp/help.ts"
 import {
@@ -47,8 +47,7 @@ import type {
  * 자격 증명 (token · headers) 은 요청마다 호출자 함수에서 받고 저장하지 않는다
  */
 
-/** tools/call 요청 params._meta 의 확인 표시 키 (mext.md §4 승인). 값 = { confirmed: true } */
-export const APPROVAL_META_KEY = "dev.mext/approval"
+export { APPROVAL_META_KEY }
 
 /** 결과 _meta 의 serverInfo 키 (MCP 2026-07-28) */
 const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo"
