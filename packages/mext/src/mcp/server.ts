@@ -306,6 +306,7 @@ async function runTool(
             ...(taskCreation.waitUntil ? { waitUntil: taskCreation.waitUntil } : {}),
           })
         : undefined
+    const carrier = traceCarrier(ctx)
     // registry = 전체. 주체의 표면 판정 (help · 실행 · 숨긴 명령어 기록) 은 callDispatcher · invoke 가 한다 (§4 expose)
     const result = await callDispatcher(options.registry, tool, args, {
       principal,
@@ -317,7 +318,9 @@ async function runTool(
       tools,
       input: { ...round, signer },
       resourceUpdated,
-      ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier(ctx) } : {}),
+      ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
+      // 요청의 trace context = span 의 부모 (instrumentation) · 감사 이벤트의 traceId (§11.1: span 이 없어도 남긴다)
+      ...(carrier ? { traceContext: carrier } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
       ...(options.audit ? { audit: options.audit } : {}),
       ...(options.approval ? { approval: options.approval } : {}),

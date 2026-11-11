@@ -428,6 +428,12 @@ describe("감사 (HTTP · stdio)", () => {
       assert.equal(errorOf(await exec(server.url, "posts.remove", { id: "p1" }, { token: "reader" })).code, "PERMISSION_DENIED")
       assert.deepEqual([events[1]!.outcome, events[1]!.principal.id, events[1]!.actor], ["denied", "user_reader", undefined])
       assert.equal(events.length, 2)
+
+      // 요청 params._meta 의 traceparent = 이벤트의 traceId (instrumentation 설정 · span 이 없어도, §11.1 trace)
+      const traceId = "0af7651916cd43dd8448eb211c80319c"
+      await exec(server.url, "posts.publish", { id: "p1" }, { ...bot, meta: { ...bot.meta, traceparent: `00-${traceId}-b7ad6b7169203331-01` } })
+      assert.deepEqual([events[2]!.outcome, events[2]!.traceId, events[2]!.spanId], ["success", traceId, undefined])
+      assert.equal(events[0]!.traceId, undefined)
     })
   })
 
