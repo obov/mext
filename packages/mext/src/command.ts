@@ -108,8 +108,19 @@ export interface CommandDefinition<I extends InputSchema, R> {
    * 판정 기준 = 요청 주체의 표면 (ctx.caller.surface: principal.surface, 없으면 어댑터 기본 cli · mcp · stdio)
    */
   expose?: Exposure
+  /**
+   * 실행 가드 (spec §4). 입력 검증 뒤 · 확인 (requiresConfirmation) 과 execute 전에 호출한다. scopes 검사는 그 전에 그대로.
+   * true · 반환 없음 = 통과. false · 그 외 반환값 · 예외 = PERMISSION_DENIED (reason "authorize").
+   * 반환 없음도 통과이므로 값이 없을 수 있는 식은 `=== true` 로 비교해 돌려준다.
+   * CommandError 를 던지면 그 message 가 거부 message. 그 외 예외 = 거부 + onCommandError 보고.
+   * ctx = execute 와 같은 ctx (ctx.caller 의 표면 · 행위자). MRTR 재시도마다 다시 호출되므로 부작용 없는 판정만
+   */
+  authorize?(input: z.output<I>, ctx: CommandContext): AuthorizeResult | Promise<AuthorizeResult>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
+
+/** authorize 가드의 반환값. true · undefined = 통과, false = 거부 */
+export type AuthorizeResult = boolean | void
 
 /** task 명령어의 기본 ttlMs (1시간) */
 export const DEFAULT_TASK_TTL_MS = 3_600_000
@@ -139,6 +150,8 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown> {
   readonly audit?: Readonly<CommandAudit<I>>
   /** 표면별 노출 (§4). 없음 = 모든 표면 */
   readonly expose?: Exposure
+  /** 실행 가드 (§4). 없음 = 가드 없음. lazy Registry 의 메타데이터 명령어에는 없다 (모듈 로드 후의 명령어에서 읽는다) */
+  authorize?(input: z.output<I>, ctx: CommandContext): AuthorizeResult | Promise<AuthorizeResult>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -171,6 +184,10 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
   }
   // 빈 객체 = 규칙 없음 (없는 것과 같다)
   const expose = d.expose === undefined || Object.keys(d.expose).length === 0 ? undefined : (Object.freeze({ ...d.expose }) as Exposure)
+  if (d.authorize !== undefined && typeof d.authorize !== "function") {
+    throw new TypeError("defineCommand: authorize must be a function")
+  }
+  const authorize = d.authorize
   const execute = d.execute
   return Object.freeze({
     [COMMAND]: true as const,
@@ -187,6 +204,13 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
     ...(task ? { task } : {}),
     ...(audit ? { audit } : {}),
     ...(expose ? { expose } : {}),
+    ...(authorize
+      ? {
+          authorize(input: z.output<I>, ctx: CommandContext) {
+            return authorize.call(definition, input, ctx)
+          },
+        }
+      : {}),
     execute(input: z.output<I>, ctx: CommandContext) {
       return execute.call(definition, input, ctx)
     },

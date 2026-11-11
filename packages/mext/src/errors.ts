@@ -79,8 +79,11 @@ export interface MextErrorDetails {
   }
   PERMISSION_DENIED: {
     command: string
-    /** anonymous = 인증 없는 주체의 readOnly 외 명령어 · read_only = readOnly 전용 호출 (split query) · scope = scopes 부족 */
-    reason: "anonymous" | "read_only" | "scope"
+    /**
+     * anonymous = 인증 없는 주체의 readOnly 외 명령어 · read_only = readOnly 전용 호출 (split query) · scope = scopes 부족 ·
+     * authorize = 명령어의 authorize 가드가 거부 (spec §4)
+     */
+    reason: "anonymous" | "read_only" | "scope" | "authorize"
     required_scopes: string[]
     held_scopes: string[]
   }

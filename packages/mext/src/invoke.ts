@@ -2,7 +2,7 @@ import * as z from "zod"
 import { startAudit, type AuditConfig } from "./audit.ts"
 import { callerOf, surfaceOf, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
-import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
+import { inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
 import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
@@ -75,7 +75,7 @@ export interface InvokeResult {
 }
 
 /**
- * 어댑터 공통 실행기: ID 해석 (별칭 포함. 주체의 표면에서 숨긴 명령어 = 없는 ID, §4 expose) → 권한 → (lazy 면 모듈 import) → Zod safeParse 1회 → 확인 (requiresConfirmation) → execute.
+ * 어댑터 공통 실행기: ID 해석 (별칭 포함. 주체의 표면에서 숨긴 명령어 = 없는 ID, §4 expose) → 권한 → (lazy 면 모듈 import) → Zod safeParse 1회 → 가드 (authorize, §4) → 확인 (requiresConfirmation) → execute.
  * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · INPUT_UNAVAILABLE · INPUT_DECLINED).
  * 핸들러 예외는 그대로 전파 (instrumentation 있으면 onCommandError 보고 후).
  * instrumentation.otel 있으면 findCommand 뒤 전체를 `mext.command <id>` span 으로 감싼다.
@@ -110,6 +110,8 @@ export async function invoke(
     trail?.validated(command, input)
     const ctx = createContext(entry, options)
     ctx.signal.throwIfAborted()
+    // 가드 = 로드한 명령어의 authorize (lazy Registry 의 메타데이터 명령어에는 함수가 없다)
+    await guard(entry, command, input, ctx, options)
     if (entry.command.requiresConfirmation) {
       // 확인은 ctx.ask 경유 (CLI = 프롬프트 · --yes, MCP = MRTR). ask 미주입 = INPUT_UNAVAILABLE
       const confirmed = await ctx.ask({ kind: "confirm", message: confirmationMessage(entry, input) })
@@ -192,6 +194,43 @@ export function authorize(entry: RegisteredCommand, principal: Principal, option
   const missing = c.scopes.filter((s) => !hasScope(principal, s))
   if (missing.length > 0) deny("scope", `${entry.id} requires scopes: ${missing.join(", ")}.`)
 }
+
+/**
+ * 실행 가드 (defineCommand authorize, §4). true · undefined = 통과. 그 외 반환값 · 예외 = PERMISSION_DENIED (reason "authorize").
+ * CommandError = 그 message 로 거부. 그 외 예외 = 거부 + onCommandError 보고 (message 는 응답에 싣지 않는다).
+ * 취소 · mext 오류 (ctx.ask 의 INPUT_UNAVAILABLE 등) · 입력 대기 중의 예외는 바꾸지 않는다
+ */
+async function guard(
+  entry: RegisteredCommand,
+  command: Command,
+  input: z.output<InputSchema>,
+  ctx: CommandContext,
+  options: InvokeOptions,
+): Promise<void> {
+  if (!command.authorize) return
+  const denied = (message: string, cause?: unknown): MextError<"PERMISSION_DENIED"> => {
+    const error = new MextError("PERMISSION_DENIED", message, {
+      command: entry.id,
+      reason: "authorize",
+      required_scopes: [...entry.command.scopes],
+      held_scopes: [...options.principal.scopes],
+    })
+    // 원인은 서버 쪽 디버깅용 (응답 본문 = toJSON 에는 없다)
+    if (cause !== undefined) error.cause = cause
+    return error
+  }
+  let verdict: unknown
+  try {
+    verdict = await command.authorize(input, ctx)
+  } catch (error) {
+    if (ctx.signal.aborted || isMextError(error) || options.pendingInput?.()) throw error
+    await reportCommandError(error, entry.id, options, ctx.signal)
+    throw denied(isCommandError(error) && error.message !== "" ? error.message : GUARD_DENIED(entry.id), error)
+  }
+  if (verdict !== true && verdict !== undefined) throw denied(GUARD_DENIED(entry.id))
+}
+
+const GUARD_DENIED = (id: string): string => `${id} is not permitted for this caller.`
 
 /** Zod safeParse 1회. 실패 = INVALID_ARGUMENT (missing_fields · issues · expected_schema · examples) */
 export async function parseInput(entry: RegisteredCommand, rawInput: unknown): Promise<z.output<InputSchema>> {

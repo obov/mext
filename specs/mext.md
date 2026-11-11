@@ -130,7 +130,7 @@ readOnly · destructive · requiresConfirmation · scopes   안전성 메타데�
 task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
 audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
 expose                 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
-authorize              미구현: 선택. 실행 가드 (input, ctx). false · 예외 = PERMISSION_DENIED (아래 실행 가드)
+authorize              선택. 실행 가드 (input, ctx). false · 예외 = PERMISSION_DENIED (아래 실행 가드)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -281,7 +281,7 @@ manifestHash    서버가 보내는 값 (§5) = 그 호출자에게 보이는 �
 표면 추가       새 어댑터 = 기본 표면 이름 하나 (예: HTTP action). expose 키로 그대로 쓴다
 ```
 
-실행 가드 = `authorize`. 미구현: 이 절 전체
+실행 가드 = `authorize`.
 
 ```ts
 export default defineCommand({

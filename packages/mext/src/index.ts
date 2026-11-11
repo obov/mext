@@ -5,6 +5,7 @@ export type {
   Ask,
   AskRequest,
   Command,
+  AuthorizeResult,
   CommandAudit,
   CommandContext,
   CommandDefinition,
