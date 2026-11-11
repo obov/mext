@@ -129,6 +129,7 @@ output                 선택. MCP outputSchema 의 원본 (tools: "command", §
 readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
 task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
 audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
+expose                 미구현: 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -242,6 +243,41 @@ auth: (req) => Principal | Promise<Principal>
 localPrincipal: Principal | ((req: { surface: "cli" | "stdio" }) => Principal | Promise<Principal>)
 ```
 
+표면별 노출 = `expose`. 미구현: 이 절 전체
+
+```ts
+export default defineCommand({
+  description: "Approve a reviewed post",
+  input: z.object({ id: z.string() }),
+  expose: { mcp: false, stdio: false },              // 숨김 목록. 그 외 표면은 노출
+  // expose: { "*": false, cli: true, web: true },   // 허용 목록. 적은 표면만 노출
+  async execute({ id }, ctx) { /* … */ },
+})
+```
+
+```text
+키              논리 표면 (ctx.caller.surface 와 같은 값): cli · mcp · stdio · auth 가 정한 이름 (web 등). "*" = 적지 않은 표면 전부
+판정            expose[surface] → expose["*"] → true. expose 없음 = 모든 표면 노출
+호출자 기준     전송 경로가 아니라 요청마다 주체의 표면으로 판정. 같은 POST /mcp 요청도 auth 가 정한 principal.surface 에 따라 다르다
+                근거 = 서버가 정한 값만. client 신고 값 (clientInfo) · auth 가 읽지 않은 헤더는 표면을 바꾸지 못한다
+인증 없는 표면  mext run · 로컬 bin = cli, stdio (mext dev --stdio · mext start --stdio · <bin> mcp serve) = stdio,
+                auth 미설정 HTTP = mcp. localPrincipal 이 principal.surface 를 주면 그 값
+숨김            그 표면에서 없는 명령어와 같다. help (목록 · 대상) · tools/list (도구 · 도구 설명의 명령어 목록) ·
+                UNKNOWN_COMMAND 의 suggested 에 없고, 호출 = UNKNOWN_COMMAND (없는 ID 와 같은 본문). 별칭도 같다
+                숨긴 명령어만 남은 네임스페이스도 없다. tools: "command" = 등록되지 않은 도구 (없는 도구와 같은 오류)
+강제            invoke 가 판정한다 (모든 어댑터, execute · split · command). 목록에서 빼는 것은 표시이고 호출 거부가 강제다
+감사            숨긴 명령어 호출 = UNKNOWN_COMMAND 와 같으므로 이벤트 없음 (§11.1)
+캐시 힌트       expose 를 쓰는 명령어가 하나라도 있으면 tools/list · server/discover = cacheScope private (호출자별 결과). 없으면 public
+manifestHash    서버가 보내는 값 (§5) = 그 호출자에게 보이는 명령어로 계산. 숨긴 명령어가 없는 호출자 = 전체 기준 값 (expose 없는 프로젝트와 같다)
+                expose 값은 해시 입력이 아니다 (보이는 명령어 집합으로만 반영)
+빌드            .mext/manifest.json = 전체 명령어 + 명령어별 expose (서버가 실행 시 판정). manifestHash 필드 = 전체 기준
+고객 CLI        번들의 내장 manifest · manifestHash = mcp 표면 기준 (원격 실행의 기본 표면). expose 값은 싣지 않는다
+                auth 가 고객에게 다른 표면을 주면 내장 manifest 와 서버 결과가 다르다 → 스키마 drift (§5) 처리로 서버 help 를 따른다
+로컬 bin        .mext/manifest.json 으로 실행 시 판정. <bin> <ns> <cmd> = cli, <bin> mcp serve = stdio
+대상            명령어만. 자원 · 프롬프트 · route 는 대상 아님
+표면 추가       새 어댑터 = 기본 표면 이름 하나 (예: HTTP action). expose 키로 그대로 쓴다
+```
+
 CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
 
 ```text
@@ -337,6 +373,7 @@ cli: {
 
 ```text
 manifestHash    명령어 ID · 입력 스키마 · 안전성 메타데이터의 정규화 JSON sha256. 빌드 manifest 에 포함
+                expose 를 쓰면 호출자에게 보이는 명령어 기준 (§4 표면별 노출)
 서버            server/discover 결과와 모든 tools/call 결과의 _meta["dev.mext/manifestHash"] 로 현재 값 전달
 캐시            ${XDG_CACHE_HOME:-~/.cache}/<bin>/<서버 URL 해시>.json. tools/list · help 결과 + manifestHash + 클라이언트 버전.
                 수명 = tools/list 의 ttlMs. 클라이언트 버전이 바뀌면 무효
@@ -417,7 +454,7 @@ discover       server/discover 구현
 헤더 검증      MCP-Protocol-Version · Mcp-Method · Mcp-Name 누락 · 본문 불일치 = 400 + -32020 HeaderMismatch
 응답           진행률 없는 요청 = application/json, 진행률 있는 요청 = text/event-stream (X-Accel-Buffering: no)
 취소           SSE 응답 스트림 종료 = 취소. ctx.signal abort, 이후 메시지 전송 없음
-목록           tools/list 에 ttlMs · cacheScope, 정렬 순서 고정
+목록           tools/list 에 ttlMs · cacheScope, 정렬 순서 고정. expose 사용 시 cacheScope private (§4 표면별 노출)
 서명 키        MRTR requestState 서명 = secret (§12.1). 다중 인스턴스 · 재시작을 넘는 재시도는 secret 공유가 필요
 ```
 
@@ -427,6 +464,7 @@ discover       server/discover 구현
 Origin         존재하고 허용 목록 밖이면 403
 바인딩         기본 127.0.0.1
 권한           readOnly · destructive · scopes 를 서버가 검사. 클라이언트 표시 (annotations) 에 의존하지 않는다
+노출           expose 로 숨긴 표면의 호출 = 없는 명령어 (§4 표면별 노출). 목록 표시에 의존하지 않는다
 확인           requiresConfirmation 명령어는 InputRequiredResult (elicitation) 응답 후 재시도에서만 실행
 ```
 
