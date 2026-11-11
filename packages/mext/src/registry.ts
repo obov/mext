@@ -222,6 +222,23 @@ export function createLazyRegistry(input: {
   return { commands, aliases, namespaces: namespaceTable(namespaceIds, [...commands.keys()], input.namespaces) }
 }
 
+/**
+ * keep 을 통과한 명령어만 남긴 Registry (expose 의 표면별 보기). 별칭 · 네임스페이스를 다시 계산한다:
+ * 남은 명령어가 없는 네임스페이스는 없어지고, 남은 네임스페이스의 설명은 유지. 명령어 항목 · 자원 · 프롬프트는 원본과 같은 객체
+ */
+export function filterRegistry(registry: Registry, keep: (entry: RegisteredCommand) => boolean): Registry {
+  const commands = new Map<string, RegisteredCommand>()
+  for (const [id, entry] of registry.commands) if (keep(entry)) commands.set(id, entry)
+  const aliases = new Map<string, string>()
+  for (const [alias, id] of registry.aliases) if (commands.has(id)) aliases.set(alias, id)
+  const namespaceIds = new Set<string>([""])
+  for (const id of commands.keys()) {
+    for (let ns = parentNamespace(id); ns !== ""; ns = parentNamespace(ns)) namespaceIds.add(ns)
+  }
+  const descriptions = [...registry.namespaces.values()].flatMap((n) => (n.description === undefined ? [] : [{ id: n.id, description: n.description }]))
+  return { ...registry, commands, aliases, namespaces: namespaceTable(namespaceIds, [...commands.keys()], descriptions) }
+}
+
 /** 실행 가능한 명령어. eager = entry.command, lazy = entry.load() (모듈 import) */
 export function loadCommand(entry: RegisteredCommand): Promise<Command> {
   return entry.load ? entry.load() : Promise.resolve(entry.command)

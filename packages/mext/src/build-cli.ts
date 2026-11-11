@@ -69,6 +69,7 @@ export interface BuildCustomerCliOptions {
   /** .mext/ 절대 경로 */
   outDir: string
   cli: CliConfig
+  /** 고객 CLI 에 내장할 manifest · manifestHash. expose 사용 시 = mcp 표면에서 보이는 명령어 기준 (§4) */
   manifest: BuildManifest
 }
 

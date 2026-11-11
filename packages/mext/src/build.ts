@@ -6,6 +6,7 @@ import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type Cust
 import { cliBuildIssues } from "./cli/args.ts"
 import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
+import { exposedRegistry } from "./expose.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
 import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
 import { collectRegistry } from "./registry.ts"
@@ -229,7 +230,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(hasInstrumentation ? { instrumentation: "instrumentation.js" } : {}),
     ...(base.description !== undefined ? { description: base.description } : {}),
     namespaces: base.namespaces,
-    commands: base.commands.map((c) => ({ ...c, module: moduleOf.get(c.id)! })),
+    commands: base.commands.map((c) => {
+      const expose = registry.commands.get(c.id)?.command.expose
+      return { ...c, module: moduleOf.get(c.id)!, ...(expose ? { expose: { ...expose } as Record<string, boolean> } : {}) }
+    }),
     ...(resourceList.length > 0
       ? { resources: resourceList.map((r) => ({ ...describeResource(r), module: resourceModuleOf.get(r.uri)! })) }
       : {}),
@@ -266,7 +270,21 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   if (localBin) chmodSync(join(outDir, LOCAL_BIN_FILE), 0o755)
 
   // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전. 로컬 bin 이면 만들지 않는다
-  const cli = config.cli && !local ? await buildCustomerCli({ rolldown, cwd, outDir, cli: config.cli, manifest }) : undefined
+  // 고객 CLI = 원격 실행의 기본 표면 (mcp) 에서 보이는 명령어 · 그 manifestHash (§4 expose). 숨긴 명령어가 없으면 manifest 그대로
+  const mcpView = exposedRegistry(registry, "mcp")
+  const cliManifest: BuildManifest =
+    mcpView === registry
+      ? manifest
+      : {
+          ...manifest,
+          namespaces: buildManifest(mcpView).namespaces,
+          commands: manifest.commands.filter((c) => mcpView.commands.has(c.id)),
+          manifestHash: manifestHash(
+            base.commands.filter((c) => mcpView.commands.has(c.id)),
+            { resources: resourceList.map((r) => r.uri), prompts: promptList.map((p) => ({ name: p.name, argsSchema: p.argsSchema })) },
+          ),
+        }
+  const cli = config.cli && !local ? await buildCustomerCli({ rolldown, cwd, outDir, cli: config.cli, manifest: cliManifest }) : undefined
 
   // manifest.json 은 마지막: 중간 실패한 빌드는 manifest 가 없어 mext start 가 "mext build 먼저" 로 거부
   writeFileSync(join(outDir, BUILD_MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)

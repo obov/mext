@@ -4,7 +4,8 @@ import { Readable } from "node:stream"
 import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
 import type { MextApp } from "../command.ts"
 import { isMextError, type MextError } from "../errors.ts"
-import { defaultSurface, reportedClient, type BuiltinSurface, type ReportedClient } from "../caller.ts"
+import { defaultSurface, reportedClient, surfaceOf, type BuiltinSurface, type ReportedClient } from "../caller.ts"
+import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry } from "../route.ts"
@@ -224,7 +225,9 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
       return response
     }
     // task 가 될 수 있는 tools/call = application/json (CreateTaskResult, §12.6)
-    const sse = !legacy && hasProgressToken(parsedBody) && !(tasks && requestsTask(options.registry, parsedBody))
+    // 대상 판정 = 주체의 표면에서 보이는 명령어 (숨긴 task 명령어는 없는 명령어와 같은 응답 형식, §4 expose)
+    const sse =
+      !legacy && hasProgressToken(parsedBody) && !(tasks && requestsTask(exposedRegistry(options.registry, surfaceOf(principal, "http")), parsedBody))
     const handler: McpHttpHandler = sse ? sseHandler : jsonHandler
     return handler.fetch(sdkRequest, {
       authInfo: principalAuthInfo(principal, context?.waitUntil),

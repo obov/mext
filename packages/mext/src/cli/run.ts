@@ -1,6 +1,8 @@
 import { startAudit } from "../audit.ts"
 import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal, type MextConfig } from "../config.ts"
+import { surfaceOf } from "../caller.ts"
 import { MextError } from "../errors.ts"
+import { exposedRegistry, hasExposure } from "../expose.ts"
 import { isSegment } from "../ids.ts"
 import { loadProjectInstrumentation, type Instrumentation } from "../instrumentation.ts"
 import { authorize, findCommand, invoke, type AskHandler } from "../invoke.ts"
@@ -98,7 +100,12 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
   const lines = createLineReader(io)
   let formatter: CliErrorFormatter | undefined
   try {
-    const { instrumentation, config, registry } = await source.load((f) => (formatter = f))
+    const loaded = await source.load((f) => (formatter = f))
+    const { instrumentation, config } = loaded
+    // expose (§4): 로컬 주체의 표면 (기본 cli) 에서 숨긴 명령어 = 없는 명령어 (help · 경로 해석 · suggested).
+    // expose 가 없으면 주체를 미리 만들지 않는다 (help 경로가 localPrincipal 을 부르지 않던 동작 유지)
+    let principal = hasExposure(loaded.registry) ? await resolveLocalPrincipal(config, "cli") : undefined
+    const registry = principal ? exposedRegistry(loaded.registry, surfaceOf(principal, "local")) : loaded.registry
 
     // mext run help [target...]
     if (rest[0] === "help") {
@@ -136,7 +143,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
       return emitError(io, { body: errorJson(error), text, exitCode: EXIT.usage, json: false }, formatter)
     }
 
-    const principal = await resolveLocalPrincipal(config, "cli")
+    principal ??= await resolveLocalPrincipal(config, "cli")
     try {
       authorize(entry, principal) // 권한 → 입력 검증 순서 (invoke 와 같음)
     } catch (error) {

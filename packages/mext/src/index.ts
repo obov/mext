@@ -75,8 +75,9 @@ export type {
 } from "./prompt.ts"
 export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
 export type { Actor, ActorKind, Principal } from "./principal.ts"
-export { callerOf, defaultSurface, surfaceOf } from "./caller.ts"
-export type { BuiltinSurface, Caller, ReportedClient, Surface } from "./caller.ts"
+export { ANY_SURFACE, callerOf, defaultSurface, isExposedOn, surfaceOf } from "./caller.ts"
+export type { BuiltinSurface, Caller, Exposure, ReportedClient, Surface } from "./caller.ts"
+export { exposedRegistry, hasExposure } from "./expose.ts"
 export { startAudit } from "./audit.ts"
 export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, AuditTrail } from "./audit.ts"
 export {
@@ -107,7 +108,7 @@ export type {
   TraceIds,
   Transport,
 } from "./instrumentation.ts"
-export { collectRegistry, createLazyRegistry, createRegistry, loadCommand, resolveCommand } from "./registry.ts"
+export { collectRegistry, createLazyRegistry, createRegistry, filterRegistry, loadCommand, resolveCommand } from "./registry.ts"
 export type {
   JsonSchema,
   LazyCommandInput,

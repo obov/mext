@@ -90,6 +90,11 @@ export async function generateManifest(dir: string): Promise<Manifest> {
 export interface BuildManifestCommand extends ManifestCommand {
   /** .mext/ 기준 상대 경로 (posix). commands/users/get.ts → "commands/users/get.js". default export = defineCommand 결과 */
   module: string
+  /**
+   * 표면별 노출 (defineCommand expose, §4). 없음 = 모든 표면. 서버 (mext start · handler.js · 로컬 bin) 가 실행 시 판정.
+   * help · tools/list · 고객 CLI 내장 manifest 에는 싣지 않는다
+   */
+  expose?: Record<string, boolean>
 }
 
 /** mext build 의 .mext/manifest.json 자원: 자원 메타데이터 + 번들 모듈 경로 */
@@ -113,7 +118,10 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   mextVersion: string
   /** 빌드 식별자 (D3: mextVersion · manifestHash · 번들 코드의 sha256 앞 16자, 같은 입력 = 같은 값) */
   buildId: string
-  /** manifestHash(commands, { resources: 자원 uri, prompts: 이름 · argsSchema }) */
+  /**
+   * manifestHash(commands, { resources: 자원 uri, prompts: 이름 · argsSchema }). 전체 명령어 기준.
+   * expose 로 숨긴 명령어가 있는 호출자에게는 서버가 그 보기의 값을 계산해 보낸다 (§4)
+   */
   manifestHash: string
   /** MCP 도구 노출 방식 (mext.config.ts tools, 기본 execute). 고객 CLI 번들 형태의 호출 방식 (§12.2) */
   tools: ToolExposure

@@ -14,7 +14,8 @@ import {
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server"
 import type { AuditConfig } from "../audit.ts"
-import { reportedClient, type ReportedClient } from "../caller.ts"
+import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
+import { exposedRegistry, hasExposure } from "../expose.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
 import type { McpCapabilities } from "../config.ts"
 import type { Instrumentation, Transport } from "../instrumentation.ts"
@@ -34,8 +35,11 @@ import { createTaskRuntime, declaresTasks, hasTaskCommands, installTaskHandlers,
 
 type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof McpServer>[1]>["capabilities"]>
 
-/** tools/list · server/discover 캐시 힌트. 도구 정의는 principal 과 무관하게 고정 → public */
+/** tools/list · server/discover 캐시 힌트. 도구 정의는 principal 과 무관하게 고정 → public (expose 가 없을 때) */
 export const TOOLS_LIST_CACHE = { ttlMs: 300_000, cacheScope: "public" } as const
+
+/** expose 를 쓰는 Registry 의 tools/list · server/discover 캐시 힌트. 목록 · manifestHash 가 호출자의 표면별 → private (§4) */
+export const EXPOSED_TOOLS_LIST_CACHE = { ttlMs: TOOLS_LIST_CACHE.ttlMs, cacheScope: "private" } as const
 
 /** resources/list · templates/list 캐시 힌트. ttlMs = tools/list, 결과가 scopes 로 주체별 필터 → private */
 export const RESOURCE_LIST_CACHE = { ttlMs: TOOLS_LIST_CACHE.ttlMs, cacheScope: "private" } as const
@@ -105,12 +109,28 @@ export type MextServerFactory = McpServerFactory & { close(): Promise<void> }
  * HTTP 의 createMcpHandler 와 stdio 의 serveStdio 가 같은 factory 를 쓴다.
  */
 export function createMcpServerFactory(options: McpCoreOptions): MextServerFactory {
-  const tools = dispatcherTools(options.registry, options.tools ?? "execute")
+  const exposure = options.tools ?? "execute"
+  const transport = options.transport ?? "local"
+  /**
+   * expose (§4): 요청 주체의 표면에서 보이는 Registry 와 그 도구 · manifestHash (보기별 1회 계산).
+   * 숨긴 명령어가 없으면 보기 = options.registry (expose 없는 프로젝트 = 항상 같은 목록 · 같은 해시)
+   */
+  const perView = new WeakMap<Registry, { tools: DispatcherTool[]; meta: Record<string, unknown>; tasks: boolean }>()
+  const viewOf = (principal: Principal) => {
+    const registry = exposedRegistry(options.registry, surfaceOf(principal, transport))
+    let cached = perView.get(registry)
+    if (!cached) {
+      const hash = registry === options.registry && options.manifestHash !== undefined ? options.manifestHash : registryManifestHash(registry)
+      cached = { tools: dispatcherTools(registry, exposure), meta: { [MANIFEST_HASH_META_KEY]: hash }, tasks: hasTaskCommands(registry) }
+      perView.set(registry, cached)
+    }
+    return { registry, ...cached }
+  }
+  // 목록이 호출자별이면 공유 캐시 금지
+  const toolsListCache = hasExposure(options.registry) ? EXPOSED_TOOLS_LIST_CACHE : TOOLS_LIST_CACHE
   const getApp = memoizeApp(options.app)
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
-  const meta = { [MANIFEST_HASH_META_KEY]: options.manifestHash ?? registryManifestHash(options.registry) }
-  const discoverMeta = { ...meta, [TOOLS_META_KEY]: options.tools ?? "execute" }
   const experimental = options.capabilities?.experimental
   const resourceUpdated = resourceUpdatedFn(options.state)
   const capabilities = {
@@ -119,19 +139,24 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
   } as ServerCapabilities
   const tasks =
     options.state?.store && hasTaskCommands(options.registry)
-      ? createTaskRuntime({ state: options.state, meta, ...(options.taskTiming ? { timing: options.taskTiming } : {}) })
+      ? createTaskRuntime({ state: options.state, ...(options.taskTiming ? { timing: options.taskTiming } : {}) })
       : undefined
   const factory = (requestContext: McpRequestContext): McpServer => {
     const principal = resolvePrincipal(options.principal, requestContext)
+    const view = viewOf(principal)
+    const { tools, meta } = view
+    const discoverMeta = { ...meta, [TOOLS_META_KEY]: exposure }
+    // 이 주체에게 보이는 task 명령어가 있을 때만 (숨긴 task 명령어는 선언 · 응답 형식에 드러나지 않는다)
+    const viewTasks = view.tasks ? tasks : undefined
     const waitUntil = waitUntilFromAuthInfo(requestContext.authInfo)
     // 생성 가능 = runtime + (process 실행 또는 요청의 waitUntil)
-    const taskCreation = tasks && (options.taskExecution !== "waitUntil" || waitUntil) ? { runtime: tasks, waitUntil } : undefined
+    const taskCreation = viewTasks && (options.taskExecution !== "waitUntil" || waitUntil) ? { runtime: viewTasks, waitUntil, meta } : undefined
     const server = new McpServer(serverInfo, {
       capabilities,
       ...(options.instructions !== undefined && options.instructions !== "" ? { instructions: options.instructions } : {}),
       cacheHints: {
-        "tools/list": TOOLS_LIST_CACHE,
-        "server/discover": TOOLS_LIST_CACHE,
+        "tools/list": toolsListCache,
+        "server/discover": toolsListCache,
         "resources/list": RESOURCE_LIST_CACHE,
         "resources/templates/list": RESOURCE_LIST_CACHE,
         "resources/read": RESOURCE_READ_CACHE,
@@ -164,7 +189,7 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
       deliver: options.transport === "stdio",
       ...(options.onerror ? { onerror: options.onerror } : {}),
     })
-    if (tasks) installTaskHandlers(server, tasks, principal, taskCreation !== undefined)
+    if (viewTasks) installTaskHandlers(server, viewTasks, principal, taskCreation !== undefined)
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -180,7 +205,7 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
         async (args, ctx) => {
           // 자가 신고 clientInfo: 2026-07-28 = 요청 _meta, 2025 stdio = initialize (HTTP 2025 = 요청별 인스턴스라 없음)
           const client = reportedClient(requestEnvelope(ctx)?.[CLIENT_INFO_META_KEY]) ?? reportedClient(server.server.getClientVersion())
-          return withMeta(await runTool(options, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation), meta)
+          return withMeta(await runTool(options, view.registry, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation), meta)
         },
       )
     }
@@ -248,6 +273,8 @@ function withDiscoverMeta(server: McpServer, meta: Record<string, unknown>): voi
 
 async function runTool(
   options: McpCoreOptions,
+  /** 요청 주체의 표면에서 보이는 Registry (§4 expose) */
+  registry: Registry,
   tools: readonly DispatcherTool[],
   tool: DispatcherTool,
   args: unknown,
@@ -257,7 +284,9 @@ async function runTool(
   getApp: () => Promise<MextApp>,
   signer: RequestStateSigner,
   resourceUpdated: (uri: string) => Promise<void>,
-  taskCreation: { runtime: TaskRuntime; waitUntil: ((promise: Promise<unknown>) => void) | undefined } | undefined,
+  taskCreation:
+    | { runtime: TaskRuntime; waitUntil: ((promise: Promise<unknown>) => void) | undefined; meta: Record<string, unknown> }
+    | undefined,
 ): Promise<CallToolResult | InputRequiredResult> {
   const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
   try {
@@ -269,10 +298,11 @@ async function runTool(
         ? taskCreation.runtime.request({
             principal,
             modes: { form: round.elicitation, url: round.urlElicitation === true },
+            meta: taskCreation.meta,
             ...(taskCreation.waitUntil ? { waitUntil: taskCreation.waitUntil } : {}),
           })
         : undefined
-    const result = await callDispatcher(options.registry, tool, args, {
+    const result = await callDispatcher(registry, tool, args, {
       principal,
       ...(client ? { client } : {}),
       signal: ctx.mcpReq.signal,

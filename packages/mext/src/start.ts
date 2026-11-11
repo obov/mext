@@ -314,6 +314,8 @@ function metadataCommand(c: BuildManifestCommand): Command {
     positional: Object.freeze([...c.positional]),
     aliases: Object.freeze(c.aliases.map((a) => (a.startsWith(parent) ? a.slice(parent.length) : a))),
     ...(c.task !== undefined ? { task: Object.freeze({ ttlMs: c.task.ttlMs }) } : {}),
+    // expose 판정 = 모듈 import 전 (목록 · UNKNOWN_COMMAND 는 manifest 만으로)
+    ...(c.expose !== undefined ? { expose: Object.freeze({ ...c.expose }) } : {}),
     execute: notLoaded,
   })
 }

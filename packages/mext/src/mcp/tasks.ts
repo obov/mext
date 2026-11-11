@@ -138,6 +138,8 @@ export interface TaskRequestOptions {
   modes: ElicitationModes
   /** handler.js: 응답 후 실행 유지 (플랫폼 waitUntil) */
   waitUntil?: (promise: Promise<unknown>) => void
+  /** 완료 결과 _meta. 기본 = TaskRuntimeOptions.meta (호출자별 manifestHash 를 쓸 때 지정, §4 expose) */
+  meta?: Record<string, unknown>
 }
 
 export interface TaskRequest {
@@ -428,7 +430,7 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
         } else {
           record.status = "completed"
           const result = "error" in outcome ? errorResult(outcome.error) : valueResult(outcome.value)
-          record.result = { ...result, resultType: "complete", _meta: { ...meta } }
+          record.result = { ...result, resultType: "complete", _meta: { ...(request.meta ?? meta) } }
         }
         await finish()
       },

@@ -1,8 +1,9 @@
 import * as z from "zod"
 import { startAudit, type AuditConfig } from "./audit.ts"
-import { callerOf, type ReportedClient } from "./caller.ts"
+import { callerOf, surfaceOf, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
+import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
 import { hasScope, type Principal } from "./principal.ts"
@@ -74,7 +75,7 @@ export interface InvokeResult {
 }
 
 /**
- * 어댑터 공통 실행기: ID 해석 (별칭 포함) → 권한 → (lazy 면 모듈 import) → Zod safeParse 1회 → 확인 (requiresConfirmation) → execute.
+ * 어댑터 공통 실행기: ID 해석 (별칭 포함. 주체의 표면에서 숨긴 명령어 = 없는 ID, §4 expose) → 권한 → (lazy 면 모듈 import) → Zod safeParse 1회 → 확인 (requiresConfirmation) → execute.
  * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · INPUT_UNAVAILABLE · INPUT_DECLINED).
  * 핸들러 예외는 그대로 전파 (instrumentation 있으면 onCommandError 보고 후).
  * instrumentation.otel 있으면 findCommand 뒤 전체를 `mext.command <id>` span 으로 감싼다.
@@ -86,7 +87,8 @@ export async function invoke(
   rawInput: unknown,
   options: InvokeOptions,
 ): Promise<InvokeResult> {
-  const entry = findCommand(registry, id)
+  // expose (§4): 주체의 표면에서 보이는 명령어만. 숨긴 명령어 = UNKNOWN_COMMAND (없는 ID 와 같은 본문)
+  const entry = findCommand(exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local")), id)
   // span 의 취소 판정 signal. 분리 실행 후 = task signal
   let signal = options.signal
   let handoff: ((result: InvokeResult) => void) | undefined

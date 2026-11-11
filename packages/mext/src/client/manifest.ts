@@ -32,7 +32,8 @@ export function clientManifest(
     ...(manifest.tools !== undefined ? { tools: manifest.tools } : {}),
     namespaces: manifest.namespaces.map((n) => ({ ...n })),
     commands: manifest.commands.map((c) => {
-      const { file: _file, module: _module, ...rest } = c as ManifestCommand & { module?: string }
+      // expose = 서버 판정용 (내장 manifest 는 이미 mcp 표면 기준으로 걸러진 목록)
+      const { file: _file, module: _module, expose: _expose, ...rest } = c as ManifestCommand & { module?: string; expose?: unknown }
       return rest
     }),
   }

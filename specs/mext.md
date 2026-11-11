@@ -129,7 +129,7 @@ output                 선택. MCP outputSchema 의 원본 (tools: "command", §
 readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
 task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
 audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
-expose                 미구현: 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
+expose                 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -243,7 +243,7 @@ auth: (req) => Principal | Promise<Principal>
 localPrincipal: Principal | ((req: { surface: "cli" | "stdio" }) => Principal | Promise<Principal>)
 ```
 
-표면별 노출 = `expose`. 미구현: 이 절 전체
+표면별 노출 = `expose`.
 
 ```ts
 export default defineCommand({
@@ -268,6 +268,8 @@ export default defineCommand({
 강제            invoke 가 판정한다 (모든 어댑터, execute · split · command). 목록에서 빼는 것은 표시이고 호출 거부가 강제다
 감사            숨긴 명령어 호출 = UNKNOWN_COMMAND 와 같으므로 이벤트 없음 (§11.1)
 캐시 힌트       expose 를 쓰는 명령어가 하나라도 있으면 tools/list · server/discover = cacheScope private (호출자별 결과). 없으면 public
+                private 은 "이 서버가 expose 를 쓴다" 는 사실만 드러낸다 (어떤 명령어인지는 드러나지 않는다)
+task            tasks 확장 선언 · tasks/* 메서드 · tools/call 응답 형식 (§12.6) = 그 호출자에게 보이는 task 명령어가 있을 때만
 manifestHash    서버가 보내는 값 (§5) = 그 호출자에게 보이는 명령어로 계산. 숨긴 명령어가 없는 호출자 = 전체 기준 값 (expose 없는 프로젝트와 같다)
                 expose 값은 해시 입력이 아니다 (보이는 명령어 집합으로만 반영)
 빌드            .mext/manifest.json = 전체 명령어 + 명령어별 expose (서버가 실행 시 판정). manifestHash 필드 = 전체 기준

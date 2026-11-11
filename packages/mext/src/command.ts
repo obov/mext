@@ -1,6 +1,6 @@
 import type * as z from "zod"
 import { commandAuditProblem, type AuditTarget } from "./audit.ts"
-import type { Caller } from "./caller.ts"
+import { exposeProblem, type Caller, type Exposure } from "./caller.ts"
 import type { Principal } from "./principal.ts"
 
 /**
@@ -103,6 +103,11 @@ export interface CommandDefinition<I extends InputSchema, R> {
   task?: boolean | { ttlMs: number }
   /** 감사 이벤트의 대상 · 요약 · 입력 가림 (spec §11.1) */
   audit?: CommandAudit<I>
+  /**
+   * 표면별 노출 (spec §4). 기본 = 모든 표면. 숨긴 표면에서는 목록 (help · tools/list) 에 없고 호출 = UNKNOWN_COMMAND.
+   * 판정 기준 = 요청 주체의 표면 (ctx.caller.surface: principal.surface, 없으면 어댑터 기본 cli · mcp · stdio)
+   */
+  expose?: Exposure
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -132,6 +137,8 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown> {
   readonly task?: TaskOptions
   /** 감사 옵션 (§11.1). 없음 = 기본 (검증된 입력 그대로, 대상 · 요약 없음) */
   readonly audit?: Readonly<CommandAudit<I>>
+  /** 표면별 노출 (§4). 없음 = 모든 표면 */
+  readonly expose?: Exposure
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -158,6 +165,12 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
     if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
   }
   const audit = d.audit === undefined ? undefined : Object.freeze({ ...d.audit })
+  if (d.expose !== undefined) {
+    const problem = exposeProblem(d.expose)
+    if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
+  }
+  // 빈 객체 = 규칙 없음 (없는 것과 같다)
+  const expose = d.expose === undefined || Object.keys(d.expose).length === 0 ? undefined : (Object.freeze({ ...d.expose }) as Exposure)
   const execute = d.execute
   return Object.freeze({
     [COMMAND]: true as const,
@@ -173,6 +186,7 @@ export function defineCommand<I extends InputSchema, R>(definition: CommandDefin
     aliases: Object.freeze([...(d.aliases ?? [])]),
     ...(task ? { task } : {}),
     ...(audit ? { audit } : {}),
+    ...(expose ? { expose } : {}),
     execute(input: z.output<I>, ctx: CommandContext) {
       return execute.call(definition, input, ctx)
     },

@@ -1,3 +1,4 @@
+import { isSegment } from "./ids.ts"
 import type { Transport } from "./instrumentation.ts"
 import type { Actor, Principal } from "./principal.ts"
 
@@ -19,6 +20,34 @@ export type Surface = BuiltinSurface | (string & {})
 export interface ReportedClient {
   name: string
   version?: string
+}
+
+/** expose 의 기본값 키: 적지 않은 표면 전부 */
+export const ANY_SURFACE = "*"
+
+/**
+ * 표면별 노출 (defineCommand expose, spec §4). 키 = 논리 표면 (ctx.caller.surface 와 같은 값) 또는 "*" (적지 않은 표면 전부).
+ * 판정 = expose[surface] → expose["*"] → true.
+ *   { mcp: false }                      숨김 목록: mcp 에서만 숨긴다
+ *   { "*": false, cli: true, web: true } 허용 목록: cli · web 에만 노출
+ */
+export type Exposure = { readonly [K in BuiltinSurface | typeof ANY_SURFACE]?: boolean } & { readonly [surface: string]: boolean | undefined }
+
+/** 표면에 노출되는지. expose 없음 = 모든 표면 노출 */
+export function isExposedOn(expose: Exposure | undefined, surface: Surface): boolean {
+  if (expose === undefined) return true
+  if (Object.hasOwn(expose, surface)) return expose[surface] !== false
+  return expose[ANY_SURFACE] !== false
+}
+
+/** defineCommand 의 expose 형식 문제. 없으면 undefined */
+export function exposeProblem(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return 'expose must be an object (e.g. { mcp: false })'
+  for (const [key, exposed] of Object.entries(value)) {
+    if (key !== ANY_SURFACE && !isSegment(key)) return `expose key "${key}" must be a surface name (kebab-case) or "*"`
+    if (typeof exposed !== "boolean") return `expose.${key} must be a boolean`
+  }
+  return undefined
 }
 
 export interface Caller {

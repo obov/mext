@@ -1,0 +1,9 @@
+{
+  "name": "expo",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "bin": { "expo": ".mext/bin.js" },
+  "files": [".mext"],
+  "dependencies": { "@obov/mext": "*", "zod": "*" }
+}
