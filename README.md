@@ -172,6 +172,35 @@ Origin 검사     mext 는 Origin 헤더를 server.allowedOrigins 와 비교한�
                 목록을 적으면 loopback 도 목록에 있어야 통과한다
 ```
 
+## 검증 (`mext inspect`)
+
+서버의 명령어를 호출자를 바꿔 가며 확인한다: 누가 (호출자 프로필) 어떤 명령어를 불러 무엇이 나왔나. `expose` · `scopes` · `authorize` · 승인의 결과 차이를 본다. 사양: [specs/inspector.md](specs/inspector.md).
+
+```bash
+mext inspect commands --as anonymous,editor,agent     # 명령어 × 프로필 표 (visible · hidden)
+mext inspect show posts.publish                       # 안전성 · 승인 · scopes · 입력 스키마 · 예시
+mext inspect call --as editor,agent posts.publish --id p1    # 같은 호출을 프로필마다 → 결과 비교 (오류 code · reason)
+mext inspect call --confirmed --save inspect/scenarios/publish.json posts.publish --id p1   # 호출 + 관찰한 결과를 시나리오로 저장
+mext inspect run                                      # inspect/scenarios/*.json 을 다시 실행 (exit 0 = 전부 통과)
+```
+
+대상 = `--url` > `MEXT_URL` > 이 프로젝트에서 실행 중인 `mext dev`. 프로필 = `inspect/profiles.json` (커밋해서 사람 · CLI · 에이전트가 같이 쓴다). 토큰 · 비밀 헤더는 **환경변수 이름만** 적는다 (평문 = 파일 오류). 값은 출력 · 호출 기록에 `[redacted]` 로 나온다.
+
+```json
+{ "default": "editor", "profiles": { "anonymous": {}, "editor": { "token": { "env": "EDITOR_TOKEN" } }, "agent": { "token": { "env": "AGENT_TOKEN" } } } }
+```
+
+시나리오 = 호출 순서 + 기대 결과 (JSON). `expect` 는 적은 키만 비교한다.
+
+```json
+{ "as": "editor", "steps": [
+  { "as": "agent", "commands": { "hidden": ["posts.approve"] } },
+  { "call": "posts.create", "input": { "title": "Hello" }, "expect": { "value": { "status": "draft" } }, "save": { "postId": "id" } },
+  { "call": "posts.publish", "input": { "id": "{{postId}}" }, "expect": { "error": { "code": "APPROVAL_REQUIRED", "reason": "unconfirmed" } } },
+  { "call": "posts.publish", "input": { "id": "{{postId}}" }, "confirmed": true, "expect": { "ok": true } }
+] }
+```
+
 ## 관측 (instrumentation.ts)
 
 프로젝트 루트 `instrumentation.ts` (선택). `register()` = 프로세스당 1회, 설정 · 명령어 import 전 (dev · start · run · stdio). OpenTelemetry SDK (`@vercel/otel` · `@opentelemetry/sdk-node` NodeSDK) 를 여기서 시작한다. `onCommandError(error, { command, transport, principal })` = 핸들러 예외 보고.

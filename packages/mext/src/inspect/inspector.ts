@@ -1,0 +1,461 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+import { readDevLock } from "../cli/dev-lock.ts"
+import { VERSION } from "../version-constant.ts"
+import { CallError, createClient, type MextClient } from "../client/typed.ts"
+import type { CallOptions, CommandInfo, CommandList, InputAnswer, InputRequestInfo, ProgressUpdate, ServerInfo, TaskStatus } from "../client/types.ts"
+import {
+  describeProfiles,
+  findProfile,
+  ProfileUnavailableError,
+  REDACTED,
+  redact,
+  resolveProfile,
+  type Profile,
+  type ProfileSet,
+  type ProfileView,
+} from "./profiles.ts"
+
+/**
+ * Inspector (specs/inspector.md): 호출자 프로필별 타입 client · 호출 기록 (원시 요청 · 응답, 비밀 값 가림).
+ * CLI · 웹 UI · 시나리오 실행이 같은 객체를 쓴다. 호출 코드는 타입 client 하나 (별도 MCP 클라이언트 구현 없음)
+ */
+
+/* 대상 서버 */
+
+export interface InspectTarget {
+  url: string
+  /** flag = --url · env = MEXT_URL · dev = 이 프로젝트의 mext dev (.mext/dev/lock) */
+  source: "flag" | "env" | "dev"
+}
+
+/** 대상 서버를 정할 수 없다 · URL 형식 오류 · 없는 프로필 (CLI = exit 2) */
+export class InspectUsageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "InspectUsageError"
+  }
+}
+
+/** --url > MEXT_URL > 실행 중인 mext dev. 셋 다 없음 = InspectUsageError */
+export function resolveTarget(options: { url?: string; env?: Record<string, string | undefined>; cwd: string }): InspectTarget {
+  const env = options.env ?? process.env
+  const pick = (url: string, source: InspectTarget["source"]): InspectTarget => {
+    if (!/^https?:\/\//i.test(url)) throw new InspectUsageError(`${source === "env" ? "MEXT_URL" : "--url"} must be an http(s) URL (got "${url}")`)
+    return { url, source }
+  }
+  if (options.url !== undefined) return pick(options.url, "flag")
+  if (env.MEXT_URL !== undefined && env.MEXT_URL !== "") return pick(env.MEXT_URL, "env")
+  const lock = readDevLock(options.cwd)
+  if (lock?.url) return { url: lock.url, source: "dev" }
+  throw new InspectUsageError('No server to inspect. Start "mext dev" in this project, or pass --url <url> (or set MEXT_URL).')
+}
+
+/* 호출 기록 */
+
+/** HTTP 왕복 하나 (원시 요청 · 응답). 비밀 값은 [redacted] */
+export interface Exchange {
+  /** JSON-RPC method (tools/call · tools/list · server/discover · tasks/get …) */
+  rpc?: string
+  request: { method: string; url: string; headers: Record<string, string>; body: unknown }
+  /** body = JSON 응답 · SSE 메시지 배열 (text/event-stream) · 그 외 텍스트 */
+  response?: { status: number; headers: Record<string, string>; body: unknown }
+  /** 응답을 받지 못함 (연결 실패 · 취소) */
+  error?: string
+  durationMs: number
+}
+
+/** 오류 본문 { code, message, ...details } */
+export type ErrorBody = Record<string, unknown> & { code: string; message: string }
+
+export type CallOutcome = { ok: true; value: unknown } | { ok: false; error: ErrorBody }
+
+export interface InputRecord {
+  kind: InputRequestInfo["kind"]
+  message: string
+  /** 보낸 답 (true · false · { action, content }). 답 없음 = undefined */
+  answer?: InputAnswer
+}
+
+/** 호출 하나의 기록 */
+export interface CallRecord {
+  /** 이 Inspector 안에서 1부터 */
+  id: number
+  /** 시작 시각 (ISO) */
+  at: string
+  profile: string
+  command: string
+  input: Record<string, unknown>
+  confirmed: boolean
+  ok: boolean
+  /** ok = 반환값 */
+  value?: unknown
+  /** ok 아님 = 오류 본문 */
+  error?: ErrorBody
+  durationMs: number
+  progress: ProgressUpdate[]
+  inputs: InputRecord[]
+  /** task 로 실행됐으면 마지막 상태 */
+  task?: TaskStatus
+  exchanges: Exchange[]
+}
+
+/** 입력 요청의 답 (종류별). 적지 않은 종류 = INPUT_UNAVAILABLE */
+export interface Answers {
+  confirm?: boolean
+  /** 값 객체 = 수락 · false = 거절 */
+  form?: Record<string, unknown> | false
+  url?: boolean
+}
+
+export interface InspectCallOptions {
+  /** 프로필 이름. 생략 = 프로필 파일의 default */
+  profile?: string
+  /** 사람이 확인했다는 표시 (client.md §2.2): 확인 표시 전송 + confirm 입력 요청 승인 */
+  confirmed?: boolean
+  answers?: Answers
+  /** 입력 · 확인 요청을 모두 거절 */
+  decline?: boolean
+  /** 입력 요청을 직접 처리 (웹 UI). answers · decline 보다 먼저 */
+  onInput?: (request: InputRequestInfo) => InputAnswer | Promise<InputAnswer>
+  onProgress?: (update: ProgressUpdate) => void
+  onTask?: (task: TaskStatus) => void
+  signal?: AbortSignal
+}
+
+export interface InspectorOptions {
+  /** 대상 서버의 MCP 엔드포인트 */
+  url: string
+  profiles: ProfileSet
+  /** 프로필 값을 읽을 환경변수 (기본 process.env) */
+  env?: Record<string, string | undefined>
+  fetch?: typeof fetch
+  /** 보관할 호출 기록 수 (기본 200. 넘으면 오래된 것부터 버린다) */
+  historyLimit?: number
+  /** 호출 기록이 추가될 때 */
+  onRecord?: (record: CallRecord) => void
+}
+
+export interface Inspector {
+  readonly url: string
+  readonly profileSet: ProfileSet
+  /** 표시용 프로필 목록 (값 없음) */
+  profiles(): ProfileView[]
+  /** 이름 확인 (생략 = default). 없는 이름 = InspectUsageError */
+  profile(name?: string): Profile
+  /** 그 프로필에게 보이는 목록 (매번 서버에서 다시 읽는다). 실패 = CallError · ProfileUnavailableError */
+  commands(profile?: string): Promise<CommandList>
+  describe(id: string, profile?: string): Promise<CommandInfo>
+  server(profile?: string): Promise<ServerInfo>
+  /** 호출. 호출 오류 · 프로필 값 없음 · 취소도 던지지 않고 기록 (ok: false) 으로 돌려준다 */
+  call(id: string, input?: Record<string, unknown>, options?: InspectCallOptions): Promise<CallRecord>
+  /** 오래된 것부터 */
+  history(): CallRecord[]
+  clearHistory(): void
+}
+
+const DEFAULT_CLIENT_INFO = { name: "mext-inspect", version: VERSION }
+/** 기록에 남기는 본문 길이 상한 (문자) */
+const BODY_LIMIT = 256 * 1024
+/** 호출이 끝난 뒤 응답 본문 수집을 기다리는 시간 */
+const DRAIN_MS = 500
+const SECRET_HEADERS = new Set(["authorization", "cookie", "proxy-authorization"])
+
+interface Recording {
+  exchanges: Exchange[]
+  secrets: readonly string[]
+  pending: Capture[]
+}
+
+interface Capture {
+  done: Promise<void>
+  stop(): void
+}
+
+export function createInspector(options: InspectorOptions): Inspector {
+  const env = options.env ?? process.env
+  const baseFetch: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init))
+  const limit = options.historyLimit ?? 200
+  const recording = new AsyncLocalStorage<Recording>()
+  const clients = new Map<string, MextClient>()
+  const records: CallRecord[] = []
+  let seq = 0
+
+  const recordingFetch = (async (input, init) => {
+    const store = recording.getStore()
+    if (!store) return baseFetch(input, init)
+    const started = Date.now()
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const body = typeof init?.body === "string" ? parseBody(redact(init.body, store.secrets), "application/json") : undefined
+    const exchange: Exchange = {
+      request: { method: init?.method ?? "GET", url, headers: headersOf(new Headers(init?.headers), store.secrets), body },
+      durationMs: 0,
+    }
+    if (isRecord(body) && typeof body.method === "string") exchange.rpc = body.method
+    store.exchanges.push(exchange)
+    let response: Response
+    try {
+      response = await baseFetch(input, init)
+    } catch (error) {
+      exchange.error = redact(error instanceof Error ? error.message : String(error), store.secrets)
+      exchange.durationMs = Date.now() - started
+      throw error
+    }
+    const type = response.headers.get("content-type") ?? ""
+    const captured = { status: response.status, headers: headersOf(response.headers, store.secrets), body: undefined as unknown }
+    exchange.response = captured
+    exchange.durationMs = Date.now() - started
+    if (response.body) {
+      const copy = response.clone()
+      let text = ""
+      const finish = (): void => {
+        captured.body = parseBody(redact(text, store.secrets), type)
+        exchange.durationMs = Date.now() - started
+      }
+      const reader = copy.body!.getReader()
+      const decoder = new TextDecoder()
+      const done = (async () => {
+        try {
+          for (;;) {
+            const chunk = await reader.read()
+            if (chunk.done) break
+            if (text.length < BODY_LIMIT) text += decoder.decode(chunk.value, { stream: true })
+          }
+        } catch {
+          // 취소 · 연결 종료 = 받은 데까지
+        }
+        finish()
+      })()
+      store.pending.push({ done, stop: () => void reader.cancel().catch(() => {}) })
+    }
+    return response
+  }) as typeof fetch
+
+  const profileOf = (name?: string): Profile => {
+    const profile = findProfile(options.profiles, name)
+    if (!profile) {
+      const names = options.profiles.profiles.map((p) => p.name).join(", ")
+      throw new InspectUsageError(`Unknown profile "${name}". Profiles: ${names}`)
+    }
+    return profile
+  }
+
+  /** 프로필별 client. 토큰 · 헤더는 요청마다 환경변수에서 읽는다 (저장하지 않는다) */
+  const clientOf = (profile: Profile): MextClient => {
+    let client = clients.get(profile.name)
+    if (!client) {
+      client = createClient({
+        url: options.url,
+        token: () => resolveProfile(profile, env).token,
+        headers: () => resolveProfile(profile, env).headers,
+        clientInfo: profile.clientInfo ?? DEFAULT_CLIENT_INFO,
+        fetch: recordingFetch,
+      })
+      clients.set(profile.name, client)
+    }
+    return client
+  }
+
+  const push = (record: CallRecord): CallRecord => {
+    records.push(record)
+    if (records.length > limit) records.splice(0, records.length - limit)
+    options.onRecord?.(record)
+    return record
+  }
+
+  return {
+    url: options.url,
+    profileSet: options.profiles,
+    profiles: () => describeProfiles(options.profiles, env),
+    profile: profileOf,
+    async commands(name) {
+      const profile = profileOf(name)
+      resolveProfile(profile, env)
+      const client = clientOf(profile)
+      client.refresh()
+      return client.commands()
+    },
+    async describe(id, name) {
+      const profile = profileOf(name)
+      resolveProfile(profile, env)
+      return clientOf(profile).describe(id)
+    },
+    async server(name) {
+      const profile = profileOf(name)
+      resolveProfile(profile, env)
+      return clientOf(profile).server()
+    },
+    async call(id, input = {}, o = {}) {
+      const profile = profileOf(o.profile)
+      const started = Date.now()
+      const record: CallRecord = {
+        id: ++seq,
+        at: new Date(started).toISOString(),
+        profile: profile.name,
+        command: id,
+        input,
+        confirmed: o.confirmed === true,
+        ok: false,
+        durationMs: 0,
+        progress: [],
+        inputs: [],
+        exchanges: [],
+      }
+      const fail = (error: ErrorBody): CallRecord => {
+        record.error = error
+        record.durationMs = Date.now() - started
+        return push(record)
+      }
+      let secrets: readonly string[]
+      try {
+        secrets = resolveProfile(profile, env).secrets
+      } catch (error) {
+        if (!(error instanceof ProfileUnavailableError)) throw error
+        return fail({ code: error.code, message: error.message, profile: error.profile, missing: [...error.missing] })
+      }
+      // 입력에 비밀 값이 그대로 들어온 경우 (환경변수와 같은 값) 도 기록에서 가린다
+      record.input = redactValue(input, secrets) as Record<string, unknown>
+      const store: Recording = { exchanges: record.exchanges, secrets, pending: [] }
+      const callOptions: CallOptions = {
+        onProgress: (update) => {
+          record.progress.push(update)
+          o.onProgress?.(update)
+        },
+        onTask: (task) => {
+          record.task = task
+          o.onTask?.(task)
+        },
+        ...(o.confirmed === true ? { confirmed: true } : {}),
+        ...(o.signal ? { signal: o.signal } : {}),
+      }
+      const answer = inputAnswerer(id, o)
+      if (answer) {
+        callOptions.onInput = async (request) => {
+          const entry: InputRecord = { kind: request.kind, message: request.message }
+          record.inputs.push(entry)
+          entry.answer = await answer(request)
+          return entry.answer
+        }
+      }
+      try {
+        const value = await recording.run(store, () => clientOf(profile).call(id, input, callOptions))
+        record.ok = true
+        record.value = redactValue(value, secrets)
+      } catch (error) {
+        record.error = redactValue(errorBodyOf(error, o.signal), secrets) as ErrorBody
+      }
+      await settle(store.pending)
+      record.durationMs = Date.now() - started
+      return push(record)
+    },
+    history: () => [...records],
+    clearHistory: () => void (records.length = 0),
+  }
+}
+
+/** 결과 요약 (기록 → 성공 값 또는 오류 본문) */
+export function outcomeOf(record: CallRecord): CallOutcome {
+  return record.ok ? { ok: true, value: record.value } : { ok: false, error: record.error ?? { code: "UNKNOWN", message: "No result." } }
+}
+
+/** answers · decline · onInput → 입력 요청 처리기. 셋 다 없음 = undefined (client 가 INPUT_UNAVAILABLE) */
+function inputAnswerer(command: string, o: InspectCallOptions): ((request: InputRequestInfo) => InputAnswer | Promise<InputAnswer>) | undefined {
+  if (o.onInput) return o.onInput
+  if (o.decline === true) return () => false
+  const answers = o.answers
+  if (!answers) return undefined
+  return (request) => {
+    const given = answers[request.kind]
+    if (given === undefined) {
+      throw new CallError(
+        {
+          code: "INPUT_UNAVAILABLE",
+          message: `${command} asked "${request.message}" (${request.kind}), but no answer was given for ${request.kind} requests.`,
+          command,
+          kind: request.kind,
+        },
+        command,
+      )
+    }
+    if (typeof given === "boolean") return given
+    return { action: "accept", content: given }
+  }
+}
+
+function errorBodyOf(error: unknown, signal: AbortSignal | undefined): ErrorBody {
+  if (error instanceof CallError) return orderedBody(error)
+  const message = error instanceof Error ? error.message : String(error)
+  if (signal?.aborted) return { code: "CANCELLED", message: message || "Cancelled." }
+  return { code: "CLIENT_ERROR", message }
+}
+
+/** 오류 본문. code · message 를 앞에 (출력 · 기록에서 먼저 보이게) */
+export function orderedBody(error: CallError): ErrorBody {
+  const { code: _code, message: _message, ...details } = error.body
+  return { code: error.code, message: error.message, ...details }
+}
+
+/** 수집 중인 응답 본문을 잠깐 기다리고, 끝나지 않은 것은 받은 데까지로 끊는다 */
+async function settle(pending: readonly Capture[]): Promise<void> {
+  if (pending.length === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const all = Promise.all(pending.map((p) => p.done))
+  const timedOut = await Promise.race([
+    all.then(() => false),
+    new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(true), DRAIN_MS))),
+  ])
+  clearTimeout(timer)
+  if (timedOut) {
+    for (const p of pending) p.stop()
+    await all
+  }
+}
+
+function headersOf(headers: Headers, secrets: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  headers.forEach((value, name) => {
+    if (SECRET_HEADERS.has(name.toLowerCase())) {
+      const scheme = /^(Bearer|Basic)\s+/i.exec(value)?.[0] ?? ""
+      out[name] = name.toLowerCase() === "authorization" ? `${scheme}${REDACTED}` : REDACTED
+    } else out[name] = redact(value, secrets)
+  })
+  return out
+}
+
+/** 본문 텍스트 → JSON · SSE 메시지 배열 · 텍스트 (해석할 수 없으면 텍스트 그대로) */
+function parseBody(text: string, contentType: string): unknown {
+  if (text === "") return undefined
+  if (contentType.includes("text/event-stream")) {
+    const messages: unknown[] = []
+    for (const block of text.split(/\r?\n\r?\n/)) {
+      const data = block
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).replace(/^ /, ""))
+        .join("\n")
+      if (data !== "") messages.push(tryJson(data))
+    }
+    return messages
+  }
+  return tryJson(text)
+}
+
+function tryJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
+/** 값 안의 문자열에서 비밀 값을 가린다 (객체 · 배열 재귀) */
+export function redactValue(value: unknown, secrets: readonly string[]): unknown {
+  if (secrets.length === 0) return value
+  if (typeof value === "string") return redact(value, secrets)
+  if (Array.isArray(value)) return value.map((v) => redactValue(v, secrets))
+  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactValue(v, secrets)]))
+  return value
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}

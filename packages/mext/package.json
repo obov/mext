@@ -19,6 +19,11 @@
       "src": "./src/client/index.ts",
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"
+    },
+    "./inspect": {
+      "src": "./src/inspect/index.ts",
+      "types": "./dist/inspect/index.d.ts",
+      "default": "./dist/inspect/index.js"
     }
   },
   "bin": {

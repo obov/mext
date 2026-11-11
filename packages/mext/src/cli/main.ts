@@ -34,6 +34,12 @@ export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "build", summary: "Build .mext/ for production: bundle, manifest, server.js (mext build --help)", run: (argv, io) => runBuild(argv, io) },
   { name: "start", summary: "Production MCP server from .mext/ (mext start, mext start --stdio)", run: startCommand },
   { name: "types", summary: "Generate command types for the typed client (mext types --help)", run: typesCommand },
+  // inspect 는 실행할 때만 읽는다 (mext start · run 이 inspector 코드를 import 하지 않게)
+  {
+    name: "inspect",
+    summary: "Inspect a server: commands, calls as caller profiles, scenarios (mext inspect --help)",
+    run: async (argv, io) => (await import("./inspect.ts")).inspectCommand(argv, io),
+  },
 ]
 
 /**

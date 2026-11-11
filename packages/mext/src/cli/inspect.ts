@@ -1,0 +1,569 @@
+import { relative, resolve } from "node:path"
+import { entryFromHelp } from "../client/runner.ts"
+import { CallError } from "../client/typed.ts"
+import type { CommandInfo, CommandList, CommandSummary } from "../client/types.ts"
+import { isMextError } from "../errors.ts"
+import { parentNamespace } from "../ids.ts"
+import {
+  createInspector,
+  InspectUsageError,
+  outcomeOf,
+  resolveTarget,
+  type Answers,
+  type CallRecord,
+  type ErrorBody,
+  type Inspector,
+  type InspectTarget,
+} from "../inspect/inspector.ts"
+import { INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, type ProfileSet } from "../inspect/profiles.ts"
+import {
+  appendStep,
+  listErrorBody,
+  loadScenario,
+  runScenario,
+  ScenarioFileError,
+  scenarioFiles,
+  stepFromRecord,
+  type ScenarioResult,
+  type StepResult,
+} from "../inspect/scenario.ts"
+import type { CommandHelp } from "../mcp/help.ts"
+import { parseArgs } from "./args.ts"
+import { table } from "./help.ts"
+import { readAll, type CliIo } from "./io.ts"
+import { EXIT, formatError, formatJson, formatProgress, formatResult } from "./output.ts"
+
+export const INSPECT_PROG = "mext inspect"
+
+/**
+ * mext inspect <commands|show|call|run|profiles> (specs/inspector.md §3).
+ * 대상 = --url > MEXT_URL > 이 프로젝트의 mext dev. 호출자 = --as <프로필>[,<프로필>…] (inspect/profiles.json)
+ */
+
+interface Flags {
+  url?: string
+  profiles?: string
+  as?: string[]
+  json: boolean
+  help: boolean
+  confirmed: boolean
+  decline: boolean
+  raw: boolean
+  bail: boolean
+  answers?: Answers
+  save?: string
+}
+
+const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save"] as const
+const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail"] as const
+/** 하위 명령별로 받는 플래그 (공통 제외) */
+const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
+  commands: [],
+  show: [],
+  call: ["confirmed", "decline", "raw", "answers", "save"],
+  run: ["bail"],
+  profiles: [],
+}
+const COMMON_FLAGS = ["url", "profiles", "as", "json"]
+
+class UsageError extends Error {}
+
+export async function inspectCommand(argv: readonly string[], io: CliIo): Promise<number> {
+  const json = argv.includes("--json")
+  try {
+    return await run(argv, io)
+  } catch (error) {
+    if (error instanceof UsageError) {
+      io.stderr.write(`error: ${error.message}\nRun "${INSPECT_PROG} --help" for usage.\n`)
+      return EXIT.usage
+    }
+    if (error instanceof InspectUsageError || error instanceof ProfileFileError || error instanceof ScenarioFileError) {
+      io.stderr.write(`error: ${error.message}\n`)
+      return EXIT.usage
+    }
+    if (isMextError(error, "INVALID_ARGUMENT")) {
+      const lines = formatError(error, INSPECT_PROG).trimEnd().split("\n")
+      if (lines.at(-1)?.startsWith("Run ")) lines[lines.length - 1] = `Run "${INSPECT_PROG} show ${error.details.command}" for the input schema.`
+      io.stderr.write(`${lines.join("\n")}\n`)
+      return EXIT.usage
+    }
+    const body = listErrorBody(error)
+    io.stderr.write(json ? formatJson(body) : `error: ${body.code}: ${body.message}\n`)
+    return EXIT.error
+  }
+}
+
+async function run(argv: readonly string[], io: CliIo): Promise<number> {
+  const flags: Flags = { json: false, help: false, confirmed: false, decline: false, raw: false, bail: false }
+  const given = new Set<string>()
+  const positionals: string[] = []
+  /** call 의 <id> 뒤 = 명령어 입력 (mext run 과 같은 플래그). inspect 플래그는 <id> 앞에 둔다 */
+  let inputArgv: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i]!
+    if (tok === "--help" || tok === "-h") {
+      flags.help = true
+      continue
+    }
+    if (!tok.startsWith("--")) {
+      positionals.push(tok)
+      if (positionals[0] === "call" && positionals.length === 2) {
+        inputArgv = argv.slice(i + 1)
+        break
+      }
+      continue
+    }
+    const eq = tok.indexOf("=")
+    const name = tok.slice(2, eq < 0 ? undefined : eq)
+    given.add(name)
+    if ((BOOLEAN_FLAGS as readonly string[]).includes(name) && eq < 0) {
+      flags[name as (typeof BOOLEAN_FLAGS)[number]] = true
+      continue
+    }
+    if (!(VALUE_FLAGS as readonly string[]).includes(name)) throw new UsageError(`unknown flag --${name}`)
+    const value = eq < 0 ? argv[++i] : tok.slice(eq + 1)
+    if (value === undefined || value === "") throw new UsageError(`--${name} requires a value`)
+    if (name === "as") {
+      flags.as = value
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s !== "")
+    } else if (name === "answers") flags.answers = parseAnswers(value)
+    else flags[name as "url" | "profiles" | "save"] = value
+  }
+  const [sub, ...args] = positionals
+  if (sub === undefined || sub === "help") {
+    (flags.help || sub === "help" ? io.stdout : io.stderr).write(inspectHelp())
+    return flags.help || sub === "help" ? EXIT.ok : EXIT.usage
+  }
+  if (flags.help) {
+    io.stdout.write(inspectHelp())
+    return EXIT.ok
+  }
+  const allowed = SUBCOMMAND_FLAGS[sub]
+  if (!allowed) throw new UsageError(`unknown subcommand "${sub}" (commands · show · call · run · profiles)`)
+  for (const name of given) {
+    if (!COMMON_FLAGS.includes(name) && !allowed.includes(name)) throw new UsageError(`--${name} is not a flag of "${INSPECT_PROG} ${sub}"`)
+  }
+
+  const profiles = loadProfiles(io.cwd, { ...(flags.profiles !== undefined ? { file: flags.profiles } : {}), env: io.env })
+  if (sub === "profiles") {
+    if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`)
+    return printProfiles(profiles, io, flags.json)
+  }
+  const target = resolveTarget({ ...(flags.url !== undefined ? { url: flags.url } : {}), env: io.env, cwd: io.cwd })
+  const inspector = createInspector({ url: target.url, profiles, env: io.env })
+  // 이름 확인 (없는 프로필 = 사용법 오류)
+  const names = (flags.as ?? [profiles.default]).map((name) => inspector.profile(name).name)
+  if (names.length === 0) throw new UsageError("--as requires at least one profile name")
+
+  switch (sub) {
+    case "commands": {
+      if (args.length > 1) throw new UsageError(`unexpected argument "${args[1]}"`)
+      return commands(inspector, target, names, args[0], io, flags.json)
+    }
+    case "show": {
+      if (args.length !== 1) throw new UsageError(`usage: ${INSPECT_PROG} show <id>`)
+      return show(inspector, names, args[0]!, io, flags.json)
+    }
+    case "call": {
+      if (args.length !== 1) throw new UsageError(`usage: ${INSPECT_PROG} call [flags] <id> [input flags]`)
+      return call(inspector, names, args[0]!, inputArgv, flags, io)
+    }
+    default: {
+      if (flags.as && flags.as.length > 1) throw new UsageError("--as takes one profile for run (steps name their own profile with \"as\")")
+      return runScenarios(inspector, profiles, args, flags, io)
+    }
+  }
+}
+
+function parseAnswers(text: string): Answers {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    throw new UsageError('--answers must be JSON, e.g. \'{"confirm": true, "form": {"reason": "ok"}}\'')
+  }
+  if (!isRecord(value)) throw new UsageError("--answers must be a JSON object")
+  const out: Answers = {}
+  for (const [key, v] of Object.entries(value)) {
+    if (key === "confirm" || key === "url") {
+      if (typeof v !== "boolean") throw new UsageError(`--answers ${key} must be true or false`)
+      out[key] = v
+    } else if (key === "form") {
+      if (v !== false && !isRecord(v)) throw new UsageError("--answers form must be an object or false")
+      out.form = v
+    } else throw new UsageError(`--answers: unknown key "${key}" (confirm · form · url)`)
+  }
+  return out
+}
+
+/* profiles */
+
+function printProfiles(profiles: ProfileSet, io: CliIo, json: boolean): number {
+  const inspector = createInspector({ url: "http://unused.invalid/mcp", profiles, env: io.env })
+  const views = inspector.profiles()
+  if (json) {
+    io.stdout.write(formatJson({ file: profiles.file ?? null, default: profiles.default, profiles: views }))
+    return EXIT.ok
+  }
+  const source = profiles.file ? shown(io.cwd, profiles.file) : `built-in (no ${INSPECT_DIR}/${PROFILES_FILE})`
+  const rows = views.map((p) => [
+    `${p.default ? "*" : " "} ${p.name}`,
+    p.token ? `${p.token.env} (${p.token.set ? "set" : "not set"})` : "-",
+    p.headers.map((h) => (h.env ? `${h.name}=$${h.env}${h.set ? "" : " (not set)"}` : `${h.name}=${h.value}`)).join(", ") || "-",
+    p.description ?? "",
+  ])
+  io.stdout.write(`Profiles: ${source}\n${table([["  NAME", "TOKEN", "HEADERS", "DESCRIPTION"], ...rows]).join("\n")}\n`)
+  return EXIT.ok
+}
+
+/* commands */
+
+type Listing = { profile: string; ok: true; list: CommandList } | { profile: string; ok: false; error: ErrorBody }
+
+async function listFor(inspector: Inspector, names: readonly string[], namespace: string | undefined): Promise<Listing[]> {
+  const out: Listing[] = []
+  for (const profile of names) {
+    try {
+      const list = await inspector.commands(profile)
+      out.push({ profile, ok: true, list: namespace === undefined ? list : within(list, namespace) })
+    } catch (error) {
+      out.push({ profile, ok: false, error: listErrorBody(error) })
+    }
+  }
+  return out
+}
+
+function within(list: CommandList, namespace: string): CommandList {
+  const inside = (id: string): boolean => id === namespace || id.startsWith(`${namespace}.`)
+  return { ...list, namespaces: list.namespaces.filter((n) => inside(n.id)), commands: list.commands.filter((c) => inside(c.id)) }
+}
+
+async function commands(
+  inspector: Inspector,
+  target: InspectTarget,
+  names: readonly string[],
+  namespace: string | undefined,
+  io: CliIo,
+  json: boolean,
+): Promise<number> {
+  const listings = await listFor(inspector, names, namespace)
+  const failed = listings.some((l) => !l.ok)
+  if (names.length === 1) {
+    const only = listings[0]!
+    if (!only.ok) {
+      io.stderr.write(json ? formatJson(only.error) : `error: ${only.error.code}: ${only.error.message}\n`)
+      return EXIT.error
+    }
+    if (json) {
+      io.stdout.write(formatJson(only.list))
+      return EXIT.ok
+    }
+    io.stdout.write(`${targetLine(target)} · as ${only.profile}\n\n${commandLines(only.list)}`)
+    return EXIT.ok
+  }
+  if (json) {
+    io.stdout.write(formatJson(listings))
+    return failed ? EXIT.error : EXIT.ok
+  }
+  const ids = [...new Set(listings.flatMap((l) => (l.ok ? l.list.commands.map((c) => c.id) : [])))].sort()
+  const rows = ids.map((id) => [id, ...listings.map((l) => (l.ok ? (l.list.commands.some((c) => c.id === id) ? "visible" : "hidden") : l.error.code))])
+  io.stdout.write(`${targetLine(target)}\n\n${table([["", ...names], ...rows]).join("\n")}\n`)
+  for (const l of listings) if (!l.ok) io.stderr.write(`${l.profile}: ${l.error.code}: ${l.error.message}\n`)
+  return failed ? EXIT.error : EXIT.ok
+}
+
+function targetLine(target: InspectTarget): string {
+  return `${target.url}${target.source === "dev" ? " (mext dev)" : ""}`
+}
+
+/** 네임스페이스별 명령어 + 안전성 */
+function commandLines(list: CommandList): string {
+  if (list.commands.length === 0) return "(no commands visible to this profile)\n"
+  const groups = new Map<string, CommandSummary[]>()
+  for (const c of list.commands) {
+    const ns = parentNamespace(c.id)
+    groups.set(ns, [...(groups.get(ns) ?? []), c])
+  }
+  const rows: string[][] = []
+  const heads = new Set<number>()
+  for (const [ns, items] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    heads.add(rows.length)
+    rows.push([ns === "" ? "(root)" : ns, "", list.namespaces.find((n) => n.id === ns)?.description ?? ""])
+    for (const c of items) rows.push([`  ${c.id}`, safetyOf(c).join(", "), c.description])
+  }
+  const lines = table(rows)
+  return `${lines.map((l, i) => (heads.has(i) && i > 0 ? `\n${l}` : l)).join("\n")}\n`
+}
+
+/** 안전성 표시 (mext run --help 의 Safety 줄과 같은 말) */
+export function safetyOf(c: CommandSummary): string[] {
+  const out = [c.readOnly ? "read-only" : "writes"]
+  if (c.destructive) out.push("destructive")
+  if (c.requiresConfirmation) out.push("requires confirmation")
+  else if (c.needsApproval === "conditional") out.push("may require confirmation")
+  return out
+}
+
+/* show */
+
+async function show(inspector: Inspector, names: readonly string[], id: string, io: CliIo, json: boolean): Promise<number> {
+  let info: CommandInfo | undefined
+  const visibleTo: Record<string, boolean> = {}
+  let firstError: unknown
+  for (const profile of names) {
+    try {
+      const found = await inspector.describe(id, profile)
+      info ??= found
+      visibleTo[profile] = true
+    } catch (error) {
+      if (!(error instanceof CallError && error.code === "UNKNOWN_COMMAND") && names.length === 1) throw error
+      firstError ??= error
+      visibleTo[profile] = false
+    }
+  }
+  if (!info) throw firstError
+  if (json) {
+    io.stdout.write(formatJson(names.length === 1 ? info : { ...info, visibleTo }))
+    return EXIT.ok
+  }
+  const safety = safetyOf(info)
+  const rows: string[][] = [
+    ["Safety", safety.join(", ")],
+    ["Approval", info.requiresConfirmation ? "required" : info.needsApproval === "conditional" ? "conditional" : "none"],
+    ["Scopes", info.scopes.join(", ") || "(none)"],
+  ]
+  if (info.aliases.length > 0) rows.push(["Aliases", info.aliases.join(", ")])
+  if (info.tool !== undefined) rows.push(["Tool", info.tool])
+  if (info.task) rows.push(["Task", `ttl ${info.task.ttlMs}ms`])
+  if (info.errors.length > 0) rows.push(["Errors", info.errors.join(", ")])
+  if (names.length > 1) rows.push(["Visible to", names.map((n) => `${n} ${visibleTo[n] ? "yes" : "no"}`).join(" · ")])
+  const out = [`${info.id} — ${info.description}`, "", ...table(rows), "", "Input schema:", indent(JSON.stringify(info.inputSchema, null, 2))]
+  if (info.outputSchema) out.push("", "Output schema:", indent(JSON.stringify(info.outputSchema, null, 2)))
+  if (info.examples.length > 0) out.push("", "Examples:", ...info.examples.map((e) => `  ${JSON.stringify(e)}`))
+  io.stdout.write(`${out.join("\n")}\n`)
+  return EXIT.ok
+}
+
+/* call */
+
+async function call(inspector: Inspector, names: readonly string[], id: string, inputArgv: readonly string[], flags: Flags, io: CliIo): Promise<number> {
+  const parsed = await parseInput(inspector, names, id, inputArgv, io)
+  if (parsed.help) return show(inspector, names, id, io, flags.json || parsed.json)
+  const json = flags.json || parsed.json
+  const confirmed = flags.confirmed || parsed.yes
+  const records: CallRecord[] = []
+  for (const profile of names) {
+    records.push(
+      await inspector.call(id, parsed.input, {
+        profile,
+        ...(confirmed ? { confirmed: true } : {}),
+        ...(flags.answers ? { answers: flags.answers } : {}),
+        ...(flags.decline ? { decline: true } : {}),
+        ...(io.signal ? { signal: io.signal } : {}),
+        onProgress: (update) => {
+          const line = formatProgress({ ...update, progress: update.progress ?? 0 })
+          io.stderr.write(names.length > 1 ? `${profile}: ${line}` : line)
+        },
+      }),
+    )
+  }
+  if (flags.save !== undefined) {
+    const file = resolve(io.cwd, flags.save)
+    let count = 0
+    for (const record of records) {
+      count = appendStep(file, stepFromRecord(record, { ...(flags.answers ? { answers: flags.answers } : {}), ...(flags.decline ? { decline: true } : {}) }))
+    }
+    io.stderr.write(`Saved ${records.length === 1 ? "step" : `${records.length} steps`} to ${shown(io.cwd, file)} (${count} step${count === 1 ? "" : "s"})\n`)
+  }
+  const failed = records.some((r) => !r.ok)
+  if (json) {
+    io.stdout.write(
+      formatJson(
+        records.map((r) => ({
+          profile: r.profile,
+          ...outcomeOf(r),
+          durationMs: r.durationMs,
+          ...(r.task ? { task: r.task } : {}),
+          ...(flags.raw ? { exchanges: r.exchanges } : {}),
+        })),
+      ),
+    )
+    return failed ? EXIT.error : EXIT.ok
+  }
+  const blocks = records.map((r) => {
+    const lines = [recordLine(r)]
+    const body = r.ok ? formatResult(r.value).trimEnd() : JSON.stringify(r.error, null, 2)
+    if (body !== "") lines.push(indent(body))
+    if (flags.raw) {
+      lines.push("  Requests:")
+      for (const x of r.exchanges) {
+        lines.push(`  → ${x.request.method} ${x.request.url}${x.rpc ? ` ${x.rpc}` : ""} (${x.response ? x.response.status : (x.error ?? "no response")}, ${x.durationMs}ms)`)
+        lines.push(indent(JSON.stringify({ request: x.request, response: x.response }, null, 2), 4))
+      }
+    }
+    return lines.join("\n")
+  })
+  io.stdout.write(`${blocks.join("\n\n")}\n`)
+  return failed ? EXIT.error : EXIT.ok
+}
+
+/** 한 줄 요약: ✓ posts.get as editor (12ms) · ✗ posts.publish as agent (8ms) APPROVAL_REQUIRED (human_required) */
+function recordLine(r: CallRecord): string {
+  const head = `${r.ok ? "✓" : "✗"} ${r.command} as ${r.profile} (${r.durationMs}ms)`
+  if (r.ok || !r.error) return head
+  return `${head} ${r.error.code}${typeof r.error.reason === "string" ? ` (${r.error.reason})` : ""}`
+}
+
+/**
+ * <id> 뒤 argv → 입력. 스키마 = 이 명령어가 보이는 첫 프로필의 것 (mext run 과 같은 플래그 해석).
+ * 어느 프로필에도 보이지 않으면 (숨긴 명령어를 호출해 보는 경우) --input-json 만 받는다
+ */
+async function parseInput(
+  inspector: Inspector,
+  names: readonly string[],
+  id: string,
+  argv: readonly string[],
+  io: CliIo,
+): Promise<{ input: Record<string, unknown>; json: boolean; yes: boolean; help: boolean }> {
+  let info: CommandInfo | undefined
+  for (const profile of names) {
+    try {
+      info = await inspector.describe(id, profile)
+      break
+    } catch {
+      // 다음 프로필
+    }
+  }
+  if (info) {
+    const entry = entryFromHelp({ ...info, kind: "command" } as unknown as CommandHelp)
+    const parsed = await parseArgs(entry, argv, { readStdin: () => readAll(io.stdin) })
+    return { input: isRecord(parsed.input) ? parsed.input : {}, json: parsed.json, yes: parsed.yes, help: parsed.help }
+  }
+  const out = { input: {} as Record<string, unknown>, json: false, yes: false, help: false }
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i]!
+    if (tok === "--json") out.json = true
+    else if (tok === "--yes") out.yes = true
+    else if (tok === "--help" || tok === "-h") out.help = true
+    else if (tok === "--input-json" || tok.startsWith("--input-json=")) {
+      const text = tok === "--input-json" ? argv[++i] : tok.slice("--input-json=".length)
+      let value: unknown
+      try {
+        value = JSON.parse(text === "-" ? await readAll(io.stdin) : (text ?? ""))
+      } catch {
+        throw new UsageError("--input-json must be a JSON object")
+      }
+      if (!isRecord(value)) throw new UsageError("--input-json must be a JSON object")
+      out.input = value
+    } else {
+      throw new UsageError(`"${id}" is not visible to ${names.join(", ")}, so its flags are unknown. Pass the input with --input-json '<json>'`)
+    }
+  }
+  return out
+}
+
+/* run */
+
+async function runScenarios(inspector: Inspector, profiles: ProfileSet, paths: readonly string[], flags: Flags, io: CliIo): Promise<number> {
+  const scenarios = scenarioFiles(io.cwd, paths).map((file) => loadScenario(file, profiles))
+  const results: ScenarioResult[] = []
+  for (const scenario of scenarios) {
+    // --as = 시나리오 · 단계가 프로필을 적지 않았을 때의 기본값
+    const effective = scenario.as === undefined && flags.as ? { ...scenario, as: flags.as[0]! } : scenario
+    if (!flags.json) io.stdout.write(`${scenario.name}${scenario.file ? ` (${shown(io.cwd, scenario.file)})` : ""}\n`)
+    const result = await runScenario(inspector, effective, {
+      bail: flags.bail,
+      ...(io.signal ? { signal: io.signal } : {}),
+      onStep: (step) => {
+        if (!flags.json) io.stdout.write(stepLines(step))
+      },
+    })
+    results.push(result)
+    if (!flags.json && result.steps.length < scenario.steps.length) {
+      io.stdout.write(`  (stopped: ${scenario.steps.length - result.steps.length} step(s) not run)\n`)
+    }
+  }
+  const pass = results.every((r) => r.pass)
+  if (flags.json) {
+    io.stdout.write(formatJson({ pass, scenarios: results }))
+    return pass ? EXIT.ok : EXIT.error
+  }
+  const steps = results.flatMap((r) => r.steps)
+  const passed = results.filter((r) => r.pass).length
+  io.stdout.write(
+    `\n${passed}/${results.length} scenario${results.length === 1 ? "" : "s"} passed, ${steps.filter((s) => s.pass).length}/${steps.length} steps passed\n`,
+  )
+  return pass ? EXIT.ok : EXIT.error
+}
+
+function stepLines(step: StepResult): string {
+  const lines = [`  ${step.pass ? "✓" : "✗"} ${step.step}. ${step.name} (as ${step.as}, ${step.durationMs}ms)`]
+  for (const f of step.failures) lines.push(`      ${f.path}: expected ${JSON.stringify(f.expected)}, got ${JSON.stringify(f.actual)}`)
+  const outcome = step.outcome
+  if (!step.pass && outcome && !outcome.ok) lines.push(`      result: ${outcome.error.code}: ${outcome.error.message}`)
+  return `${lines.join("\n")}\n`
+}
+
+/* help */
+
+export function inspectHelp(): string {
+  const lines = [
+    "Inspect a mext server command by command: who (a caller profile) calls what, and what comes back.",
+    "",
+    "Usage:",
+    `  ${INSPECT_PROG} commands [<namespace>]         List commands with safety metadata`,
+    `  ${INSPECT_PROG} show <id>                      One command: safety, approval, scopes, input schema, examples, errors`,
+    `  ${INSPECT_PROG} call [flags] <id> [input]      Call a command (input: --flag value, or --input-json '<json>')`,
+    `  ${INSPECT_PROG} run [<scenario|folder>...]     Run scenario files (default: ${INSPECT_DIR}/scenarios)`,
+    `  ${INSPECT_PROG} profiles                       List caller profiles (values are never printed)`,
+    "",
+    "Server: --url <url>, or MEXT_URL, or the mext dev server running in this project.",
+    `Profiles: ${INSPECT_DIR}/${PROFILES_FILE} names tokens and headers by environment variable, e.g.`,
+    '  { "profiles": { "editor": { "token": { "env": "EDITOR_TOKEN" } }, "anonymous": {} } }',
+    "Without the file there is one profile, default (token from MEXT_TOKEN if set).",
+    "",
+    "Flags:",
+    ...table([
+      ["--url <url>", "MCP endpoint of the server to inspect"],
+      ["--profiles <path>", `Profiles file (default: ${INSPECT_DIR}/${PROFILES_FILE})`],
+      ["--as <a>[,<b>...]", "Caller profile. Several = run the same request as each and compare"],
+      ["--json", "Print JSON"],
+      ["-h, --help", "Show help"],
+    ]).map((l) => `  ${l}`),
+    "",
+    `Flags of call (before <id>; everything after <id> is the command's input):`,
+    ...table([
+      ["--confirmed", "Declare that a human confirmed this call (same as --yes after <id>)"],
+      ["--answers <json>", 'Answers for input requests: {"confirm": true, "form": {…}, "url": true}'],
+      ["--decline", "Decline input and confirmation requests"],
+      ["--save <file>", "Append this call and its observed result to a scenario file"],
+      ["--raw", "Also print the raw requests and responses (secrets redacted)"],
+    ]).map((l) => `  ${l}`),
+    "",
+    "Flags of run:",
+    ...table([["--bail", "Stop a scenario at its first failing step"]]).map((l) => `  ${l}`),
+    "",
+    "Exit code: 0 = every call succeeded / every scenario passed, 1 = an error result or a failed scenario, 2 = usage or file format error.",
+  ]
+  return `${lines.join("\n")}\n`
+}
+
+/** cwd 안 = 상대 경로 · 밖 = 절대 경로 */
+function shown(cwd: string, file: string): string {
+  const rel = relative(cwd, file)
+  return rel === "" || rel.startsWith("..") ? file : rel
+}
+
+function indent(text: string, by = 2): string {
+  const pad = " ".repeat(by)
+  return text
+    .split("\n")
+    .map((l) => (l === "" ? l : `${pad}${l}`))
+    .join("\n")
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}

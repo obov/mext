@@ -1,0 +1,57 @@
+/**
+ * @obov/mext/inspect — inspector 의 프로그램 API (specs/inspector.md). Node.js · Bun 전용 (파일 · 환경변수를 읽는다).
+ * mext inspect CLI 가 쓰는 것과 같은 객체: 호출자 프로필 · Inspector (프로필별 호출 · 호출 기록) · 시나리오.
+ * @obov/mext (.) 와 mext start · 고객 CLI 는 이 entry 를 import 하지 않는다
+ */
+export { createInspector, InspectUsageError, outcomeOf, redactValue, resolveTarget } from "./inspector.ts"
+export type {
+  Answers,
+  CallOutcome,
+  CallRecord,
+  ErrorBody,
+  Exchange,
+  InputRecord,
+  InspectCallOptions,
+  Inspector,
+  InspectorOptions,
+  InspectTarget,
+} from "./inspector.ts"
+export {
+  DEFAULT_PROFILE,
+  DEFAULT_TOKEN_ENV,
+  describeProfiles,
+  findProfile,
+  INSPECT_DIR,
+  loadProfiles,
+  parseProfiles,
+  ProfileFileError,
+  PROFILES_FILE,
+  profilesPath,
+  ProfileUnavailableError,
+  redact,
+  REDACTED,
+  resolveProfile,
+} from "./profiles.ts"
+export type { EnvRef, Profile, ProfileSet, ProfileView, ResolvedProfile } from "./profiles.ts"
+export {
+  appendStep,
+  compare,
+  loadScenario,
+  parseScenario,
+  runScenario,
+  ScenarioFileError,
+  scenarioFiles,
+  SCENARIOS_DIR,
+  stepFromRecord,
+} from "./scenario.ts"
+export type {
+  CallStep,
+  CommandsStep,
+  Expect,
+  Failure,
+  RunScenarioOptions,
+  Scenario,
+  ScenarioResult,
+  ScenarioStep,
+  StepResult,
+} from "./scenario.ts"

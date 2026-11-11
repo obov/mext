@@ -68,7 +68,7 @@ test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
     [],
   )
   assert.ok(paths.every((p) => p === "package.json" || p.startsWith("dist/")), paths.join("\n"))
-  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts"]) assert.ok(paths.includes(p), p)
+  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/inspect/index.js"]) assert.ok(paths.includes(p), p)
 })
 
 test("dist: @obov/mext/client = dist/client/index.js (타입 client, specs/client.md §1)", async () => {
@@ -81,4 +81,40 @@ test("dist: @obov/mext/client = dist/client/index.js (타입 client, specs/clien
   const loaded = JSON.parse(stdout) as { url: string; exports: string[] }
   assert.match(loaded.url, /\/packages\/mext\/dist\/client\/index\.js$/)
   assert.deepEqual(loaded.exports, ["APPROVAL_META_KEY", "CallError", "createClient", "isCallError"])
+})
+
+test("dist: @obov/mext/inspect = dist/inspect/index.js. 기본 entry · mext bin 의 정적 import 그래프에 inspector 코드가 없다 (specs/inspector.md §1)", async () => {
+  await built
+  const script = [
+    "const m = await import(\"@obov/mext/inspect\")",
+    "console.log(JSON.stringify({ url: import.meta.resolve(\"@obov/mext/inspect\"), exports: Object.keys(m).sort() }))",
+  ].join("\n")
+  const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", script], { cwd: example, env: distEnv })
+  const loaded = JSON.parse(stdout) as { url: string; exports: string[] }
+  assert.match(loaded.url, /\/packages\/mext\/dist\/inspect\/index\.js$/)
+  for (const name of ["createInspector", "loadProfiles", "runScenario"]) assert.ok(loaded.exports.includes(name), name)
+
+  // 정적 import 만 따라간다 (import("./inspect.js") = 실행할 때만 읽는다)
+  const dist = join(root, "packages/mext/dist")
+  const reach = (entry: string): string[] => {
+    const seen = new Set<string>()
+    const walk = (file: string): void => {
+      if (seen.has(file)) return
+      seen.add(file)
+      for (const m of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s[^"']*?["'](\.{1,2}\/[^"']+)["']/gm)) walk(join(file, "..", m[1]!))
+    }
+    walk(join(dist, entry))
+    return [...seen].map((f) => f.slice(dist.length + 1))
+  }
+  for (const entry of ["index.js", "start.js", "cli/bin.js", "client/main.js", "client/index.js"]) {
+    const files = reach(entry)
+    assert.ok(files.length > 1, entry)
+    assert.deepEqual(
+      files.filter((f) => f.startsWith("inspect/") || f === "cli/inspect.js"),
+      [],
+      `${entry} imports inspector code`,
+    )
+  }
+  // mext inspect 는 inspector 코드를 읽는다 (같은 방법으로 확인)
+  assert.ok(reach("cli/inspect.js").includes("inspect/inspector.js"))
 })

@@ -1,0 +1,19 @@
+{
+  "name": "게시 승인 흐름",
+  "description": "에이전트는 승인할 수 없고 편집자만 게시한다",
+  "as": "editor",
+  "steps": [
+    { "name": "에이전트에게 승인 명령어가 보이지 않는다", "as": "agent", "commands": { "hidden": ["posts.approve"], "visible": ["posts.get"] } },
+    { "as": "agent", "call": "posts.approve", "input": { "id": "p1" }, "expect": { "error": "UNKNOWN_COMMAND" } },
+    { "call": "posts.create", "input": { "title": "Hello" }, "expect": { "ok": true, "value": { "status": "draft" } }, "save": { "postId": "id" } },
+    { "call": "posts.publish", "input": { "id": "{{postId}}" }, "expect": { "error": { "code": "APPROVAL_REQUIRED", "reason": "unconfirmed" } } },
+    { "as": "agent", "call": "posts.publish", "input": { "id": "{{postId}}" }, "confirmed": true, "expect": { "error": { "code": "APPROVAL_REQUIRED", "reason": "human_required" } } },
+    { "call": "posts.publish", "input": { "id": "{{postId}}" }, "confirmed": true, "expect": { "ok": true, "value": { "status": "published" } } },
+    { "as": "reader", "call": "posts.publish", "input": { "id": "{{postId}}" }, "expect": { "error": { "code": "PERMISSION_DENIED", "reason": "scope" } } },
+    { "as": "intern", "call": "posts.approve", "input": { "id": "{{postId}}" }, "expect": { "error": { "code": "PERMISSION_DENIED", "reason": "authorize" } } },
+    { "call": "reports.build", "answers": { "form": { "format": "csv" } }, "expect": { "value": { "month": "2026-01", "format": "csv" } } },
+    { "call": "reports.build", "expect": { "error": "INPUT_UNAVAILABLE" } },
+    { "as": "plain", "call": "posts.remove", "input": { "id": "{{postId}}" }, "answers": { "confirm": true }, "expect": { "value": { "removed": true } } },
+    { "as": "anonymous", "call": "posts.create", "input": { "title": "x" }, "expect": { "error": { "code": "PERMISSION_DENIED", "reason": "anonymous" } } }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "default": "editor",
+  "profiles": {
+    "anonymous": { "description": "토큰 없음" },
+    "editor": {
+      "description": "사람 편집자 (web)",
+      "token": { "env": "INSPECT_EDITOR_TOKEN" },
+      "headers": { "X-Trace": "t-1", "X-Api-Key": { "env": "INSPECT_EDITOR_KEY" } }
+    },
+    "reader": { "description": "읽기 전용 (web)", "token": { "env": "INSPECT_READER_TOKEN" } },
+    "intern": { "description": "authorize 가 거부하는 사람", "token": { "env": "INSPECT_INTERN_TOKEN" } },
+    "agent": {
+      "description": "에이전트 (mcp)",
+      "token": { "env": "INSPECT_AGENT_TOKEN" },
+      "clientInfo": { "name": "happy-bot", "version": "1.0.0" }
+    },
+    "plain": { "description": "행위자 미지정 (mcp, 확인 = ask)", "token": { "env": "INSPECT_PLAIN_TOKEN" } },
+    "offline": { "description": "환경변수 없음", "token": { "env": "INSPECT_MISSING_TOKEN" } }
+  }
+}
