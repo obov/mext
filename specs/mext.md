@@ -131,6 +131,7 @@ task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조�
 audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
 expose                 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
 authorize              선택. 실행 가드 (input, ctx). true 만 통과, 그 외 반환값 · 예외 = PERMISSION_DENIED (아래 실행 가드)
+needsApproval          선택. 사람의 승인이 필요한 호출. true 또는 조건식 (input, ctx). requiresConfirmation 의 일반형 (아래 승인)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -160,6 +161,7 @@ UNKNOWN_COMMAND     요청 ID · suggested (유사 ID) · usage
 INVALID_ARGUMENT    missing_fields · expected_schema · examples
 UNAUTHENTICATED     토큰 없음 · 잘못된 토큰. CLI 는 login 안내
 PERMISSION_DENIED   필요한 scopes · 보유 scopes · reason (anonymous · read_only · scope · authorize)
+APPROVAL_REQUIRED   사람의 승인 없이 실행할 수 없다. reason (unconfirmed · human_required) (아래 승인)
 ```
 
 핸들러 정의 오류 = `CommandError`
@@ -172,7 +174,7 @@ throw new CommandError("SUBMIT_REJECTED", "2 tasks failed validation", { reasons
 ```text
 응답 본문      { code, message, ...details }. MextError toJSON 과 같은 모양. details 의 code · message 키는 무시
 code           대문자 스네이크 (^[A-Z][A-Z0-9_]*$). mext 예약 code = 생성 시 TypeError
-               예약 = 위 4개 · INPUT_UNAVAILABLE · INPUT_DECLINED · EXECUTION_ERROR · EXECUTION_FAILED · INTERRUPTED · BUILD_ERROR · REMOTE_ERROR
+               예약 = 위 5개 · INPUT_UNAVAILABLE · INPUT_DECLINED · EXECUTION_ERROR · EXECUTION_FAILED · INTERRUPTED · BUILD_ERROR · REMOTE_ERROR
 details        선택. JSON 직렬화 가능한 객체
 전달           MCP = isError + structuredContent.error (HTTP · stdio). CLI --json = 같은 본문. 고객 CLI · mext run --url = 서버 본문 그대로
 CLI            사람용 = "error: <message>", exit code 1. cli.errors 입력 = code · message · details 그대로
@@ -299,7 +301,7 @@ export default defineCommand({
 판정            true 만 통과. 그 외 반환값 (false · undefined · 반환 없음 포함) · 예외 = PERMISSION_DENIED. Promise 가능
                 타입 = boolean | Promise<boolean>. 반환 없는 가드 · boolean | undefined 를 돌려주는 가드 (`return user?.isAdmin`) = 컴파일 오류
 순서            ID 해석 (expose) → scopes · anonymous · split query 검사 → 모듈 import → 입력 검증 → authorize →
-                확인 (requiresConfirmation) → task 생성 (§12.6) → execute
+                승인 (needsApproval · requiresConfirmation) → task 생성 (§12.6) → execute
                 scopes 검사는 그대로 (입력 검증 · 모듈 import 전). authorize 는 그 뒤의 추가 검사이고 scopes 를 대체하지 않는다
 거부 본문       PERMISSION_DENIED { command, reason: "authorize", required_scopes, held_scopes }. message = 고정 문구
                 CommandError 를 던지면 그 message 를 쓴다 (code · details 는 전달하지 않는다)
@@ -310,6 +312,69 @@ task            거부 = task 를 만들지 않고 동기 응답
 감사            denied 1건 (입력 · target · summary 포함, §11.1)
 expose 와 차이  expose = 표면에서 명령어를 없는 것으로 (UNKNOWN_COMMAND). authorize = 보이는 명령어의 호출별 판정 (PERMISSION_DENIED)
 manifest        함수라 manifest · help · tools/list 에 없다. manifestHash 영향 없음
+```
+
+승인 = `needsApproval`.
+
+```ts
+// commands/posts/publish.ts
+export default defineCommand({
+  description: "Publish a reviewed post",
+  input: z.object({ id: z.string() }),
+  needsApproval: true,
+  // needsApproval: (input, ctx) => input.force === true,   // 조건식: 이 호출에 승인이 필요한지
+  async execute({ id }, ctx) { /* … */ },
+})
+```
+
+```ts
+// mext.config.ts
+approval: {
+  surfaces: { web: "client" },   // 표면별 확인 방식. 적지 않은 표면 = "ask". "*" = 적지 않은 표면 전부
+}
+```
+
+```text
+needsApproval   true = 항상 승인 필요. 조건식 (input, ctx) => boolean | Promise<boolean> = false 를 돌려줄 때만 승인 불필요
+                그 외 반환값 · 예외 = 승인 필요 (닫힌 쪽으로). 예외는 onCommandError 로 보고. false · 없음 = 승인 불필요
+requiresConfirmation
+                true = needsApproval: true 와 같다 (이전 이름. 그대로 동작하고 없애지 않는다)
+                둘을 함께 쓰면 하나라도 필요하면 필요. requiresConfirmation: true + 조건식 = 항상 필요 (조건식은 부르지 않는다)
+순서            입력 검증 → authorize → 승인 판정 → 확인 → task 생성 → execute. 조건식의 ctx = execute 와 같은 ctx
+                MRTR 재시도 (§12.4) 마다 다시 판정한다. 부작용 없는 판정만 둔다
+확인 방식       승인이 필요한 호출을 누가 사람에게 확인받는지. 표면마다 한 곳 (approval.surfaces[surface] → ["*"] → "ask")
+  ask           mext 가 ctx.ask confirm 으로 묻는다 (기본. 지금의 requiresConfirmation 동작)
+                로컬 CLI = [y/N] 프롬프트 · --yes, MCP 2026-07-28 = MRTR InputRequiredResult (§6), 물을 수 없는 환경 = INPUT_UNAVAILABLE
+                거절 = INPUT_DECLINED. 요청의 확인 표시는 보지 않는다
+  client        클라이언트가 자기 화면에서 확인받고 (확인 창), 요청에 확인 표시를 실어 보낸다. mext 는 묻지 않는다 (왕복 없음)
+                통과 = 확인 표시 + 서버가 정한 행위자가 human (principal.actor.kind, §4 호출자 맥락)
+                표시 없음 = APPROVAL_REQUIRED (reason unconfirmed). 행위자가 human 아님 (미지정 포함) = APPROVAL_REQUIRED (reason human_required)
+확인 표시       tools/call 요청의 params._meta["dev.mext/approval"] = { "confirmed": true }
+                execute · split · command 노출 모두 같은 위치. 2026-07-28 · 2025-11-25 요청, HTTP · stdio 공통
+                { confirmed: true } 가 아닌 값 = 표시 없음. 다른 키는 무시 (예약)
+                입력 (arguments) 에 싣지 않는다: 입력 스키마 · 감사 입력 · 확인 문구와 섞이지 않는다
+                client 방식 표면에서만 본다. 로컬 실행 (mext run · 로컬 bin) 에는 싣는 자리가 없다 (cli 표면은 ask 로 둔다)
+agent           서버가 정한 행위자가 agent 면 확인 방식과 무관하게 승인할 수 없다 = APPROVAL_REQUIRED (reason human_required)
+                확인 표시를 실어도, ask 의 답 (--yes · MRTR accept) 을 보낼 수 있어도 묻지 않고 거부한다
+                행위자는 auth · localPrincipal 이 정한 값만 (client 신고 값 아님). 행위자 미지정 = ask 표면에서는 지금처럼 묻는다
+위조            확인 표시는 클라이언트가 싣는 값이다. mext 가 보장하는 것 = 도입 프로젝트가 client 방식으로 지정한 표면 +
+                서버 인증이 human 으로 정한 행위자의 요청에서만 인정한다는 것. 그 사람의 자격 증명으로 보낸 요청이 실제로 확인 창을
+                거쳤는지는 보장하지 않는다 (확인 창은 실수 방지. 권한 경계 = auth · scopes · authorize · expose)
+거부 본문       APPROVAL_REQUIRED { command, reason, meta_key? }
+                reason unconfirmed    = client 방식 표면 · 확인 표시 없음. meta_key = "dev.mext/approval" (확인받고 표시를 실어 다시 호출)
+                reason human_required = 이 호출자는 승인할 수 없다 (agent · client 방식 표면의 human 아닌 행위자). 사람이 사람 표면에서 실행
+                CLI exit code 77
+기본            approval 설정 없음 + 행위자가 agent 아님 = 모든 표면 ask = 지금의 requiresConfirmation 동작
+감사            승인 대상 명령어 (needsApproval · requiresConfirmation) 의 이벤트에 approval (§11.1)
+                APPROVAL_REQUIRED · INPUT_DECLINED = denied
+task            승인 통과 후 task 생성. 거부 = 동기 응답
+manifest · help 항상 필요 = requiresConfirmation: true (needsApproval: true 도). 조건식 = needsApproval: "conditional" (선택 필드, schemaVersion 1 유지)
+                help · tools: "command" 의 _meta["dev.mext/command"] · 고객 CLI 내장 manifest 에 같은 값
+                사람용 표시 = "requires confirmation" · "may require confirmation". MCP 표준 annotation 에는 해당 필드가 없어 싣지 않는다
+manifestHash    조건식 명령어만 값이 바뀐다 (needsApproval: "conditional" 을 입력에 포함). 그 외 명령어는 같은 값
+클라이언트      승인이 필요할 수 있는 명령어 = manifest · help 의 requiresConfirmation · needsApproval 로 미리 알거나, APPROVAL_REQUIRED (unconfirmed) 를 받고
+                확인 창 → 확인 표시를 실어 같은 호출을 다시 보낸다. 결과 · 오류 형식은 다른 호출과 같다
+대상            명령어만. 자원 · 프롬프트 · route 는 대상 아님
 ```
 
 CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
@@ -406,7 +471,7 @@ cli: {
 스키마 drift (manifest 와 서버 불일치)
 
 ```text
-manifestHash    명령어 ID · 입력 스키마 · 안전성 메타데이터의 정규화 JSON sha256. 빌드 manifest 에 포함
+manifestHash    명령어 ID · 입력 스키마 · 안전성 메타데이터 (조건부 승인 포함, §4 승인) 의 정규화 JSON sha256. 빌드 manifest 에 포함
                 expose 를 쓰면 호출자에게 보이는 명령어 기준 (§4 표면별 노출)
 서버            server/discover 결과와 모든 tools/call 결과의 _meta["dev.mext/manifestHash"] 로 현재 값 전달
 캐시            ${XDG_CACHE_HOME:-~/.cache}/<bin>/<서버 URL 해시>.json. tools/list · help 결과 + manifestHash + 클라이언트 버전.
@@ -429,7 +494,7 @@ exit code
 0     성공
 1     실행 오류
 2     INVALID_ARGUMENT · UNKNOWN_COMMAND
-77    UNAUTHENTICATED · PERMISSION_DENIED
+77    UNAUTHENTICATED · PERMISSION_DENIED · APPROVAL_REQUIRED
 130   SIGINT
 ```
 
@@ -499,7 +564,8 @@ Origin         존재하고 허용 목록 밖이면 403
 바인딩         기본 127.0.0.1
 권한           readOnly · destructive · scopes 를 서버가 검사. 클라이언트 표시 (annotations) 에 의존하지 않는다
 노출           expose 로 숨긴 표면의 호출 = 없는 명령어 (§4 표면별 노출). 목록 표시에 의존하지 않는다
-확인           requiresConfirmation 명령어는 InputRequiredResult (elicitation) 응답 후 재시도에서만 실행
+확인           승인이 필요한 호출 (needsApproval · requiresConfirmation, §4 승인) 은 ask 방식 표면 = InputRequiredResult (elicitation) 응답 후
+               재시도에서만 실행, client 방식 표면 = 요청 _meta 의 확인 표시 + human 행위자일 때만 실행
 ```
 
 stdio
@@ -572,6 +638,7 @@ dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해
 2025-11-25 이하 요청 (stdio · HTTP) 의 입력 요청 = `INPUT_UNAVAILABLE`. `requiresConfirmation` 명령어는 핸들러를 실행하지 않고,
 `ctx.ask` 는 호출 지점에서 오류가 된다 (그 앞의 핸들러 코드는 실행된다). 입력 요청은 MRTR (2026-07-28 요청 `_meta` 의
 `clientCapabilities.elicitation`) 로만 한다. initialize 의 `capabilities.elicitation` 선언은 쓰지 않고, 서버가 보내는 `elicitation/create` 요청은 없다.
+client 방식 표면 (§4 승인) 의 확인 표시는 입력 요청이 아니므로 2025-11-25 요청에서도 쓸 수 있다.
 오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
 tasks 확장 조건 (§12.6) 이 맞으면 동기 응답 대신 task 로 실행한다.
 
@@ -728,6 +795,11 @@ interface AuditEvent {
   principal: { id: string; kind: "local" | "token" | "anonymous" }
   outcome: "success" | "error" | "denied" | "hidden"
   error?: { code: string; message: string }   // error · denied
+  approval?: {                       // 승인 대상 명령어 (§4 승인) 의 승인 판정까지 간 호출
+    required: boolean                //   이번 호출에 승인이 필요했는지 (조건식 결과)
+    method?: "ask" | "client"        //   required: 그 표면의 확인 방식
+    confirmed?: boolean              //   required: 확인됨 (ask 승인 · client 확인 표시 인정)
+  }
   input?: unknown                    // 검증된 입력 (가림 후)
   target?: AuditTarget
   summary?: string
@@ -747,7 +819,8 @@ interface AuditTarget {              // 종류 · ID 외 값 (버전 해시 등)
               sink 미설정 = 이벤트를 만들지 않는다 (감사 없는 동작과 같다)
 대상          readOnly 가 아닌 명령어. includeReadOnly: true = 전부
 outcome       success = 핸들러 반환 (output 검증 통과)
-              denied  = PERMISSION_DENIED (scopes · anonymous · split query · authorize 가드) · INPUT_DECLINED (확인 · 입력 요청 거절)
+              denied  = PERMISSION_DENIED (scopes · anonymous · split query · authorize 가드) · INPUT_DECLINED (확인 · 입력 요청 거절) ·
+                        APPROVAL_REQUIRED (승인 부족, §4 승인)
               error   = 그 외. CommandError code · EXECUTION_ERROR · INPUT_UNAVAILABLE · INTERRUPTED (ctx.signal 취소 후 예외)
 기록 없음     UNKNOWN_COMMAND (명령어가 정해지지 않는다). expose 로 숨긴 명령어 = 아래 숨긴 명령어
               명령어 입력 검증 실패 INVALID_ARGUMENT (실행 전. 검증되지 않은 입력에는 가림 규칙을 적용할 수 없다)
@@ -759,6 +832,11 @@ target · summary
               명령어 audit.target(input, result) · audit.summary (문자열 또는 (input, result) 함수)
               result = 핸들러 반환값 (output 파싱 후, 타입 unknown). 실패 · 거부 = undefined
               입력 검증 전 거부 = 호출하지 않는다
+approval      승인 대상 명령어 (needsApproval · requiresConfirmation) 만. 누가 · 어느 표면 = 같은 이벤트의 actor · principal · surface
+              승인 불필요 (조건식 false) = { required: false }
+              확인됨 = { required: true, method, confirmed: true }. ask 는 프롬프트 · --yes · MRTR accept 를 구분하지 않는다
+              거부 · 미확인 = confirmed: false (APPROVAL_REQUIRED · INPUT_DECLINED = denied, INPUT_UNAVAILABLE = error 그대로)
+              승인 판정 전에 끝난 호출 (scopes · authorize 거부) · 승인 대상이 아닌 명령어 = 필드 없음
 task          분리 실행 (§12.6) = 실제 종료 시점에 1건 + taskId. tasks/cancel 로 끝난 실행 = error INTERRUPTED
 trace         span 이 있으면 그 traceId · spanId (§11). 없으면 요청 traceparent 의 traceId
 시점          응답 전에 sink 를 await. task = 결과 기록 (completed) 전. hidden = 아래 숨긴 명령어
@@ -996,7 +1074,7 @@ export default defineCommand({
                 handler.js = 요청에 waitUntil 이 있을 때만 (§10)
 생성 조건        task 명령어 + 선언 조건 + 요청 clientCapabilities.extensions["io.modelcontextprotocol/tasks"]
                 하나라도 없으면 동기 실행 (지금과 같음)
-생성 시점        입력 검증 · 권한 검사 (scopes · authorize 가드) · requiresConfirmation 확인 (MRTR) 통과 후. 그 전 실패 = 동기 응답
+생성 시점        입력 검증 · 권한 검사 (scopes · authorize 가드) · 승인 (§4 승인. ask = MRTR 확인) 통과 후. 그 전 실패 = 동기 응답
 응답            CreateTaskResult (resultType "task" · taskId · status working · ttlMs · pollIntervalMs 2000). store 기록 후 응답
 taskId          임의 128비트 base64url. principal 에 묶임. 다른 principal 의 조회 = 없는 task 와 같은 오류 (-32602)
 실행            요청을 받은 프로세스가 응답 후 계속 실행 (HTTP 응답 = application/json)

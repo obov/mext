@@ -1,3 +1,4 @@
+import { approvalConfigProblem, type ApprovalConfig } from "./approval.ts"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -61,6 +62,11 @@ export interface MextConfig {
    * mext 는 저장소에 의존하지 않는다: 저장 · 조회는 sink 가 한다
    */
   audit?: AuditConfig
+  /**
+   * 승인의 표면별 확인 방식 (§4 승인). 없으면 모든 표면 ask (ctx.ask 확인 = requiresConfirmation 의 기존 동작).
+   * surfaces: { web: "client" } = web 표면은 클라이언트가 확인받고 요청에 확인 표시를 싣는다
+   */
+  approval?: ApprovalConfig
 }
 
 /** localPrincipal 함수의 인자 */
@@ -136,7 +142,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "promptsDir", "audit", "types"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "promptsDir", "audit", "approval", "types"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -211,7 +217,7 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
 export function mcpDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
-): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string; state?: MextState; audit?: AuditConfig } {
+): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string; state?: MextState; audit?: AuditConfig; approval?: ApprovalConfig } {
   const mcp = config.mcp
   const secret = resolveSecret(config, env)
   return {
@@ -221,6 +227,7 @@ export function mcpDeclarations(
     ...(secret !== undefined ? { requestStateKey: secret } : {}),
     ...(config.state !== undefined ? { state: config.state } : {}),
     ...(config.audit !== undefined ? { audit: config.audit } : {}),
+    ...(config.approval !== undefined ? { approval: config.approval } : {}),
   }
 }
 
@@ -298,6 +305,10 @@ function validateConfig(value: unknown): MextConfig {
   }
   if (c.audit !== undefined) {
     const problem = auditConfigProblem(c.audit)
+    if (problem !== undefined) fail(problem)
+  }
+  if (c.approval !== undefined) {
+    const problem = approvalConfigProblem(c.approval)
     if (problem !== undefined) fail(problem)
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)

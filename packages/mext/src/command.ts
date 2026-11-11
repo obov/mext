@@ -88,7 +88,16 @@ export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType
   output?: O
   readOnly?: boolean
   destructive?: boolean
+  /** needsApproval: true 와 같다 (이전 이름). 둘 중 하나라도 필요하면 필요 */
   requiresConfirmation?: boolean
+  /**
+   * 사람의 승인이 필요한 호출 (spec §4 승인). true = 항상. 조건식 = false 를 돌려줄 때만 승인 불필요
+   * (그 외 반환값 · 예외 = 승인 필요, 예외는 onCommandError 보고). 입력 검증 · authorize 뒤, execute 전에 판정한다.
+   * 승인이 필요하면 표면의 확인 방식 (mext.config.ts approval.surfaces, 기본 ask) 으로 확인한다:
+   * ask = ctx.ask (CLI 프롬프트 · --yes, MCP MRTR), client = 요청 _meta 의 확인 표시 + human 행위자.
+   * 서버가 agent 로 정한 행위자는 승인할 수 없다 (APPROVAL_REQUIRED). MRTR 재시도마다 다시 판정되므로 부작용 없는 판정만
+   */
+  needsApproval?: boolean | ((input: z.output<I>, ctx: CommandContext) => boolean | Promise<boolean>)
   /** 실행에 필요한 scopes. 전부 보유해야 실행 */
   scopes?: readonly string[]
   examples?: readonly z.input<I>[]
@@ -136,7 +145,13 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown, O ext
   readonly output: O | undefined
   readonly readOnly: boolean
   readonly destructive: boolean
+  /** 항상 승인 필요 (requiresConfirmation: true · needsApproval: true) */
   readonly requiresConfirmation: boolean
+  /**
+   * 승인 조건식 (needsApproval 이 함수일 때만. 항상 필요 = requiresConfirmation). manifest · help = needsApproval: "conditional".
+   * lazy Registry 의 메타데이터 명령어 = 호출할 수 없는 자리 표시 (모듈 로드 후의 명령어에서 부른다)
+   */
+  needsApproval?(input: z.output<I>, ctx: CommandContext): boolean | Promise<boolean>
   readonly scopes: readonly string[]
   readonly examples: readonly z.input<I>[]
   readonly positional: readonly string[]
@@ -187,6 +202,12 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     throw new TypeError("defineCommand: authorize must be a function")
   }
   const authorize = d.authorize
+  if (d.needsApproval !== undefined && typeof d.needsApproval !== "boolean" && typeof d.needsApproval !== "function") {
+    throw new TypeError("defineCommand: needsApproval must be a boolean or a function")
+  }
+  // 항상 필요 = requiresConfirmation (정규형). 조건식은 항상 필요가 아닐 때만 남긴다
+  const alwaysApproval = d.requiresConfirmation === true || d.needsApproval === true
+  const approvalCondition = !alwaysApproval && typeof d.needsApproval === "function" ? d.needsApproval : undefined
   const execute = d.execute
   return Object.freeze({
     [COMMAND]: true as const,
@@ -195,7 +216,14 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     output: d.output,
     readOnly: d.readOnly === true,
     destructive: d.destructive === true,
-    requiresConfirmation: d.requiresConfirmation === true,
+    requiresConfirmation: alwaysApproval,
+    ...(approvalCondition
+      ? {
+          needsApproval(input: z.output<I>, ctx: CommandContext) {
+            return approvalCondition.call(definition, input, ctx)
+          },
+        }
+      : {}),
     scopes: Object.freeze([...(d.scopes ?? [])]),
     examples: Object.freeze([...(d.examples ?? [])]),
     positional: Object.freeze([...(d.positional ?? [])]),

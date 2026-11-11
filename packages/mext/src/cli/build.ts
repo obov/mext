@@ -64,12 +64,12 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   return `${lines.join("\n")}\n`
 }
 
-/** readOnly · destructive · confirm. 아무것도 없으면 write */
+/** readOnly · destructive · confirm (조건식 = confirm?). 아무것도 없으면 write */
 function safetyOf(c: BuildManifestCommand): string {
   const flags = [
     ...(c.readOnly ? ["readOnly"] : []),
     ...(c.destructive ? ["destructive"] : []),
-    ...(c.requiresConfirmation ? ["confirm"] : []),
+    ...(c.requiresConfirmation ? ["confirm"] : c.needsApproval !== undefined ? ["confirm?"] : []),
   ]
   return flags.length === 0 ? "write" : flags.join(" · ")
 }

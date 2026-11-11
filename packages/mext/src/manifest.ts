@@ -17,7 +17,10 @@ export interface ManifestCommand {
   file?: string
   readOnly: boolean
   destructive: boolean
+  /** 항상 승인 필요 (requiresConfirmation: true · needsApproval: true, §4 승인) */
   requiresConfirmation: boolean
+  /** 승인이 조건식 (needsApproval 함수) 일 때만: 호출에 따라 승인이 필요할 수 있다. 없음 = 조건식 아님 */
+  needsApproval?: "conditional"
   scopes: string[]
   positional: string[]
   examples: unknown[]
@@ -59,6 +62,7 @@ export function describeCommand(entry: RegisteredCommand): ManifestCommand {
     examples: [...c.examples],
     inputSchema: entry.inputSchema,
   }
+  if (c.needsApproval !== undefined) out.needsApproval = "conditional"
   if (entry.file !== undefined) out.file = entry.file
   if (entry.outputSchema !== undefined) out.outputSchema = entry.outputSchema
   if (c.task !== undefined) out.task = { ttlMs: c.task.ttlMs }
@@ -153,7 +157,7 @@ export interface BuildManifestRoute {
 
 /**
  * 명령어 계약의 지문: ID · 별칭 · positional · 입력 스키마 · 안전성 메타데이터 (readOnly · destructive ·
- * requiresConfirmation · scopes) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
+ * requiresConfirmation · needsApproval (조건식일 때만) · scopes) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
  * 설명 · examples · outputSchema · task · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
  * extra.resources = 자원 uri (고정 URI · 템플릿 원문, §12.3), extra.prompts = 프롬프트 이름 · args JSON Schema (§12.3).
  * 둘 다 없거나 비면 명령어만의 값과 같다.
@@ -173,6 +177,8 @@ export function manifestHash(
       readOnly: c.readOnly,
       destructive: c.destructive,
       requiresConfirmation: c.requiresConfirmation,
+      // 조건식일 때만 (없으면 속성 생략 = 기존 값과 같다)
+      needsApproval: c.needsApproval,
       scopes: [...c.scopes].sort(),
     }))
   const resources = [...(extra.resources ?? [])].sort()

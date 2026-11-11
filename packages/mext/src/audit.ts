@@ -1,3 +1,4 @@
+import type { ApprovalSignal } from "./approval.ts"
 import { callerOf, type ReportedClient, type Surface } from "./caller.ts"
 import type { Command } from "./command.ts"
 import { isDeclaredError, isMextError } from "./errors.ts"
@@ -59,6 +60,11 @@ export interface AuditEvent {
   outcome: AuditOutcome
   /** error · denied 의 code (MextError · CommandError code · EXECUTION_ERROR · INTERRUPTED) · message */
   error?: { code: string; message: string }
+  /**
+   * 승인 신호 (§4 승인). 승인 대상 명령어 (needsApproval · requiresConfirmation) 의 승인 판정까지 간 호출에만 있다.
+   * 누가 · 어느 표면 = 이 이벤트의 actor · principal · surface
+   */
+  approval?: ApprovalSignal
   /** 검증된 입력 (명령어 audit.input 으로 가린 값). 입력 검증 전 거부 · hidden · 기록을 끈 경우 = 없음 */
   input?: unknown
   target?: AuditTarget
@@ -90,6 +96,8 @@ export interface AuditTrail {
   trace(ids: TraceIds | undefined): void
   /** 분리 실행 (task) */
   task(taskId: string | undefined): void
+  /** 승인 판정 · 확인 결과 (마지막 값이 이벤트에 실린다) */
+  approval(signal: ApprovalSignal): void
   /** 기록하지 않고 끝 (입력 검증 실패 · MRTR 입력 대기 라운드) */
   skip(): void
   /** 종료 → 이벤트 전달 (sink await). aborted = ctx.signal 취소 여부. 거부하지 않는다 */
@@ -113,6 +121,7 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
   let validatedInput: Record<string, unknown> = {}
   let trace: TraceIds | undefined
   let taskId: string | undefined
+  let approval: ApprovalSignal | undefined
   return {
     validated(loaded, value) {
       command = loaded
@@ -129,6 +138,9 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
     task(id) {
       taskId = id
     },
+    approval(signal) {
+      approval = signal
+    },
     skip() {
       done = true
     },
@@ -143,6 +155,7 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
         durationMs: Math.max(0, Math.round(performance.now() - started)),
         ...callerFields(context),
         ..."error" in result ? failure(result.error, aborted) : { outcome: "success" as const },
+        ...(approval ? { approval } : {}),
         ...(input ? { input: input.value } : {}),
       }
       const options = command?.audit
@@ -237,11 +250,11 @@ function defaultOnError(error: unknown): void {
 }
 
 /**
- * 예외 → outcome · error. 거부 = PERMISSION_DENIED · INPUT_DECLINED. 그 외 = error:
+ * 예외 → outcome · error. 거부 = PERMISSION_DENIED · INPUT_DECLINED · APPROVAL_REQUIRED. 그 외 = error:
  * 취소 후 예외 = INTERRUPTED, MextError · CommandError = 그 code, 나머지 = EXECUTION_ERROR (응답과 같은 code · message)
  */
 function failure(error: unknown, aborted: boolean): Pick<AuditEvent, "outcome" | "error"> {
-  if (isMextError(error, "PERMISSION_DENIED") || isMextError(error, "INPUT_DECLINED")) {
+  if (isMextError(error, "PERMISSION_DENIED") || isMextError(error, "INPUT_DECLINED") || isMextError(error, "APPROVAL_REQUIRED")) {
     return { outcome: "denied", error: { code: error.code, message: error.message } }
   }
   if (aborted) return { outcome: "error", error: { code: AUDIT_INTERRUPTED, message: "Cancelled before completion." } }

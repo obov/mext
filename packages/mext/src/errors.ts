@@ -1,3 +1,4 @@
+import { APPROVAL_META_KEY } from "./mcp/constants.ts"
 export type BuildIssueCode =
   | "COMMANDS_DIR_MISSING"
   | "PATH_COLLISION"
@@ -47,6 +48,7 @@ export type MextErrorCode =
   | "PERMISSION_DENIED"
   | "INPUT_UNAVAILABLE"
   | "INPUT_DECLINED"
+  | "APPROVAL_REQUIRED"
 
 export interface ArgumentIssue {
   /** 점 구분 경로. "" = 입력 전체 */
@@ -86,6 +88,17 @@ export interface MextErrorDetails {
     reason: "anonymous" | "read_only" | "scope" | "authorize"
     required_scopes: string[]
     held_scopes: string[]
+  }
+  /**
+   * 사람의 승인 없이 실행할 수 없는 호출 (needsApproval · requiresConfirmation, spec §4 승인). PERMISSION_DENIED 와 달리 사람이 확인하면 실행된다.
+   * unconfirmed = client 방식 표면인데 요청에 확인 표시가 없다 (확인받고 meta_key 에 { confirmed: true } 를 실어 다시 호출).
+   * human_required = 이 호출자는 승인할 수 없다 (행위자가 agent · client 방식 표면에서 human 이 아님). 사람이 사람 표면에서 실행해야 한다
+   */
+  APPROVAL_REQUIRED: {
+    command: string
+    reason: "unconfirmed" | "human_required"
+    /** reason unconfirmed: 확인 표시를 싣는 요청 params._meta 키 ("dev.mext/approval") */
+    meta_key?: string
   }
   /** ctx.ask 를 처리할 수 없는 실행 환경 (TTY 없는 CLI 등) */
   INPUT_UNAVAILABLE: {
@@ -134,6 +147,26 @@ export function inputDeclined(command: string, kind: "confirm" | "input"): MextE
   return new MextError("INPUT_DECLINED", message, { command, kind })
 }
 
+/** 승인 부족 (§4 승인). agent = 서버가 정한 행위자가 agent */
+export function approvalRequired(
+  command: string,
+  reason: MextErrorDetails["APPROVAL_REQUIRED"]["reason"],
+  options: { agent?: boolean } = {},
+): MextError<"APPROVAL_REQUIRED"> {
+  if (reason === "unconfirmed") {
+    const key = APPROVAL_META_KEY
+    return new MextError(
+      "APPROVAL_REQUIRED",
+      `${command} needs approval. Confirm with the person, then call again with _meta["${key}"] = { "confirmed": true }.`,
+      { command, reason, meta_key: key },
+    )
+  }
+  const message = options.agent
+    ? `${command} needs approval from a person. An agent cannot approve it; a person has to run it.`
+    : `${command} needs approval from a person, and this caller is not identified as one.`
+  return new MextError("APPROVAL_REQUIRED", message, { command, reason })
+}
+
 /** mext 가 쓰는 오류 code. CommandError 로 만들 수 없다 */
 export const RESERVED_ERROR_CODES: readonly string[] = [
   "UNKNOWN_COMMAND",
@@ -142,6 +175,7 @@ export const RESERVED_ERROR_CODES: readonly string[] = [
   "PERMISSION_DENIED",
   "INPUT_UNAVAILABLE",
   "INPUT_DECLINED",
+  "APPROVAL_REQUIRED",
   "EXECUTION_ERROR",
   "EXECUTION_FAILED",
   "INTERRUPTED",

@@ -99,6 +99,7 @@ export function renderCommandHelp(entry: RegisteredCommand, options: HelpOptions
   const safety = [c.readOnly ? "read-only" : "writes"]
   if (c.destructive) safety.push("destructive")
   if (c.requiresConfirmation) safety.push("requires confirmation (--yes to approve)")
+  else if (c.needsApproval !== undefined) safety.push("may require confirmation (--yes to approve)")
   if (c.scopes.length > 0) safety.push(`scopes: ${c.scopes.join(", ")}`)
   out.push(`Safety: ${safety.join(", ")}`)
   if (entry.aliases.length > 0) out.push(`Aliases: ${entry.aliases.map(cliPath).join(", ")}`)

@@ -60,6 +60,8 @@ export interface McpStdioOptions {
   taskTiming?: McpCoreOptions["taskTiming"]
   /** 감사 (config.audit, §11.1) */
   audit?: McpCoreOptions["audit"]
+  /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
+  approval?: McpCoreOptions["approval"]
 }
 
 export interface McpStdioServer {
@@ -91,6 +93,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.onerror ? { onerror: options.onerror } : {}),
     ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
+    ...(options.approval ? { approval: options.approval } : {}),
     transport: "stdio",
   })
   const onConnect = options.onConnect
