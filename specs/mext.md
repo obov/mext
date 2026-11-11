@@ -131,7 +131,7 @@ task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조�
 audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
 expose                 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
 authorize              선택. 실행 가드 (input, ctx). true 만 통과, 그 외 반환값 · 예외 = PERMISSION_DENIED (아래 실행 가드)
-needsApproval          미구현: 선택. 사람의 승인이 필요한 호출. true 또는 조건식 (input, ctx). requiresConfirmation 의 일반형 (아래 승인)
+needsApproval          선택. 사람의 승인이 필요한 호출. true 또는 조건식 (input, ctx). requiresConfirmation 의 일반형 (아래 승인)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -161,7 +161,7 @@ UNKNOWN_COMMAND     요청 ID · suggested (유사 ID) · usage
 INVALID_ARGUMENT    missing_fields · expected_schema · examples
 UNAUTHENTICATED     토큰 없음 · 잘못된 토큰. CLI 는 login 안내
 PERMISSION_DENIED   필요한 scopes · 보유 scopes · reason (anonymous · read_only · scope · authorize)
-APPROVAL_REQUIRED   미구현: 사람의 승인 없이 실행할 수 없다. reason (unconfirmed · human_required) (아래 승인)
+APPROVAL_REQUIRED   사람의 승인 없이 실행할 수 없다. reason (unconfirmed · human_required) (아래 승인)
 ```
 
 핸들러 정의 오류 = `CommandError`
@@ -314,7 +314,7 @@ expose 와 차이  expose = 표면에서 명령어를 없는 것으로 (UNKNOWN_
 manifest        함수라 manifest · help · tools/list 에 없다. manifestHash 영향 없음
 ```
 
-승인 = `needsApproval`. 미구현: 이 절 전체
+승인 = `needsApproval`.
 
 ```ts
 // commands/posts/publish.ts
@@ -494,7 +494,7 @@ exit code
 0     성공
 1     실행 오류
 2     INVALID_ARGUMENT · UNKNOWN_COMMAND
-77    UNAUTHENTICATED · PERMISSION_DENIED · APPROVAL_REQUIRED (미구현:)
+77    UNAUTHENTICATED · PERMISSION_DENIED · APPROVAL_REQUIRED
 130   SIGINT
 ```
 
@@ -832,7 +832,7 @@ target · summary
               명령어 audit.target(input, result) · audit.summary (문자열 또는 (input, result) 함수)
               result = 핸들러 반환값 (output 파싱 후, 타입 unknown). 실패 · 거부 = undefined
               입력 검증 전 거부 = 호출하지 않는다
-approval      미구현: 승인 대상 명령어 (needsApproval · requiresConfirmation) 만. 누가 · 어느 표면 = 같은 이벤트의 actor · principal · surface
+approval      승인 대상 명령어 (needsApproval · requiresConfirmation) 만. 누가 · 어느 표면 = 같은 이벤트의 actor · principal · surface
               승인 불필요 (조건식 false) = { required: false }
               확인됨 = { required: true, method, confirmed: true }. ask 는 프롬프트 · --yes · MRTR accept 를 구분하지 않는다
               거부 · 미확인 = confirmed: false (APPROVAL_REQUIRED · INPUT_DECLINED = denied, INPUT_UNAVAILABLE = error 그대로)

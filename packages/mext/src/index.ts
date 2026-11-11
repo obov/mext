@@ -78,10 +78,13 @@ export type { Actor, ActorKind, Principal } from "./principal.ts"
 export { ANY_SURFACE, callerOf, defaultSurface, isExposedOn, surfaceOf } from "./caller.ts"
 export type { BuiltinSurface, Caller, Exposure, ReportedClient, Surface } from "./caller.ts"
 export { exposedRegistry, hasExposure } from "./expose.ts"
+export { approvalModeOf, isApprovalMark } from "./approval.ts"
+export type { ApprovalConfig, ApprovalMode, ApprovalSignal } from "./approval.ts"
 export { auditHidden, startAudit } from "./audit.ts"
 export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, AuditTrail } from "./audit.ts"
 export {
   CommandError,
+  approvalRequired,
   inputDeclined,
   isCommandError,
   isMextError,

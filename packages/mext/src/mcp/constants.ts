@@ -12,5 +12,11 @@ export const MANIFEST_HASH_META_KEY = "dev.mext/manifestHash"
 /** server/discover 결과 _meta 의 도구 노출 방식 (execute · split · command). 원격 CLI 범용 형태가 호출 방식을 고른다 (§12.2) */
 export const TOOLS_META_KEY = "dev.mext/tools"
 
+/**
+ * tools/call 요청 params._meta 의 확인 표시 키 (§4 승인). 값 = { confirmed: true }.
+ * client 방식 표면 (mext.config.ts approval.surfaces) + 서버가 정한 행위자 human 일 때만 인정한다
+ */
+export const APPROVAL_META_KEY = "dev.mext/approval"
+
 /** command 노출 도구의 tools/list _meta: 명령어 메타데이터 (aliases · 안전성 · scopes · positional · examples) */
 export const COMMAND_META_KEY = "dev.mext/command"

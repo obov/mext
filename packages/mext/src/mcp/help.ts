@@ -17,6 +17,8 @@ export interface HelpCommandSummary {
   readOnly: boolean
   destructive: boolean
   requiresConfirmation: boolean
+  /** 승인이 조건식일 때만 (§4 승인) */
+  needsApproval?: "conditional"
   /** split 노출에서 이 명령어를 호출할 도구 (query · mutate). execute 노출에서는 없음 */
   tool?: string
 }
@@ -105,6 +107,7 @@ function commandSummary(entry: RegisteredCommand, options: HelpOptions): HelpCom
     destructive: c.destructive,
     requiresConfirmation: c.requiresConfirmation,
   }
+  if (c.needsApproval !== undefined) out.needsApproval = "conditional"
   const tool = options.toolFor?.(entry)
   if (tool !== undefined) out.tool = tool
   return out
@@ -115,7 +118,8 @@ function commandHelp(entry: RegisteredCommand, options: HelpOptions): CommandHel
   const c = entry.command
   const errors = ["INVALID_ARGUMENT"]
   if (!c.readOnly || c.scopes.length > 0) errors.push("UNAUTHENTICATED", "PERMISSION_DENIED")
-  if (c.requiresConfirmation) errors.push("INPUT_UNAVAILABLE", "INPUT_DECLINED")
+  // 승인 (항상 · 조건식) = ask 방식의 확인 오류. APPROVAL_REQUIRED 는 표면 설정 · 행위자에 따라 승인 명령어 모두에서 가능 (§4 승인)
+  if (c.requiresConfirmation || c.needsApproval !== undefined) errors.push("INPUT_UNAVAILABLE", "INPUT_DECLINED")
   const out: CommandHelp = { kind: "command", ...meta, errors }
   const tool = options.toolFor?.(entry)
   if (tool !== undefined) out.tool = tool
@@ -170,10 +174,11 @@ export function formatHelp(value: Help, call = "execute"): string {
   return lines.join("\n").replace(/^\n+/, "")
 }
 
-function safetyFlags(c: { readOnly: boolean; destructive: boolean; requiresConfirmation: boolean }): string {
+function safetyFlags(c: { readOnly: boolean; destructive: boolean; requiresConfirmation: boolean; needsApproval?: "conditional" }): string {
   const flags: string[] = []
   if (c.readOnly) flags.push("read-only")
   if (c.destructive) flags.push("destructive")
   if (c.requiresConfirmation) flags.push("requires confirmation")
+  else if (c.needsApproval !== undefined) flags.push("may require confirmation")
   return flags.join(", ")
 }

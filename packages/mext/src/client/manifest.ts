@@ -67,6 +67,7 @@ export function manifestFromTools(tools: readonly RemoteTool[]): ClientManifest 
       examples: Array.isArray(meta.examples) ? [...meta.examples] : [],
       inputSchema: tool.inputSchema ?? { type: "object" },
     }
+    if (meta.needsApproval === "conditional") command.needsApproval = "conditional"
     if (isRecord(tool.outputSchema)) command.outputSchema = tool.outputSchema
     if (isRecord(meta.task) && typeof meta.task.ttlMs === "number") command.task = { ttlMs: meta.task.ttlMs }
     commands.push(command)
@@ -123,6 +124,7 @@ function commandSummary(c: ClientManifestCommand): HelpCommandSummary {
     readOnly: c.readOnly,
     destructive: c.destructive,
     requiresConfirmation: c.requiresConfirmation,
+    ...(c.needsApproval !== undefined ? { needsApproval: c.needsApproval } : {}),
   }
 }
 
@@ -130,6 +132,6 @@ function commandSummary(c: ClientManifestCommand): HelpCommandSummary {
 function commandHelp(c: ClientManifestCommand): CommandHelp {
   const errors = ["INVALID_ARGUMENT"]
   if (!c.readOnly || c.scopes.length > 0) errors.push("UNAUTHENTICATED", "PERMISSION_DENIED")
-  if (c.requiresConfirmation) errors.push("INPUT_UNAVAILABLE", "INPUT_DECLINED")
+  if (c.requiresConfirmation || c.needsApproval !== undefined) errors.push("INPUT_UNAVAILABLE", "INPUT_DECLINED")
   return { kind: "command", ...c, errors }
 }

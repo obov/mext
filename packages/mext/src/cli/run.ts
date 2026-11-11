@@ -176,6 +176,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
         instrumentation,
         transport: "local",
         ...(config.audit ? { audit: config.audit } : {}),
+        ...(config.approval ? { approval: config.approval } : {}),
       })
       if (controller.signal.aborted) throw new CliInterrupted()
       io.stdout.write(json ? formatJson(result.value) : formatResult(result.value))

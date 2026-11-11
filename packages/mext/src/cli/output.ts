@@ -22,7 +22,7 @@ export class CliInterrupted extends Error {
 
 /**
  * 오류 → exit code.
- * INVALID_ARGUMENT · UNKNOWN_COMMAND · INPUT_UNAVAILABLE = 2 · UNAUTHENTICATED · PERMISSION_DENIED = 77 · SIGINT = 130 · 그 외 = 1
+ * INVALID_ARGUMENT · UNKNOWN_COMMAND · INPUT_UNAVAILABLE = 2 · UNAUTHENTICATED · PERMISSION_DENIED · APPROVAL_REQUIRED = 77 · SIGINT = 130 · 그 외 = 1
  */
 export function exitCodeOf(error: unknown): number {
   if (error instanceof CliInterrupted) return EXIT.interrupted
@@ -34,6 +34,7 @@ export function exitCodeOf(error: unknown): number {
         return EXIT.usage
       case "UNAUTHENTICATED":
       case "PERMISSION_DENIED":
+      case "APPROVAL_REQUIRED":
         return EXIT.auth
     }
   }

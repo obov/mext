@@ -214,6 +214,8 @@ describe("감사 이벤트 (invoke)", () => {
       ...LOCAL,
       outcome: "denied",
       error: { code: "INPUT_DECLINED", message: "posts.remove was not confirmed and did not run." },
+      // 승인 대상 명령어 (requiresConfirmation) 의 승인 신호 (§4 승인)
+      approval: { required: true, method: "ask", confirmed: false },
       input: { id: "p1" },
       target: { type: "post", id: "p1" },
       summary: "Removed a post",
@@ -393,6 +395,8 @@ describe("감사 이벤트 (invoke)", () => {
 describe("감사 (HTTP · stdio)", () => {
   const TOKENS: Record<string, Principal> = {
     bot: { id: "user_1", kind: "token", scopes: ["*"], actor: { kind: "agent", id: "happy-bot" } },
+    // 행위자를 정하지 않은 주체: ask 방식 확인 (MRTR) 을 쓴다. agent 행위자는 승인할 수 없다 (§4 승인)
+    user: { id: "user_2", kind: "token", scopes: ["*"] },
     reader: { id: "user_reader", kind: "token", scopes: [] },
   }
   const auth = ({ authorization }: { authorization: string | undefined }): Principal =>
@@ -430,7 +434,7 @@ describe("감사 (HTTP · stdio)", () => {
   test("MRTR 확인: 입력 대기 라운드 = 이벤트 없음 → 승인 라운드 success 1건 · 거절 라운드 denied 1건", async () => {
     const { audit, events } = collector()
     await withHttp({ registry, auth, audit }, async (server) => {
-      const elicit = { token: "bot", meta: { [CLIENT_CAPABILITIES_KEY]: { elicitation: {} } } }
+      const elicit = { token: "user", meta: { [CLIENT_CAPABILITIES_KEY]: { elicitation: {} } } }
       const args = { name: "execute", arguments: { command: "posts.remove", args: { id: "p1" } } }
       const first = await result(await rpc(server.url, "tools/call", args, elicit))
       assert.equal(first.resultType, "input_required")
@@ -450,7 +454,7 @@ describe("감사 (HTTP · stdio)", () => {
       ])
 
       // elicitation 미선언 (2025 세대 포함) = INPUT_UNAVAILABLE → error 1건
-      assert.equal(errorOf(await exec(server.url, "posts.remove", { id: "p1" }, { token: "bot" })).code, "INPUT_UNAVAILABLE")
+      assert.equal(errorOf(await exec(server.url, "posts.remove", { id: "p1" }, { token: "user" })).code, "INPUT_UNAVAILABLE")
       assert.deepEqual([events[2]!.outcome, events[2]!.error!.code], ["error", "INPUT_UNAVAILABLE"])
     })
   })

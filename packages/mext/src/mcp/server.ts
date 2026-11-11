@@ -13,6 +13,7 @@ import {
   type ServerContext,
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server"
+import { isApprovalMark, type ApprovalConfig } from "../approval.ts"
 import type { AuditConfig } from "../audit.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
@@ -24,7 +25,7 @@ import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
 import { resourceEntries } from "../resource.ts"
-import { MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
+import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
 import { installCompletionHandler, installPromptHandlers } from "./prompts.ts"
@@ -83,6 +84,8 @@ export interface McpCoreOptions {
   transport?: Transport
   /** 감사 (config.audit, §11.1) */
   audit?: AuditConfig
+  /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
+  approval?: ApprovalConfig
   /**
    * _meta["dev.mext/manifestHash"] 값. 기본 = registry 명령어로 계산 (mext dev = 스캔 결과).
    * mext start = manifest.json 의 manifestHash (같은 함수로 계산한 값)
@@ -317,6 +320,9 @@ async function runTool(
       ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier(ctx) } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
       ...(options.audit ? { audit: options.audit } : {}),
+      ...(options.approval ? { approval: options.approval } : {}),
+      // 요청 _meta 의 확인 표시 (§4 승인). 인정 여부는 invoke 가 표면의 확인 방식 · 행위자로 판정한다
+      confirmed: isApprovalMark((ctx.mcpReq._meta as Record<string, unknown> | undefined)?.[APPROVAL_META_KEY]),
       ...(task ? { detach: task.detach } : {}),
     })
     // task 생성 중 store 예외 = 요청 실패 (-32603, §12.1). McpServer 의 도구 오류 변환을 rethrowStoreErrors 가 건너뛴다

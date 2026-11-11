@@ -1,8 +1,9 @@
 import * as z from "zod"
-import { auditHidden, startAudit, type AuditConfig } from "./audit.ts"
+import { approvalModeOf, type ApprovalConfig } from "./approval.ts"
+import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
 import { callerOf, surfaceOf, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
-import { inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
+import { approvalRequired, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
 import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
@@ -44,13 +45,20 @@ export interface InvokeOptions {
   /** ctx.resourceUpdated (§12.5). 기본 = no-op */
   resourceUpdated?: (uri: string) => Promise<void>
   /**
-   * tasks 확장 (§12.6). 입력 검증 · 권한 · requiresConfirmation 통과 후 execute 직전에 호출.
+   * tasks 확장 (§12.6). 입력 검증 · 권한 · 승인 (§4) 통과 후 execute 직전에 호출.
    * 반환 = 분리 실행: invoke 는 handle 로 바로 resolve, execute 는 반환된 signal · ask · progress 로 계속 실행 후 settle.
    * undefined = 동기 실행 (지금과 같음). span · onCommandError 는 분리 실행 전체를 덮는다
    */
   detach?: (entry: RegisteredCommand) => Promise<DetachedExecution | undefined>
   /** 감사 (config.audit, §11.1). 없음 = 이벤트 없음 */
   audit?: AuditConfig
+  /** 승인의 표면별 확인 방식 (config.approval, §4 승인). 없음 = 모든 표면 ask */
+  approval?: ApprovalConfig
+  /**
+   * 요청에 확인 표시가 실려 있음 (MCP params._meta["dev.mext/approval"] = { confirmed: true }). 클라이언트가 실은 값이다:
+   * client 방식 표면 + 서버가 정한 행위자 human 일 때만 인정한다. 기본 false
+   */
+  confirmed?: boolean
   /**
    * 이 호출이 입력 대기로 끝났는지 (MRTR 라운드: 답 없는 ctx.ask 가 있어 결과를 버리고 InputRequiredResult 를 돌려준다).
    * true = 감사 이벤트 없음 (답을 받아 끝난 라운드가 1건)
@@ -80,8 +88,8 @@ export interface InvokeResult {
 }
 
 /**
- * 어댑터 공통 실행기: ID 해석 (별칭 포함. 주체의 표면에서 숨긴 명령어 = 없는 ID, §4 expose) → 권한 → (lazy 면 모듈 import) → Zod safeParse 1회 → 가드 (authorize, §4) → 확인 (requiresConfirmation) → execute.
- * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · INPUT_UNAVAILABLE · INPUT_DECLINED).
+ * 어댑터 공통 실행기: ID 해석 (별칭 포함. 주체의 표면에서 숨긴 명령어 = 없는 ID, §4 expose) → 권한 → (lazy 면 모듈 import) → Zod safeParse 1회 → 가드 (authorize, §4) → 승인 (needsApproval · requiresConfirmation, §4) → execute.
+ * 실패는 MextError (UNKNOWN_COMMAND · PERMISSION_DENIED · INVALID_ARGUMENT · APPROVAL_REQUIRED · INPUT_UNAVAILABLE · INPUT_DECLINED).
  * 핸들러 예외는 그대로 전파 (instrumentation 있으면 onCommandError 보고 후).
  * instrumentation.otel 있으면 findCommand 뒤 전체를 `mext.command <id>` span 으로 감싼다.
  * options.audit 있으면 호출 1건 = 감사 이벤트 1건 (§11.1. UNKNOWN_COMMAND · 입력 검증 실패 · 입력 대기 라운드 제외).
@@ -132,12 +140,7 @@ export async function invoke(
     ctx.signal.throwIfAborted()
     // 가드 = 로드한 명령어의 authorize (lazy Registry 의 메타데이터 명령어에는 함수가 없다)
     await guard(entry, command, input, ctx, options)
-    if (entry.command.requiresConfirmation) {
-      // 확인은 ctx.ask 경유 (CLI = 프롬프트 · --yes, MCP = MRTR). ask 미주입 = INPUT_UNAVAILABLE
-      const confirmed = await ctx.ask({ kind: "confirm", message: confirmationMessage(entry, input) })
-      if (!confirmed) throw inputDeclined(entry.id, "confirm")
-      ctx.signal.throwIfAborted()
-    }
+    await approve(entry, command, input, ctx, options, trail)
     const detached = await options.detach?.(entry)
     if (detached) {
       signal = detached.signal
@@ -250,6 +253,61 @@ async function guard(
   if (verdict !== true) throw denied(GUARD_DENIED(entry.id))
 }
 
+/**
+ * 승인 (defineCommand needsApproval · requiresConfirmation, §4 승인). 승인이 필요한 호출을 표면의 확인 방식 한 곳에서 확인한다.
+ *   행위자 agent              = 승인 불가 (APPROVAL_REQUIRED human_required). 묻지 않는다
+ *   client 방식 표면          = 요청의 확인 표시 + 행위자 human 일 때만 통과. 묻지 않는다
+ *   ask 방식 표면 (기본)      = ctx.ask confirm (CLI = 프롬프트 · --yes, MCP = MRTR). ask 미주입 = INPUT_UNAVAILABLE. 확인 표시는 보지 않는다
+ * 승인 대상이 아닌 명령어 = 아무것도 하지 않는다
+ */
+async function approve(
+  entry: RegisteredCommand,
+  command: Command,
+  input: z.output<InputSchema>,
+  ctx: CommandContext,
+  options: InvokeOptions,
+  trail: AuditTrail | undefined,
+): Promise<void> {
+  if (!command.requiresConfirmation) {
+    if (!command.needsApproval) return
+    if (!(await approvalNeeded(entry, command, input, ctx, options))) {
+      trail?.approval({ required: false })
+      return
+    }
+  }
+  const method = approvalModeOf(options.approval, ctx.caller.surface)
+  const actor = options.principal.actor?.kind
+  trail?.approval({ required: true, method, confirmed: false })
+  if (actor === "agent" || (method === "client" && actor !== "human")) {
+    throw approvalRequired(entry.id, "human_required", { agent: actor === "agent" })
+  }
+  if (method === "client") {
+    if (options.confirmed !== true) throw approvalRequired(entry.id, "unconfirmed")
+  } else {
+    const confirmed = await ctx.ask({ kind: "confirm", message: confirmationMessage(entry, input) })
+    if (!confirmed) throw inputDeclined(entry.id, "confirm")
+    ctx.signal.throwIfAborted()
+  }
+  trail?.approval({ required: true, method, confirmed: true })
+}
+
+/** needsApproval 조건식. false 만 승인 불필요. 그 외 반환값 · 예외 = 필요 (예외는 onCommandError 보고). 취소 · 입력 대기 중의 예외는 전파 */
+async function approvalNeeded(
+  entry: RegisteredCommand,
+  command: Command,
+  input: z.output<InputSchema>,
+  ctx: CommandContext,
+  options: InvokeOptions,
+): Promise<boolean> {
+  try {
+    return ((await command.needsApproval!(input, ctx)) as unknown) !== false
+  } catch (error) {
+    if (ctx.signal.aborted || options.pendingInput?.()) throw error
+    await reportCommandError(error, entry.id, options, ctx.signal)
+    return true
+  }
+}
+
 const GUARD_DENIED = (id: string): string => `${id} is not permitted for this caller.`
 
 /** Zod safeParse 1회. 실패 = INVALID_ARGUMENT (missing_fields · issues · expected_schema · examples) */
@@ -341,7 +399,7 @@ function assertAskUrl(url: unknown): asserts url is string {
   }
 }
 
-/** requiresConfirmation 확인 문구. 검증된 입력을 포함 (무엇을 승인하는지) */
+/** 승인 확인 문구 (ask 방식). 검증된 입력을 포함 (무엇을 승인하는지) */
 export function confirmationMessage(entry: RegisteredCommand, input: unknown): string {
   let args: string
   try {

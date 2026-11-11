@@ -84,6 +84,8 @@ export interface McpHttpOptions {
   taskExecution?: McpCoreOptions["taskExecution"]
   /** 감사 (config.audit, §11.1) */
   audit?: McpCoreOptions["audit"]
+  /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
+  approval?: McpCoreOptions["approval"]
 }
 
 /** fetch 의 두 번째 인자. waitUntil = 응답 후 실행 유지 (handler.js 플랫폼, tasks §10) */
@@ -147,6 +149,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
     ...(options.taskExecution ? { taskExecution: options.taskExecution } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
+    ...(options.approval ? { approval: options.approval } : {}),
     transport: "http",
   })
   const tasks = options.state?.store !== undefined && hasTaskCommands(options.registry)

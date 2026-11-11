@@ -309,6 +309,8 @@ function metadataCommand(c: BuildManifestCommand): Command {
     readOnly: c.readOnly,
     destructive: c.destructive,
     requiresConfirmation: c.requiresConfirmation,
+    // 조건식 = 메타데이터 표시만 (describeCommand 가 "conditional" 로 싣는다). 판정은 로드한 모듈의 함수로
+    ...(c.needsApproval === "conditional" ? { needsApproval: notLoaded } : {}),
     scopes: Object.freeze([...c.scopes]),
     examples: Object.freeze([...c.examples]) as Command["examples"],
     positional: Object.freeze([...c.positional]),
