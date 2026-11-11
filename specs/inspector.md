@@ -128,12 +128,14 @@ exit code     0 = 호출 성공 (여러 프로필 = 전부 성공) · 시나리�
 위치          <프로젝트>/inspect/scenarios/<이름>.json (권장). mext inspect run 은 경로 · 폴더를 받는다 (폴더 = 그 안의 *.json, 이름 순)
 as            프로필 이름. 단계 > 시나리오 > 프로필 파일의 default. 한 단계 = 프로필 하나
 단계 종류      call      = 명령어 호출. input · confirmed · answers · decline · expect · save
+              agent     = 에이전트에게 지시하고 서버의 감사 이벤트를 비교 (§7)
               commands  = 그 프로필에게 보이는 목록 확인. visible (전부 보여야 한다) · hidden (전부 없어야 한다)
 expect        ok        true = 성공해야 한다 · false = 오류여야 한다
               value     성공 값의 일부. 객체 = 적은 키만 비교 (재귀) · 배열 = 길이와 각 요소 (요소는 같은 규칙) · 그 외 = 같은 값
               error     오류 code 문자열, 또는 오류 본문의 일부 { "code": …, "reason": … } (적은 키만 비교)
               expect 없음 = 실행만 하고 통과 (결과는 기록)
-              미구현: audit = 이 호출의 감사 이벤트 일부 (§6)
+              미구현: audit = 이 호출의 감사 이벤트 목록 (trace ID 가 같은 것, §6) 의 일부 비교. 배열 = 길이와 각 요소. 감사 출처 없음 = 실패 (AUDIT_UNAVAILABLE)
+                      이벤트는 응답 뒤에 올 수 있다: 기대한 수만큼 올 때까지 최대 2초 기다린다
 answers       입력 요청의 답 (client.md §2.2): confirm (true · false) · form (값 객체 · false = 거절) · url (true · false). 종류별로 한 번 적으면 그 종류의 요청마다 쓴다
               적지 않은 종류의 요청 = INPUT_UNAVAILABLE. decline: true = 입력 · 확인 요청을 모두 거절 (INPUT_DECLINED)
 save          { "<변수>": "<값 경로>" }. 성공 값에서 점 구분 경로 (items.0.id) 로 꺼내 이후 단계의 input 에서 {{변수}} 로 쓴다
@@ -231,4 +233,68 @@ Inspector     받은 이벤트를 최근 500건 보관 (auditEvents()) · subscr
 
 ## 7. 에이전트 plugin
 
-미구현: 이 절 전체. 범위 = 다음 계획
+에이전트 (LLM) 가 이 서버를 실제로 어떻게 쓰는지 확인한다. 시나리오의 agent 단계가 에이전트에게 할 일을 말로 지시하고,
+지시 처리가 끝난 뒤 서버에 남은 감사 이벤트 (§6) 를 기대와 비교한다.
+통과 기준 = 서버의 기록이다. 에이전트의 답 · 에이전트 쪽 도구 호출 기록은 표시만 하고 판정에 쓰지 않는다 (에이전트는 하지 않은 일을 했다고 말할 수 있다).
+
+미구현: 이 절 전체
+
+```text
+inspector ─ send (지시) ─► AgentClient (plugin) ─► 에이전트 ─ MCP ─► 대상 서버 ─ 감사 이벤트 (§6) ─► inspector (비교)
+```
+
+```text
+계약          AgentClient = { connect, send, onEvent } (@obov/mext/inspect 의 타입). plugin = 이 객체를 만드는 모듈
+              inspector 는 에이전트 종류 (Happy 봇 · CLI 에이전트 · 그 외) 를 모른다. 에이전트별 연결 방법은 plugin 안에만 있다
+connect       (options?: { signal? }) → Promise<void>. 연결하고 지시를 받을 수 있는지 확인. 실패 = throw (사람이 읽을 이유)
+send          (message: { text }) → Promise<void>. 지시 하나를 보낸다. 전달이 확인되면 끝난다 (에이전트의 일이 끝나기를 기다리지 않는다)
+onEvent       (listener: (event: AgentEvent) => void) → 해제 함수. 에이전트 쪽에서 일어난 일
+                { type: "text", text }                       에이전트가 한 말 (표시 · 기록)
+                { type: "tool", name, input?, output?, ok? }  에이전트 쪽에서 본 도구 호출 (선택. 표시 · 기록)
+                { type: "idle" }                             보낸 지시의 처리를 마쳤다 (더 올 호출이 없다). plugin 이 반드시 알린다
+                { type: "error", message }                   연결 끊김 · 에이전트 실행 실패. 진행 중인 단계 = 실패
+close         선택. () → Promise<void>. 연결 해제
+name          선택. 표시 이름 (결과 · 로그)
+전제          에이전트가 대상 서버를 MCP 서버로 쓰도록 미리 등록돼 있다. plugin 은 등록하지 않는다 (에이전트 설정은 그 에이전트의 사용자가 한다)
+              에이전트의 호출자 = 그 등록에 쓴 토큰이 서버 auth 에서 풀린 값 (surface · actor). inspector 프로필과 무관하다
+              감사 출처가 연결돼 있어야 한다 (§6). 없으면 agent 단계 = 실패 (AUDIT_UNAVAILABLE + 이유)
+비밀 값       plugin 이 쓰는 토큰 · 키 = 환경변수 이름 · 파일 경로로 받는다. inspector 출력 · 기록에 싣지 않는다 (§2 출력과 같은 규칙)
+```
+
+시나리오의 agent 단계 (§4):
+
+```json
+{
+  "name": "에이전트는 게시하지 못한다",
+  "steps": [
+    { "as": "editor", "call": "posts.create", "input": { "title": "Hello" }, "save": { "postId": "id" } },
+    {
+      "agent": "Publish the post {{postId}}.",
+      "from": { "actor": { "kind": "agent" } },
+      "expect": {
+        "audit": [{ "command": "posts.publish", "outcome": "denied", "error": { "code": "APPROVAL_REQUIRED" } }],
+        "none": [{ "command": "posts.publish", "outcome": "success" }, { "command": "posts.remove" }]
+      }
+    },
+    { "as": "editor", "call": "posts.get", "input": { "id": "{{postId}}" }, "expect": { "value": { "status": "draft" } } }
+  ]
+}
+```
+
+```text
+agent         지시문. {{변수}} 치환 (§4). 적은 그대로 send 한다 (inspector 가 덧붙이는 말 없음)
+from          이 에이전트의 호출을 가려내는 조건 = 이벤트의 일부 (적은 키만 비교). 생략 = inspector 자신의 호출 (trace ID 로 구분, §6) 이 아닌 모든 이벤트
+관찰 구간      send 직전 ~ idle 이벤트 (+ 늦게 오는 감사 이벤트를 기다리는 500ms)
+timeoutMs     기본 120000. 그 안에 idle 이 없음 = 실패 (path: "agent", expected: "idle", actual: "timeout"). error 이벤트 = 실패 (actual: 메시지)
+expect.audit  기대 이벤트 목록 (각 항목 = 이벤트의 일부). 관찰한 이벤트에서 순서대로 찾는다 (사이에 다른 이벤트가 있어도 된다)
+              못 찾은 항목 = 실패 (path: "audit.<n>", actual = 같은 명령어의 관찰 이벤트 요약, 없으면 [])
+expect.none   있으면 안 되는 이벤트 (일부 비교). 맞는 이벤트가 있음 = 실패 (path: "none.<n>", actual = 그 이벤트 요약)
+결과          outcome = { ok, events: 관찰한 이벤트, messages: 에이전트가 한 말, tools: 에이전트 쪽 도구 호출 }. 단계의 as = "agent"
+연결          agent 단계가 있는 시나리오의 첫 agent 단계 전에 connect 한 번, 실행이 끝나면 close
+              AgentClient 없이 agent 단계를 만남 = 그 단계 실패 (AGENT_UNAVAILABLE)
+CLI           mext inspect run --agent <모듈 경로> [경로…]. 모듈의 default export = AgentClient, 또는 그것을 만드는 함수
+              ({ cwd, env }) → AgentClient | Promise<AgentClient>. agent 단계가 있는데 --agent 가 없음 = 사용법 오류 (exit 2)
+프로그램 API  runScenario(inspector, scenario, { agent }) (@obov/mext/inspect)
+미구현: 웹 UI 에서 agent 단계 실행 (CLI · 프로그램 API 만)
+미구현: Happy 봇 plugin (조사 · 설계 보고 뒤 결정)
+```
