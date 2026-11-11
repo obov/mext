@@ -130,7 +130,7 @@ readOnly · destructive · requiresConfirmation · scopes   안전성 메타데�
 task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
 audit                  선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
 expose                 선택. 표면별 노출. 기본 = 모든 표면 (아래 표면별 노출)
-authorize              선택. 실행 가드 (input, ctx). false · 예외 = PERMISSION_DENIED (아래 실행 가드)
+authorize              선택. 실행 가드 (input, ctx). true 만 통과, 그 외 반환값 · 예외 = PERMISSION_DENIED (아래 실행 가드)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -267,7 +267,7 @@ export default defineCommand({
                 UNKNOWN_COMMAND 의 suggested 에 없고, 호출 = UNKNOWN_COMMAND (없는 ID 와 같은 본문). 별칭도 같다
                 숨긴 명령어만 남은 네임스페이스도 없다. tools: "command" = 등록되지 않은 도구 (없는 도구와 같은 오류)
 강제            invoke 가 판정한다 (모든 어댑터, execute · split · command). 목록에서 빼는 것은 표시이고 호출 거부가 강제다
-감사            숨긴 명령어 호출 = UNKNOWN_COMMAND 와 같으므로 이벤트 없음 (§11.1)
+감사            숨긴 명령어 호출 = UNKNOWN_COMMAND 와 같으므로 기본은 이벤트 없음. audit.includeHidden = outcome hidden 1건 (§11.1)
 캐시 힌트       expose 를 쓰는 명령어가 하나라도 있으면 tools/list · server/discover = cacheScope private (호출자별 결과). 없으면 public
                 private 은 "이 서버가 expose 를 쓴다" 는 사실만 드러낸다 (어떤 명령어인지는 드러나지 않는다)
 task            tasks 확장 선언 · tasks/* 메서드 · tools/call 응답 형식 (§12.6) = 그 호출자에게 보이는 task 명령어가 있을 때만
@@ -296,7 +296,9 @@ export default defineCommand({
 
 ```text
 인자            input = 입력 검증을 통과한 값. ctx = execute 가 받는 것과 같은 ctx (caller · principal · app · signal)
-판정            true · undefined (반환 없음) = 통과. 그 외 반환값 (false 포함) · 예외 = PERMISSION_DENIED. Promise 가능
+판정            true 만 통과. 그 외 반환값 (false · undefined · 반환 없음 포함) · 예외 = PERMISSION_DENIED. Promise 가능
+                타입 = boolean | Promise<boolean>. 반환 없는 가드 · boolean | undefined 를 돌려주는 가드 (`return user?.isAdmin`) = 컴파일 오류
+                미구현: 지금 = undefined 도 통과, 타입 boolean | void
 순서            ID 해석 (expose) → scopes · anonymous · split query 검사 → 모듈 import → 입력 검증 → authorize →
                 확인 (requiresConfirmation) → task 생성 (§12.6) → execute
                 scopes 검사는 그대로 (입력 검증 · 모듈 import 전). authorize 는 그 뒤의 추가 검사이고 scopes 를 대체하지 않는다
@@ -568,6 +570,9 @@ command            명령어 1개 = 도구 1개. 도구별 inputSchema · output
 dispatcher 도구의 `command` 인자에 `x-mcp-header: "Command"` 를 지정해 `Mcp-Param-Command` 헤더로 복사한다.
 
 2025-11-25 이하 클라이언트 요청은 SDK `isLegacyRequest` 로 판별해 stateless 로 응답한다.
+2025-11-25 이하 요청 (stdio · HTTP) 의 입력 요청 = `INPUT_UNAVAILABLE`. `requiresConfirmation` 명령어는 핸들러를 실행하지 않고,
+`ctx.ask` 는 호출 지점에서 오류가 된다 (그 앞의 핸들러 코드는 실행된다). 입력 요청은 MRTR (2026-07-28 요청 `_meta` 의
+`clientCapabilities.elicitation`) 로만 한다. initialize 의 `capabilities.elicitation` 선언은 쓰지 않고, 서버가 보내는 `elicitation/create` 요청은 없다.
 오래 걸리는 명령어는 progress 알림을 주기적으로 보내 클라이언트 타임아웃 (TS SDK 60초) 을 넘기지 않는다.
 tasks 확장 조건 (§12.6) 이 맞으면 동기 응답 대신 task 로 실행한다.
 
@@ -691,6 +696,7 @@ mext 는 저장소에 의존하지 않는다 (저장 · 조회 = 도입 프로�
 audit: {
   sink: async (event) => { await db.insert("audit_log", event) },   // 필수
   includeReadOnly: false,   // 선택. 기본 false = readOnly 명령어는 기록하지 않는다
+  includeHidden: false,     // 선택. true = expose (§4) 로 숨긴 명령어의 호출 시도를 outcome "hidden" 으로 기록
   input: true,              // 선택. false = 입력을 기록하지 않는다
   onerror: (error) => {},   // 선택. sink · target · summary · input 함수의 예외 보고. 기본 stderr 1줄
 }
@@ -721,7 +727,7 @@ interface AuditEvent {
   actor?: Actor
   client?: ReportedClient            // 자가 신고
   principal: { id: string; kind: "local" | "token" | "anonymous" }
-  outcome: "success" | "error" | "denied"
+  outcome: "success" | "error" | "denied" | "hidden"
   error?: { code: string; message: string }   // error · denied
   input?: unknown                    // 검증된 입력 (가림 후)
   target?: AuditTarget
@@ -744,7 +750,7 @@ interface AuditTarget {              // 종류 · ID 외 값 (버전 해시 등)
 outcome       success = 핸들러 반환 (output 검증 통과)
               denied  = PERMISSION_DENIED (scopes · anonymous · split query · authorize 가드) · INPUT_DECLINED (확인 · 입력 요청 거절)
               error   = 그 외. CommandError code · EXECUTION_ERROR · INPUT_UNAVAILABLE · INTERRUPTED (ctx.signal 취소 후 예외)
-기록 없음     UNKNOWN_COMMAND (명령어가 정해지지 않는다)
+기록 없음     UNKNOWN_COMMAND (명령어가 정해지지 않는다). expose 로 숨긴 명령어 = 아래 숨긴 명령어
               명령어 입력 검증 실패 INVALID_ARGUMENT (실행 전. 검증되지 않은 입력에는 가림 규칙을 적용할 수 없다)
               dispatcher 인자 오류 · help
               MRTR 입력 대기 라운드 (InputRequiredResult). 답을 받아 끝난 라운드가 1건
@@ -756,11 +762,24 @@ target · summary
               입력 검증 전 거부 = 호출하지 않는다
 task          분리 실행 (§12.6) = 실제 종료 시점에 1건 + taskId. tasks/cancel 로 끝난 실행 = error INTERRUPTED
 trace         span 이 있으면 그 traceId · spanId (§11). 없으면 요청 traceparent 의 traceId
-시점          응답 전에 sink 를 await. task = 결과 기록 (completed) 전
+시점          응답 전에 sink 를 await. task = 결과 기록 (completed) 전. hidden = 아래 숨긴 명령어
+숨긴 명령어   미구현: includeHidden: true = expose 로 숨긴 명령어를 그 표면에서 호출하려 한 시도 1건. outcome hidden (denied 와 구분)
+              필드 = command (정식 ID. 별칭으로 불러도) · readOnly · at · durationMs 0 · surface · transport · actor · client · principal ·
+              traceId (요청 traceparent). input · error · target · summary 없음 (검증 전 입력에는 가림 규칙을 적용할 수 없다)
+              readOnly 명령어도 기록 (includeReadOnly 와 무관). 실제로 없는 ID · help 의 대상 조회 = 기록 없음
+              응답 = 기록 여부와 무관하게 없는 명령어와 같다 (본문 · 형식). 응답 시간으로도 드러나지 않게 MCP 어댑터는 sink 호출을
+              응답 처리 뒤로 미루고 기다리지 않는다 (handler.js = 요청의 waitUntil 에 넘긴다). mext run · 로컬 bin = 종료 전에 await
+              기록 지점 = invoke (execute · split 도구, stdio 포함) · HTTP 어댑터 (tools: "command" 의 tools/call) · mext run 의 경로 해석
+              제약: tools: "command" + stdio = 기록 없음. SDK 가 등록되지 않은 도구를 mext 코드 호출 없이 거부한다
+              (HTTP 는 mext 어댑터가 요청 본문을 SDK 에 넘기기 전에 본다. stdio 는 SDK 가 직접 읽는다)
+              includeHidden 없음 = 숨긴 명령어를 찾지 않는다 (지금과 같은 동작 · 비용)
 예외          sink · target · summary · input 함수의 예외 = onerror (기본 stderr 1줄), 응답 불변 (onCommandError 와 같은 원칙)
               input 함수 예외 = 입력 없이 기록 (가리지 않은 값으로 대체하지 않는다)
 제외          토큰 원문 · claims · scopes · 핸들러 반환값
-미결:         sink 예외 시 응답을 실패로 바꿀지. 지금 = 응답 불변
+sink 실패     응답을 바꾸지 않는다 (결정). sink 예외는 onerror 로 받는다 (기본 stderr 1줄). 재시도 · 대체 저장 · 알림은 sink · onerror 안에서
+              도입 프로젝트가 한다
+기록 보장     mext 감사 = 실행 후 기록 (핸들러가 끝난 뒤 sink 호출). sink 가 실패하면 실행은 됐고 기록만 없다
+              기록이 반드시 남아야 하는 action 은 도입 프로젝트가 핸들러 안에서 자체 저장소에 먼저 기록한다 (실행 전 기록 · 같은 트랜잭션)
 ```
 
 ## 12. 상태 · MCP 확장 기능
