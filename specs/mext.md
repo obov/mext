@@ -140,7 +140,7 @@ aliases                선택. 별칭
 
 ```text
 ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에서 추출 (CLI 원격 실행 · MCP 동일). CLI 로컬 실행 · MCP stdio = kind local
-ctx.caller       미구현: 호출자 맥락. 표면 · 행위자 · client (아래 호출자 맥락)
+ctx.caller       호출자 맥락. 표면 · 행위자 · client (아래 호출자 맥락)
 ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (CLI 는 SIGINT 에서 스트림을 닫는다), CLI 로컬 = SIGINT, MCP stdio = notifications/cancelled
 ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
@@ -185,8 +185,8 @@ interface Principal {
   kind: "local" | "token" | "anonymous"
   scopes: string[]                   // "*" = 전체
   claims?: Record<string, unknown>   // 검증된 토큰 내용. 토큰 원문은 포함하지 않는다
-  actor?: Actor                      // 미구현: 행위자. 없음 = 미확정 (아래 호출자 맥락)
-  surface?: string                   // 미구현: 논리 표면. 없음 = 어댑터 기본 (아래 호출자 맥락)
+  actor?: Actor                      // 행위자. 없음 = 미확정 (아래 호출자 맥락)
+  surface?: string                   // 논리 표면. 없음 = 어댑터 기본 (아래 호출자 맥락)
 }
 ```
 
@@ -197,7 +197,7 @@ HTTP · CLI 원격    mext.config.ts 의 auth 함수가 요청마다 Authorizati
 로컬 · stdio       { id: "local:<OS 사용자>", kind: "local", scopes: ["*"] }. mext.config.ts 로 변경 가능
 ```
 
-호출자 맥락 = `ctx.caller`. 미구현: 이 절 전체 (`auth` · `localPrincipal` 인자 포함)
+호출자 맥락 = `ctx.caller`
 
 ```ts
 interface Caller {

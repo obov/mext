@@ -4,8 +4,8 @@ import { pathToFileURL } from "node:url"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import type { MextApp } from "./command.ts"
 import { isSegment } from "./ids.ts"
-import type { OAuthResourceOptions } from "./mcp/http.ts"
-import { localPrincipal, type Principal } from "./principal.ts"
+import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
+import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
 import { stateProblem, type MextState } from "./state.ts"
 
 /** mext.config.ts 의 default export */
@@ -18,15 +18,22 @@ export interface MextConfig {
   promptsDir?: string
   /** ctx.app 팩토리. 실행 프로세스당 1회 */
   app?: () => MextApp | Promise<MextApp>
-  /** HTTP 전용. 요청마다 Authorization 헤더로 주체 생성. 잘못된 토큰 = unauthenticated() throw */
-  auth?: (req: { authorization: string | undefined }) => Principal | Promise<Principal>
+  /**
+   * HTTP 전용. 요청마다 주체 생성. 잘못된 토큰 = unauthenticated() throw.
+   * req = { authorization, headers, surface, client } (McpAuthRequest). client 는 자가 신고 값 (판정 근거 아님).
+   * 반환 Principal 의 actor · surface 가 ctx.caller 의 행위자 · 논리 표면을 정한다 (spec §4)
+   */
+  auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
   /** MCP 노출 방식. 기본 "execute". command = 명령어별 도구 (§12.2) */
   tools?: "execute" | "split" | "command"
   server?: { host?: string; port?: number; allowedOrigins?: string[] }
   /** HTTP 전용. OAuth 보호 자원 메타데이터 (인가 서버 위치). mext login · MCP 클라이언트의 discovery */
   oauth?: OAuthResourceOptions
-  /** 로컬 실행 (mext run · stdio) 주체. 기본 localPrincipal() */
-  localPrincipal?: Principal | (() => Principal | Promise<Principal>)
+  /**
+   * 로컬 실행 (mext run · 로컬 bin · stdio) 주체. 기본 localPrincipal().
+   * 함수 인자 surface = 어댑터 기본 표면 (mext run · 로컬 bin = "cli", stdio = "stdio"): 표면별로 actor 를 다르게 정할 수 있다
+   */
+  localPrincipal?: Principal | ((req: LocalPrincipalRequest) => Principal | Promise<Principal>)
   /** 고객 CLI (mext build → .mext/cli/). 없으면 고객 CLI 를 만들지 않는다 */
   cli?: CliConfig
   /** MCP 서버 선언 (serverInfo.name · instructions · capabilities) · stdio 서버 발신 알림 (§6) */
@@ -43,6 +50,12 @@ export interface MextConfig {
   state?: MextState
   /** HTTP 경로 폴더 (§12.4). 설정 파일 위치 (cwd) 기준. 기본 "routes". 폴더 없음 = route 없음 */
   routesDir?: string
+}
+
+/** localPrincipal 함수의 인자 */
+export interface LocalPrincipalRequest {
+  /** 어댑터 기본 표면. mext run · 로컬 bin = "cli", stdio (mext dev --stdio · mext start --stdio · <bin> mcp serve) = "stdio" */
+  surface: "cli" | "stdio"
 }
 
 /** mext.config.ts 의 mcp (§6 서버 선언 · 서버 발신 알림) */
@@ -158,11 +171,17 @@ export function resolveRoutesDir(cwd: string, config: MextConfig): string {
   return resolve(cwd, config.routesDir ?? "routes")
 }
 
-/** 로컬 실행 주체: config.localPrincipal (값 · 함수) 또는 localPrincipal() */
-export async function resolveLocalPrincipal(config: MextConfig): Promise<Principal> {
+/**
+ * 로컬 실행 주체: config.localPrincipal (값 · 함수) 또는 localPrincipal().
+ * surface = 어댑터 기본 표면 (함수 인자). 함수 결과의 actor · surface 형식 오류 = TypeError
+ */
+export async function resolveLocalPrincipal(config: MextConfig, surface: LocalPrincipalRequest["surface"] = "cli"): Promise<Principal> {
   const p = config.localPrincipal
   if (p === undefined) return localPrincipal()
-  return typeof p === "function" ? await p() : p
+  if (typeof p !== "function") return p
+  const principal = await p({ surface })
+  assertCallerFields(principal, "localPrincipal")
+  return principal
 }
 
 /**
@@ -340,6 +359,7 @@ function isPrincipal(value: unknown): value is Principal {
     p !== null &&
     typeof p.id === "string" &&
     (p.kind === "local" || p.kind === "token" || p.kind === "anonymous") &&
-    Array.isArray(p.scopes)
+    Array.isArray(p.scopes) &&
+    callerFieldsProblem(p) === undefined
   )
 }

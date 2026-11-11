@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import {
   CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
   McpServer,
   ProtocolError,
   ProtocolErrorCode,
@@ -12,6 +13,7 @@ import {
   type ServerContext,
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server"
+import { reportedClient, type ReportedClient } from "../caller.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
 import type { McpCapabilities } from "../config.ts"
 import type { Instrumentation, Transport } from "../instrumentation.ts"
@@ -172,7 +174,11 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
           annotations: tool.annotations,
           ...(tool._meta ? { _meta: tool._meta } : {}),
         },
-        async (args, ctx) => withMeta(await runTool(options, tools, tool, args, ctx, principal, getApp, signer, resourceUpdated, taskCreation), meta),
+        async (args, ctx) => {
+          // 자가 신고 clientInfo: 2026-07-28 = 요청 _meta, 2025 stdio = initialize (HTTP 2025 = 요청별 인스턴스라 없음)
+          const client = reportedClient(requestEnvelope(ctx)?.[CLIENT_INFO_META_KEY]) ?? reportedClient(server.server.getClientVersion())
+          return withMeta(await runTool(options, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation), meta)
+        },
       )
     }
     return server
@@ -244,6 +250,7 @@ async function runTool(
   args: unknown,
   ctx: ServerContext,
   principal: Principal,
+  client: ReportedClient | undefined,
   getApp: () => Promise<MextApp>,
   signer: RequestStateSigner,
   resourceUpdated: (uri: string) => Promise<void>,
@@ -264,6 +271,7 @@ async function runTool(
         : undefined
     const result = await callDispatcher(options.registry, tool, args, {
       principal,
+      ...(client ? { client } : {}),
       signal: ctx.mcpReq.signal,
       ...(progress ? { progress: progress.report } : {}),
       app,
@@ -282,10 +290,14 @@ async function runTool(
   }
 }
 
+/** 요청 _meta envelope (SDK 가 분리). 2025 레거시 = 없음 */
+function requestEnvelope(ctx: ServerContext): Record<string, unknown> | undefined {
+  return ctx.mcpReq.envelope as Record<string, unknown> | undefined
+}
+
 /** 요청 _meta 의 clientCapabilities (2025 레거시 = envelope 없음 → undefined) */
 function clientCapabilities(ctx: ServerContext): Record<string, unknown> | undefined {
-  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined
-  return envelope?.[CLIENT_CAPABILITIES_META_KEY] as Record<string, unknown> | undefined
+  return requestEnvelope(ctx)?.[CLIENT_CAPABILITIES_META_KEY] as Record<string, unknown> | undefined
 }
 
 /** 요청의 MRTR 입력: elicitation (form · url) 선언 · inputResponses · requestState (SDK 가 params 에서 분리) */

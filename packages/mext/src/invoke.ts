@@ -1,4 +1,5 @@
 import * as z from "zod"
+import { callerOf, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { inputDeclined, MextError, type ArgumentIssue } from "./errors.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
@@ -27,8 +28,10 @@ export interface InvokeOptions {
   readOnly?: boolean
   /** loadInstrumentation 결과. onCommandError · mext.command span. 기본 = 없음 */
   instrumentation?: Instrumentation
-  /** 실행 어댑터 (onCommandError · span 속성). 기본 "local" */
+  /** 실행 어댑터 (onCommandError · span 속성 · ctx.caller.transport · 기본 표면). 기본 "local" */
   transport?: Transport
+  /** 클라이언트가 신고한 clientInfo (ctx.caller.client). 자가 신고 값. 기본 = 없음 */
+  client?: ReportedClient
   /** W3C trace context carrier (MCP params._meta 의 traceparent · tracestate). span 의 부모 */
   traceContext?: Record<string, unknown>
   /** ctx.resourceUpdated (§12.5). 기본 = no-op */
@@ -205,6 +208,7 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions):
   }
   return {
     principal: options.principal,
+    caller: callerOf(options.principal, options.transport ?? "local", options.client),
     signal: options.signal ?? new AbortController().signal,
     progress: options.progress ?? (() => {}),
     ask: ask as Ask,

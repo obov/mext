@@ -135,7 +135,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
       return emitError(io, { body: errorJson(error), text, exitCode: EXIT.usage, json: false }, formatter)
     }
 
-    const principal = await resolveLocalPrincipal(config)
+    const principal = await resolveLocalPrincipal(config, "cli")
     authorize(entry, principal) // 권한 → 입력 검증 순서 (invoke 와 같음)
     const parsed = await parseArgs(entry, rest.slice(consumed), { readStdin: () => readAll(io.stdin) })
     const yes = lead.yes || parsed.yes

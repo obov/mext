@@ -1,4 +1,5 @@
 import type * as z from "zod"
+import type { Caller } from "./caller.ts"
 import type { Principal } from "./principal.ts"
 
 /**
@@ -43,6 +44,11 @@ export interface Ask {
 
 export interface CommandContext {
   principal: Principal
+  /**
+   * 호출자 맥락 (spec §4): 표면 (surface · transport) · 행위자 (actor) · client.
+   * surface · actor = 서버가 정한 값, client = 자가 신고 값 (판정 근거로 쓰지 않는다)
+   */
+  caller: Caller
   signal: AbortSignal
   progress(update: ProgressUpdate): void
   ask: Ask

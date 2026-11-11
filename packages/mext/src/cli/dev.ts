@@ -105,7 +105,7 @@ async function stdio(io: CliIo): Promise<number> {
       withResources(await loadRegistry(resolveCommandsDir(io.cwd, config)), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
-    const principal = await resolveLocalPrincipal(config)
+    const principal = await resolveLocalPrincipal(config, "stdio")
     const server = serveMcpStdio({
       registry,
       instrumentation,

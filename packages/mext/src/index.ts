@@ -73,7 +73,9 @@ export type {
   RegisteredPrompt,
 } from "./prompt.ts"
 export { ANONYMOUS, hasScope, localPrincipal } from "./principal.ts"
-export type { Principal } from "./principal.ts"
+export type { Actor, ActorKind, Principal } from "./principal.ts"
+export { callerOf, defaultSurface, surfaceOf } from "./caller.ts"
+export type { BuiltinSurface, Caller, ReportedClient, Surface } from "./caller.ts"
 export {
   CommandError,
   inputDeclined,
@@ -130,7 +132,7 @@ export { resolvePromptsDir } from "./config.ts"
 export { resolveRoutesDir } from "./config.ts"
 export { memoryState } from "./state.ts"
 export type { MemoryStateOptions, MextBus, MextState, MextStore } from "./state.ts"
-export type { CliConfig, McpCapabilities, McpConfig, McpConnectHandler, McpConnection, MextConfig } from "./config.ts"
+export type { CliConfig, LocalPrincipalRequest, McpCapabilities, McpConfig, McpConnectHandler, McpConnection, MextConfig } from "./config.ts"
 export { buildCustomerCli, CLI_BIN_FILE, CLI_DIR, customerCliIssues } from "./build-cli.ts"
 export type { BuildCustomerCliOptions, CustomerCliBuild } from "./build-cli.ts"
 export { runCustomerCli } from "./client/main.ts"

@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { Readable } from "node:stream"
-import { createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
+import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
 import type { MextApp } from "../command.ts"
 import { isMextError, type MextError } from "../errors.ts"
-import { ANONYMOUS, type Principal } from "../principal.ts"
+import { defaultSurface, reportedClient, type BuiltinSurface, type ReportedClient } from "../caller.ts"
+import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry } from "../route.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
@@ -21,6 +22,12 @@ export const MAX_BODY_BYTES = 4 * 1024 * 1024
 export interface McpAuthRequest {
   /** Authorization 헤더 원문 */
   authorization: string | undefined
+  /** 요청 헤더 (세션 쿠키 · 프록시가 붙인 헤더). 복사본 */
+  headers: Headers
+  /** 어댑터 기본 표면. POST /mcp = "mcp". 반환 Principal.surface 로 논리 표면을 바꿀 수 있다 */
+  surface: BuiltinSurface
+  /** 요청 _meta 의 clientInfo (2026-07-28). 자가 신고 값: 주체 · 행위자 · 표면 판정에 쓰지 않는다 */
+  client: ReportedClient | undefined
 }
 
 export interface McpHttpOptions {
@@ -180,7 +187,14 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     let principal: Principal = ANONYMOUS
     if (options.auth) {
       try {
-        principal = await options.auth({ authorization: request.headers.get("authorization") ?? undefined })
+        principal = await options.auth({
+          authorization: request.headers.get("authorization") ?? undefined,
+          headers: new Headers(request.headers),
+          surface: defaultSurface("http"),
+          client: reportedClientOf(parsed),
+        })
+        // actor · surface 형식 오류 = auth 예외와 같음 (500 + onerror)
+        assertCallerFields(principal, "auth")
       } catch (error) {
         if (isMextError(error, "UNAUTHENTICATED")) {
           return unauthenticatedResponse(error, id, oauth ? resourceMetadataUrl(oauth, url) : undefined)
@@ -515,6 +529,14 @@ function requestId(body: unknown): string | number | null {
   const { id, method } = body as { id?: unknown; method?: unknown }
   if (typeof method !== "string") return null
   return typeof id === "string" || typeof id === "number" ? id : null
+}
+
+/** 요청 본문 params._meta 의 clientInfo (2026-07-28 envelope). 자가 신고 값. 없음 · 형식 오류 = undefined */
+function reportedClientOf(body: unknown): ReportedClient | undefined {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined
+  const meta = (body as { params?: { _meta?: unknown } }).params?._meta
+  if (meta === null || typeof meta !== "object") return undefined
+  return reportedClient((meta as Record<string, unknown>)[CLIENT_INFO_META_KEY])
 }
 
 function hasProgressToken(body: unknown): boolean {

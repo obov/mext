@@ -83,7 +83,7 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
         registry: build.registry,
         instrumentation: build.instrumentation,
         manifestHash: build.manifest.manifestHash,
-        principal: await resolveLocalPrincipal(build.config),
+        principal: await resolveLocalPrincipal(build.config, "stdio"),
         ...(build.config.app ? { app: build.config.app } : {}),
         ...(build.config.tools ? { tools: build.config.tools } : {}),
         ...mcpStdioDeclarations(build.config, env),
