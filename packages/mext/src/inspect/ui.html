@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mext-inspect-token" content="__MEXT_INSPECT_TOKEN__">
+<title>mext inspect</title>
+<style nonce="__MEXT_INSPECT_NONCE__">
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --panel: #ffffff; --line: #dfe3e8; --text: #1c2128; --dim: #667085; --accent: #2f6feb; --accent-text: #ffffff;
+  --ok: #1a7f37; --bad: #c62828; --warn: #9a6700; --chip: #eef1f5; --code: #f1f3f6; --sel: #e3edff;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1216; --panel: #171b21; --line: #2a313a; --text: #e6e9ee; --dim: #8b96a5; --accent: #5b93ff; --accent-text: #0b1220;
+    --ok: #4cc26b; --bad: #ff7b72; --warn: #e3b341; --chip: #222830; --code: #11151a; --sel: #1d2a44; }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); }
+input[type=text], input[type=number], input[type=search], select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; width: 100%; }
+textarea { font-family: var(--mono); font-size: 12px; resize: vertical; min-height: 60px; }
+pre { margin: 0; font: 12px/1.5 var(--mono); background: var(--code); border-radius: 6px; padding: 8px 10px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+code { font-family: var(--mono); font-size: 12px; }
+header { display: flex; align-items: center; gap: 14px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 14px; margin: 0; }
+header .target { color: var(--dim); font-family: var(--mono); font-size: 12px; }
+.grow { flex: 1; }
+header label { color: var(--dim); display: flex; align-items: center; gap: 6px; }
+header select { width: auto; }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.chip { display: inline-block; background: var(--chip); border-radius: 999px; padding: 1px 8px; font-size: 11px; white-space: nowrap; }
+button.chip { border: 1px solid transparent; }
+button.chip.on { background: var(--sel); border-color: var(--accent); }
+.chip.ro { color: var(--ok); } .chip.w { color: var(--warn); } .chip.d { color: var(--bad); font-weight: 600; } .chip.c { color: var(--accent); }
+.chip.hidden { color: var(--dim); text-decoration: line-through; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr) 380px; }
+main > section { min-height: 0; overflow: auto; }
+#tree { border-right: 1px solid var(--line); background: var(--panel); padding: 10px; }
+#side { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
+#center { padding: 14px 18px; }
+#tree details { margin-top: 8px; }
+#tree summary { cursor: pointer; font-weight: 600; }
+#tree summary small { color: var(--dim); font-weight: 400; margin-left: 6px; }
+.cmd { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 0; border-radius: 6px; padding: 3px 6px 3px 14px; background: none; }
+.cmd:hover { background: var(--chip); }
+.cmd.sel { background: var(--sel); }
+.cmd.dim .name { color: var(--dim); }
+.cmd .name { flex: 1; font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.muted { color: var(--dim); }
+.empty { color: var(--dim); padding: 24px 8px; text-align: center; }
+h2 { font-size: 16px; margin: 0 0 2px; font-family: var(--mono); }
+h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 6px; }
+.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin-top: 10px; }
+.meta dt { color: var(--dim); } .meta dd { margin: 0; }
+.field { display: grid; grid-template-columns: 180px 1fr; gap: 4px 12px; align-items: start; margin-bottom: 8px; }
+.field label { font-family: var(--mono); font-size: 12px; padding-top: 5px; overflow-wrap: anywhere; }
+.field .req { color: var(--bad); }
+.field small { display: block; color: var(--dim); margin-top: 2px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row.actions { margin-top: 12px; }
+.card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); margin-top: 10px; overflow: hidden; }
+.card > .head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.card > .body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.card details summary { cursor: pointer; color: var(--dim); }
+.ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
+.note { border-left: 3px solid var(--warn); padding: 4px 10px; background: var(--chip); border-radius: 0 6px 6px 0; }
+.bar { height: 6px; background: var(--chip); border-radius: 3px; overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+.grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.tabs { display: flex; border-bottom: 1px solid var(--line); }
+.tabs button { border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 12px; background: none; }
+.tabs button.on { border-bottom-color: var(--accent); font-weight: 600; }
+#panel { flex: 1; overflow: auto; padding: 8px; }
+.item { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 6px 4px; background: none; }
+.item:hover { background: var(--chip); }
+.item .top { display: flex; gap: 6px; align-items: baseline; }
+.item .top .name { font-family: var(--mono); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item small { color: var(--dim); }
+.steps { margin: 6px 0 0; padding: 0; list-style: none; }
+.steps li { padding: 2px 0; }
+.steps .fail { color: var(--dim); font-family: var(--mono); font-size: 11px; padding-left: 18px; }
+dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 16px; width: min(520px, 90vw); }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+dialog h4 { margin: 0 0 8px; font-size: 14px; }
+dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+#toast { color: var(--dim); }
+@media (max-width: 1100px) { main { grid-template-columns: 240px minmax(0, 1fr); } #side { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>mext inspect</h1>
+  <span class="target" id="target"></span>
+  <span class="grow"></span>
+  <span id="toast"></span>
+  <label>Call as <select id="profile"></select></label>
+  <label>Compare <span class="chips" id="compare"></span></label>
+</header>
+<main>
+  <section id="tree"></section>
+  <section id="center"></section>
+  <section id="side">
+    <div class="tabs" id="tabs"></div>
+    <div id="panel"></div>
+  </section>
+</main>
+<dialog id="dialog"></dialog>
+<script nonce="__MEXT_INSPECT_NONCE__">
+"use strict"
+// mext inspect 웹 UI (specs/inspector.md §5). 의존성 없음. 대상 서버 호출은 전부 같은 출처의 /api 를 거친다
+// (토큰 · 비밀 헤더는 inspector 프로세스에만 있다). 서버가 준 값은 textContent 로만 넣는다 (innerHTML 없음)
+
+const TOKEN = document.querySelector('meta[name="mext-inspect-token"]').content
+const $ = (id) => document.getElementById(id)
+
+/** DOM 생성: h("div", { class: "x", onclick }, ...자식). 문자열 자식 = 텍스트 노드 */
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag)
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === false || value === null) continue
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value)
+    else if (key === "class") el.className = value
+    else if (key in el && key !== "list") el[key] = value
+    else el.setAttribute(key, value === true ? "" : String(value))
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === undefined || child === null || child === false) continue
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)))
+  }
+  return el
+}
+const pretty = (value) => (value === undefined ? "undefined" : JSON.stringify(value, null, 2))
+const jsonBlock = (value) => h("pre", {}, typeof value === "string" ? value : pretty(value))
+
+/* ---------------------------------------------------------------- API */
+
+function api(path, init = {}) {
+  const headers = { "X-Mext-Inspect": TOKEN, ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}) }
+  return fetch(path, { ...init, headers })
+}
+async function getJson(path, init) {
+  const response = await api(path, init)
+  const body = await response.json()
+  if (!response.ok) throw Object.assign(new Error(body.message || (body.error && body.error.message) || response.statusText), { body })
+  return body
+}
+const postJson = (path, body) => getJson(path, { method: "POST", body: JSON.stringify(body) })
+
+/** NDJSON 스트림을 한 줄씩 */
+async function* lines(response) {
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let i
+    while ((i = buffer.indexOf("\n")) >= 0) {
+      const text = buffer.slice(0, i)
+      buffer = buffer.slice(i + 1)
+      if (text !== "") yield JSON.parse(text)
+    }
+  }
+}
+async function* stream(path, body, signal) {
+  const response = await api(path, { method: "POST", body: JSON.stringify(body), signal })
+  if (!response.ok) {
+    const error = await response.json()
+    throw Object.assign(new Error(error.message || response.statusText), { body: error })
+  }
+  yield* lines(response)
+}
+
+/* ---------------------------------------------------------------- 상태 */
+
+const S = {
+  state: null,
+  profile: "",
+  compare: new Set(),
+  lists: {}, // 프로필 → { ok, list | error }
+  selected: null, // 명령어 ID
+  info: null, // CommandInfo
+  visibleTo: {},
+  describeError: null,
+  mode: "form",
+  filter: "",
+  tab: "history",
+  history: [],
+  audit: [],
+  scenarios: [],
+  scenarioRuns: {}, // 파일 → { running, steps, result }
+  cards: [], // 가운데 결과 카드
+  running: null, // AbortController
+  confirmed: false,
+}
+let form = { fields: [], json: null }
+
+const involved = () => [S.profile, ...[...S.compare].filter((p) => p !== S.profile)]
+const toast = (text) => {
+  $("toast").textContent = text
+  clearTimeout(toast.timer)
+  toast.timer = setTimeout(() => ($("toast").textContent = ""), 4000)
+}
+
+/* ---------------------------------------------------------------- 머리말 · 프로필 */
+
+function renderHeader() {
+  const { target, server, profiles } = S.state
+  const info = server && !server.error ? ` · ${server.name || "server"}${server.version ? ` ${server.version}` : ""} · tools: ${server.tools}` : ""
+  $("target").textContent = `${target.url}${target.source === "dev" ? " (mext dev)" : ""}${info}`
+  $("profile").replaceChildren(
+    ...profiles.map((p) => h("option", { value: p.name, selected: p.name === S.profile, disabled: !p.available }, p.available ? p.name : `${p.name} (env not set)`)),
+  )
+  $("compare").replaceChildren(
+    ...profiles
+      .filter((p) => p.name !== S.profile)
+      .map((p) =>
+        h(
+          "button",
+          {
+            class: `chip${S.compare.has(p.name) ? " on" : ""}`,
+            disabled: !p.available,
+            title: p.available ? p.description || "" : `Needs ${[p.token && !p.token.set ? p.token.env : null, ...p.headers.filter((x) => x.set === false).map((x) => x.env)].filter(Boolean).join(", ")}`,
+            onclick: () => {
+              S.compare.has(p.name) ? S.compare.delete(p.name) : S.compare.add(p.name)
+              void reload()
+            },
+          },
+          p.name,
+        ),
+      ),
+  )
+}
+$("profile").addEventListener("change", (event) => {
+  S.profile = event.target.value
+  S.compare.delete(S.profile)
+  void reload()
+})
+
+/* ---------------------------------------------------------------- 트리 */
+
+function safetyChips(c) {
+  const chips = [h("span", { class: `chip ${c.readOnly ? "ro" : "w"}` }, c.readOnly ? "read-only" : "writes")]
+  if (c.destructive) chips.push(h("span", { class: "chip d" }, "destructive"))
+  if (c.requiresConfirmation) chips.push(h("span", { class: "chip c" }, "confirm"))
+  else if (c.needsApproval === "conditional") chips.push(h("span", { class: "chip c" }, "may confirm"))
+  return chips
+}
+
+function renderTree() {
+  const names = involved()
+  const all = new Map() // ID → { summary, visible: Set }
+  const descriptions = new Map()
+  const errors = []
+  for (const name of names) {
+    const entry = S.lists[name]
+    if (!entry) continue
+    if (!entry.ok) {
+      errors.push(h("div", { class: "note" }, `${name}: ${entry.error.code} — ${entry.error.message}`))
+      continue
+    }
+    for (const ns of entry.list.namespaces) if (ns.description) descriptions.set(ns.id, ns.description)
+    for (const c of entry.list.commands) {
+      if (!all.has(c.id)) all.set(c.id, { summary: c, visible: new Set() })
+      all.get(c.id).visible.add(name)
+    }
+  }
+  const filter = S.filter.trim().toLowerCase()
+  const groups = new Map()
+  for (const [id, entry] of [...all].sort(([a], [b]) => a.localeCompare(b))) {
+    if (filter && !id.toLowerCase().includes(filter) && !entry.summary.description.toLowerCase().includes(filter)) continue
+    const ns = id.includes(".") ? id.slice(0, id.lastIndexOf(".")) : ""
+    if (!groups.has(ns)) groups.set(ns, [])
+    groups.get(ns).push([id, entry])
+  }
+  const search = h("input", { type: "search", placeholder: "Filter commands", value: S.filter, id: "filter" })
+  search.addEventListener("input", () => {
+    S.filter = search.value
+    renderTree()
+    $("filter").focus()
+  })
+  const body = [...groups].map(([ns, items]) =>
+    h(
+      "details",
+      { open: true },
+      h("summary", {}, ns === "" ? "(root)" : ns, h("small", {}, descriptions.get(ns) || "")),
+      items.map(([id, entry]) => {
+        const hiddenFrom = names.filter((n) => S.lists[n] && S.lists[n].ok && !entry.visible.has(n))
+        return h(
+          "button",
+          { class: `cmd${id === S.selected ? " sel" : ""}${entry.visible.has(S.profile) ? "" : " dim"}`, title: entry.summary.description, onclick: () => select(id) },
+          h("span", { class: "name" }, ns === "" ? id : id.slice(ns.length + 1)),
+          hiddenFrom.map((n) => h("span", { class: "chip hidden", title: `Hidden from ${n} (expose)` }, n)),
+          safetyChips(entry.summary).slice(0, entry.summary.destructive ? 2 : 1),
+          entry.summary.requiresConfirmation || entry.summary.needsApproval ? h("span", { class: "chip c", title: "Needs confirmation" }, "✓?") : null,
+        )
+      }),
+    ),
+  )
+  $("tree").replaceChildren(search, ...errors, ...(body.length > 0 ? body : [h("div", { class: "empty" }, all.size === 0 ? "No commands visible." : "No match.")]))
+}
+
+/* ---------------------------------------------------------------- 명령어 · 입력 폼 */
+
+function baseSchema(schema) {
+  if (!schema || typeof schema !== "object") return {}
+  const variants = schema.anyOf || schema.oneOf
+  if (Array.isArray(variants)) {
+    const rest = variants.filter((v) => v && v.type !== "null")
+    if (rest.length === 1) return { ...schema, ...baseSchema(rest[0]), anyOf: undefined, oneOf: undefined }
+  }
+  if (Array.isArray(schema.type)) {
+    const rest = schema.type.filter((t) => t !== "null")
+    if (rest.length === 1) return { ...schema, type: rest[0] }
+  }
+  return schema
+}
+const isScalar = (schema) => ["string", "number", "integer", "boolean"].includes(schema.type) || Array.isArray(schema.enum)
+
+/** 필드 하나: { key, node, get() → 값 | undefined (비움), set(값) }. get 은 형식 오류에 throw */
+function makeField(key, raw, required) {
+  const schema = baseSchema(raw)
+  const hint = [schema.description, schema.default !== undefined ? `default: ${JSON.stringify(schema.default)}` : null].filter(Boolean).join(" · ")
+  let control, get, set
+  if (Array.isArray(schema.enum)) {
+    control = h("select", {}, h("option", { value: "" }, "—"), schema.enum.map((v, i) => h("option", { value: String(i) }, String(v))))
+    get = () => (control.value === "" ? undefined : schema.enum[Number(control.value)])
+    set = (v) => (control.value = v === undefined ? "" : String(schema.enum.indexOf(v)))
+  } else if (schema.type === "boolean") {
+    control = h("select", {}, h("option", { value: "" }, "—"), h("option", { value: "true" }, "true"), h("option", { value: "false" }, "false"))
+    get = () => (control.value === "" ? undefined : control.value === "true")
+    set = (v) => (control.value = v === undefined ? "" : String(v))
+  } else if (schema.type === "number" || schema.type === "integer") {
+    control = h("input", { type: "number", step: schema.type === "integer" ? "1" : "any" })
+    get = () => (control.value === "" ? undefined : Number(control.value))
+    set = (v) => (control.value = v === undefined ? "" : String(v))
+  } else if (schema.type === "string") {
+    control = h("input", { type: "text", placeholder: schema.format || "" })
+    get = () => (control.value === "" ? undefined : control.value)
+    set = (v) => (control.value = v === undefined ? "" : String(v))
+  } else if (schema.type === "array" && isScalar(baseSchema(schema.items))) {
+    const item = baseSchema(schema.items)
+    control = h("textarea", { rows: 3, placeholder: "one item per line" })
+    get = () => {
+      if (control.value.trim() === "") return undefined
+      return control.value.split("\n").filter((l) => l !== "").map((l) => {
+        if (item.type === "number" || item.type === "integer") {
+          if (Number.isNaN(Number(l))) throw new Error(`${key}: "${l}" is not a number`)
+          return Number(l)
+        }
+        if (item.type === "boolean") return l.trim() === "true"
+        return l
+      })
+    }
+    set = (v) => (control.value = Array.isArray(v) ? v.join("\n") : "")
+  } else {
+    control = h("textarea", { rows: 3, placeholder: "JSON" })
+    get = () => {
+      if (control.value.trim() === "") return undefined
+      try {
+        return JSON.parse(control.value)
+      } catch {
+        throw new Error(`${key}: not valid JSON`)
+      }
+    }
+    set = (v) => (control.value = v === undefined ? "" : pretty(v))
+  }
+  control.id = `f-${key}`
+  const node = h(
+    "div",
+    { class: "field" },
+    h("label", { for: control.id }, key, required ? h("span", { class: "req", title: "required" }, " *") : null),
+    h("div", {}, control, hint ? h("small", {}, hint) : null),
+  )
+  return { key, node, get, set }
+}
+
+function buildForm(schema) {
+  const s = baseSchema(schema)
+  const props = s && s.type === "object" && s.properties ? s.properties : null
+  const fields = props ? Object.entries(props).map(([key, value]) => makeField(key, value, (s.required || []).includes(key))) : []
+  const json = h("textarea", { rows: 8, id: "input-json" })
+  json.value = "{}"
+  return { fields, json, structured: props !== null }
+}
+function readForm() {
+  if (S.mode === "json" || !form.structured) {
+    let value
+    try {
+      value = JSON.parse(form.json.value.trim() === "" ? "{}" : form.json.value)
+    } catch {
+      throw new Error("Input is not valid JSON")
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("Input must be a JSON object")
+    return value
+  }
+  const out = {}
+  for (const f of form.fields) {
+    const v = f.get()
+    if (v !== undefined) out[f.key] = v
+  }
+  return out
+}
+function fillForm(input) {
+  const known = new Set(form.fields.map((f) => f.key))
+  const extra = Object.keys(input || {}).some((key) => !known.has(key))
+  for (const f of form.fields) f.set((input || {})[f.key])
+  form.json.value = pretty(input || {})
+  if (extra || !form.structured) setMode("json")
+}
+function setMode(mode) {
+  if (mode === S.mode) return
+  try {
+    const current = readForm()
+    S.mode = mode
+    if (mode === "json") form.json.value = pretty(current)
+    else for (const f of form.fields) f.set(current[f.key])
+  } catch (error) {
+    return toast(error.message)
+  }
+  renderCenter()
+}
+
+async function select(id, options = {}) {
+  S.selected = id
+  S.info = null
+  S.describeError = null
+  if (!options.keepCards) S.cards = []
+  if (location.hash.slice(1) !== id) history.replaceState(null, "", `#${id}`)
+  renderTree()
+  try {
+    const { info, visibleTo } = await getJson(`/api/command?id=${encodeURIComponent(id)}&as=${encodeURIComponent(involved().join(","))}`)
+    if (S.selected !== id) return
+    S.info = info
+    S.visibleTo = visibleTo
+    form = buildForm(info.inputSchema)
+    S.mode = form.structured ? "form" : "json"
+  } catch (error) {
+    if (S.selected !== id) return
+    S.describeError = (error.body && error.body.error) || { code: "ERROR", message: error.message }
+    S.visibleTo = (error.body && error.body.visibleTo) || {}
+    // 어느 프로필에도 보이지 않는 명령어도 호출해 볼 수 있다 (입력 = JSON)
+    form = buildForm(null)
+    S.mode = "json"
+  }
+  if (options.input) fillForm(options.input)
+  renderCenter()
+}
+
+function renderCenter() {
+  const root = $("center")
+  if (!S.selected) return root.replaceChildren(h("div", { class: "empty" }, "Select a command."))
+  const info = S.info
+  const names = involved()
+  const head = [h("h2", {}, S.selected)]
+  if (info) {
+    head.push(h("div", {}, info.description))
+    const approval = info.requiresConfirmation ? "required" : info.needsApproval === "conditional" ? "conditional" : "none"
+    head.push(
+      h(
+        "dl",
+        { class: "meta" },
+        h("dt", {}, "Safety"), h("dd", { class: "chips" }, safetyChips(info)),
+        h("dt", {}, "Approval"), h("dd", {}, approval === "none" ? "none" : approval === "required" ? "required — a person has to confirm each call" : "conditional — depends on the input"),
+        h("dt", {}, "Scopes"), h("dd", { class: "chips" }, info.scopes.length ? info.scopes.map((s) => h("span", { class: "chip" }, s)) : h("span", { class: "muted" }, "none")),
+        h("dt", {}, "Visible to"), h("dd", { class: "chips" }, names.map((n) => h("span", { class: `chip${S.visibleTo[n] ? "" : " hidden"}`, title: S.visibleTo[n] ? "visible" : "hidden (expose)" }, n))),
+        info.aliases.length ? [h("dt", {}, "Aliases"), h("dd", {}, info.aliases.join(", "))] : null,
+        info.tool ? [h("dt", {}, "Tool"), h("dd", {}, info.tool)] : null,
+        info.task ? [h("dt", {}, "Task"), h("dd", {}, `runs as a task (ttl ${info.task.ttlMs} ms)`)] : null,
+        info.errors.length ? [h("dt", {}, "Errors"), h("dd", { class: "chips" }, info.errors.map((e) => h("span", { class: "chip" }, e)))] : null,
+      ),
+    )
+  } else if (S.describeError) {
+    head.push(h("div", { class: "note" }, `${S.describeError.code}: ${S.describeError.message} — not visible to ${names.join(", ")}. You can still call it with JSON input to see what each caller gets.`))
+  } else head.push(h("div", { class: "muted" }, "Loading…"))
+
+  const examples = info && info.examples.length ? h("div", { class: "row" }, h("span", { class: "muted" }, "Examples"), info.examples.map((example, i) => h("button", { title: JSON.stringify(example), onclick: () => (fillForm(example), renderCenter()) }, `Fill example ${i + 1}`))) : null
+  const modes = form.structured
+    ? h("span", { class: "row" }, h("button", { class: `chip${S.mode === "form" ? " on" : ""}`, onclick: () => setMode("form") }, "Form"), h("button", { class: `chip${S.mode === "json" ? " on" : ""}`, onclick: () => setMode("json") }, "JSON"))
+    : null
+  const inputs = S.mode === "form" && form.structured ? (form.fields.length ? form.fields.map((f) => f.node) : [h("div", { class: "muted" }, "No input fields.")]) : [form.json]
+  const confirmed = h("input", { type: "checkbox", id: "confirmed", checked: S.confirmed, onchange: (event) => (S.confirmed = event.target.checked) })
+  const running = S.running !== null
+  const actions = h(
+    "div",
+    { class: "row actions" },
+    h("button", { class: "primary", id: "call", disabled: running, onclick: () => run([S.profile], confirmed.checked) }, `Call as ${S.profile}`),
+    S.compare.size > 0 ? h("button", { id: "call-all", disabled: running, onclick: () => run(names, confirmed.checked) }, `Call as ${names.join(", ")}`) : null,
+    h("label", { class: "row", title: 'Send the call with the confirmation mark (same as "--yes")' }, confirmed, "Confirmed by a person"),
+    running ? h("button", { id: "cancel", onclick: () => S.running.abort() }, "Cancel") : null,
+  )
+  root.replaceChildren(...head, h("h3", {}, "Input ", modes), ...(examples ? [examples] : []), ...inputs, actions, h("h3", {}, "Result"), h("div", { class: S.cards.length > 1 ? "grid" : "", id: "cards" }, S.cards.length ? S.cards.map(renderCard) : h("div", { class: "muted" }, "No call yet.")))
+}
+
+/* ---------------------------------------------------------------- 호출 · 결과 */
+
+/** 이 호출의 감사 이벤트 = trace ID 가 같은 것 (inspector 가 요청에 실은 traceparent → 서버가 이벤트의 traceId 로 남긴다) */
+function auditFor(record) {
+  return record.traceId ? S.audit.filter((e) => e.traceId === record.traceId) : []
+}
+
+function renderCard(card) {
+  const r = card.record
+  const head = [h("strong", {}, card.profile)]
+  if (!r) head.push(h("span", { class: "muted" }, card.status || "calling…"))
+  else {
+    head.push(h("span", { class: r.ok ? "ok" : "bad" }, r.ok ? "✓ ok" : `✗ ${r.error.code}${typeof r.error.reason === "string" ? ` (${r.error.reason})` : ""}`))
+    head.push(h("span", { class: "muted" }, `${r.durationMs} ms${r.confirmed ? " · confirmed" : ""}`))
+  }
+  const body = []
+  if (card.note) body.push(h("div", { class: "note" }, card.note))
+  const last = card.progress[card.progress.length - 1]
+  if (last && !r) {
+    const fill = h("i", {})
+    if (typeof last.progress === "number" && typeof last.total === "number" && last.total > 0) fill.style.width = `${Math.min(100, (last.progress / last.total) * 100)}%`
+    body.push(h("div", {}, `${last.progress !== undefined ? `[${last.progress}${last.total !== undefined ? `/${last.total}` : ""}] ` : ""}${last.message || ""}`), h("div", { class: "bar" }, fill))
+  }
+  if (card.task) body.push(h("div", { class: "muted" }, `task ${card.task.taskId}: ${card.task.status}${card.task.statusMessage ? ` — ${card.task.statusMessage}` : ""}`))
+  if (r) {
+    body.push(jsonBlock(r.ok ? r.value : r.error))
+    if (r.progress.length) body.push(h("details", {}, h("summary", {}, `Progress (${r.progress.length})`), jsonBlock(r.progress)))
+    if (r.inputs.length) body.push(h("details", {}, h("summary", {}, `Input requests (${r.inputs.length})`), jsonBlock(r.inputs)))
+    const events = auditFor(r)
+    if (events.length) body.push(h("details", { open: true }, h("summary", {}, `Audit events (${events.length})`), events.map((e) => jsonBlock(auditLine(e)))))
+    body.push(h("details", { class: "raw" }, h("summary", {}, `Raw requests and responses (${r.exchanges.length})`), r.exchanges.map((x) => [h("div", { class: "muted" }, `${x.request.method} ${x.rpc || ""} → ${x.response ? x.response.status : x.error || "no response"} (${x.durationMs} ms)`), jsonBlock({ request: x.request, response: x.response })])))
+    body.push(h("div", { class: "row" }, h("button", { onclick: () => addToScenario(r) }, "Add to scenario…"), h("button", { onclick: () => (fillForm(r.input), renderCenter()) }, "Refill input")))
+  }
+  return h("div", { class: "card" }, h("div", { class: "head" }, head), h("div", { class: "body" }, body))
+}
+const auditLine = (e) => {
+  const { at, command, outcome, surface, transport, actor, client, principal, approval, error, target, summary, input, traceId } = e
+  return { at, command, outcome, surface, transport, actor, client, principal, approval, error, target, summary, input, traceId }
+}
+
+/** 호출 1건 (프로필 하나). 승인 필요 (unconfirmed) = 확인 창 → 예 = 확인 표시와 함께 다시 호출 */
+async function callOnce(id, input, profile, confirmed, signal) {
+  const card = { profile, progress: [], record: null }
+  S.cards.push(card)
+  renderCenter()
+  try {
+    for await (const event of stream("/api/call", { id, input, as: profile, confirmed }, signal)) {
+      if (event.type === "start") card.call = event.call
+      else if (event.type === "progress") card.progress.push(event.update)
+      else if (event.type === "task") card.task = event.task
+      else if (event.type === "input") {
+        card.status = "waiting for input…"
+        renderCenter()
+        const answer = await askInput(profile, id, event.request)
+        card.status = undefined
+        await postJson("/api/call/input", { call: card.call, request: event.request.id, answer })
+      } else if (event.type === "record") card.record = event.record
+      renderCenter()
+    }
+  } catch (error) {
+    if (!card.record) card.note = signal.aborted ? "Cancelled." : `Call failed: ${error.message}`
+    card.status = signal.aborted ? "cancelled" : "failed"
+  }
+  const error = card.record && !card.record.ok ? card.record.error : null
+  if (error && error.code === "APPROVAL_REQUIRED" && !signal.aborted) {
+    if (error.reason === "unconfirmed") {
+      const yes = await ask({
+        title: "Confirmation required",
+        body: [h("p", {}, `Run ${id} as ${profile} with this input?`), jsonBlock(input), h("p", { class: "muted" }, "The server asked for a person's confirmation. “Yes” sends the same call again with the confirmation mark.")],
+        buttons: [{ label: "No", value: false }, { label: "Yes, run it", value: true, primary: true }],
+      })
+      if (yes) {
+        card.note = "Not confirmed on the first try (APPROVAL_REQUIRED unconfirmed). Confirmed in the dialog → called again below."
+        renderCenter()
+        return callOnce(id, input, profile, true, signal)
+      }
+      card.note = "Not confirmed. The command did not run."
+    } else {
+      card.note = `Not retried: ${profile} cannot approve this command (reason: ${error.reason}). A person has to run it.`
+    }
+  }
+  renderCenter()
+}
+
+async function run(profiles, confirmed) {
+  let input
+  try {
+    input = readForm()
+  } catch (error) {
+    return toast(error.message)
+  }
+  const id = S.selected
+  S.cards = []
+  S.running = new AbortController()
+  renderCenter()
+  try {
+    for (const profile of profiles) {
+      if (S.running.signal.aborted) break
+      await callOnce(id, input, profile, confirmed, S.running.signal)
+    }
+  } finally {
+    S.running = null
+    renderCenter()
+  }
+}
+
+/* ---------------------------------------------------------------- 창 (확인 · 입력 요청) */
+
+function ask({ title, body, buttons }) {
+  const dialog = $("dialog")
+  return new Promise((resolve) => {
+    let result
+    const finish = (value) => {
+      result = value
+      dialog.close()
+    }
+    dialog.replaceChildren(h("h4", {}, title), ...body, h("div", { class: "buttons" }, buttons.map((b) => h("button", { class: b.primary ? "primary" : "", "data-value": String(b.label), onclick: () => finish(typeof b.value === "function" ? b.value() : b.value) }, b.label))))
+    dialog.addEventListener("close", () => resolve(result), { once: true })
+    dialog.showModal()
+  })
+}
+
+async function askInput(profile, id, request) {
+  const who = h("p", { class: "muted" }, `${id} (as ${profile}) asks:`)
+  if (request.kind === "confirm") {
+    const yes = await ask({ title: "Confirm", body: [who, h("p", {}, request.message)], buttons: [{ label: "No", value: false }, { label: "Yes", value: true, primary: true }] })
+    return yes === true
+  }
+  if (request.kind === "url") {
+    const yes = await ask({
+      title: "Open a URL",
+      body: [who, h("p", {}, request.message), h("p", {}, h("a", { href: request.url, target: "_blank", rel: "noreferrer noopener" }, request.url))],
+      buttons: [{ label: "Decline", value: false }, { label: "I opened it", value: true, primary: true }],
+    })
+    return yes === true
+  }
+  const fields = buildForm(request.schema)
+  for (;;) {
+    const answer = await ask({
+      title: "Input requested",
+      body: [who, h("p", {}, request.message), ...(fields.structured ? fields.fields.map((f) => f.node) : [fields.json])],
+      buttons: [
+        { label: "Decline", value: false },
+        {
+          label: "Send",
+          primary: true,
+          value: () => {
+            try {
+              if (!fields.structured) return { action: "accept", content: JSON.parse(fields.json.value || "{}") }
+              const content = {}
+              for (const f of fields.fields) {
+                const v = f.get()
+                if (v !== undefined) content[f.key] = v
+              }
+              return { action: "accept", content }
+            } catch (error) {
+              toast(error.message)
+              return "retry"
+            }
+          },
+        },
+      ],
+    })
+    if (answer !== "retry") return answer === undefined ? false : answer
+  }
+}
+
+async function addToScenario(record) {
+  const name = h("input", { type: "text", value: S.scenarios.length ? S.scenarios[0].file : "scenario.json", list: "scenario-files" })
+  const picked = await ask({
+    title: "Add this call to a scenario",
+    body: [
+      h("p", { class: "muted" }, "The call and its observed result are appended as a step (inspect/scenarios/<name>.json)."),
+      name,
+      h("datalist", { id: "scenario-files" }, S.scenarios.map((s) => h("option", { value: s.file }))),
+    ],
+    buttons: [{ label: "Cancel", value: null }, { label: "Add", primary: true, value: () => name.value.trim() }],
+  })
+  if (!picked) return
+  try {
+    const result = await postJson("/api/scenarios/append", { file: picked.endsWith(".json") ? picked : `${picked}.json`, record: record.id })
+    toast(`Added to ${result.file} (${result.steps} steps)`)
+    await loadScenarios()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+/* ---------------------------------------------------------------- 오른쪽: 기록 · 시나리오 · 감사 */
+
+const two = (n) => String(n).padStart(2, "0")
+const time = (iso) => {
+  const d = new Date(iso)
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
+function renderSide() {
+  const tabs = [["history", `History (${S.history.length})`], ["scenarios", `Scenarios (${S.scenarios.length})`], ["audit", `Audit (${S.audit.length})`]]
+  $("tabs").replaceChildren(...tabs.map(([id, label]) => h("button", { class: S.tab === id ? "on" : "", id: `tab-${id}`, onclick: () => ((S.tab = id), renderSide()) }, label)))
+  const panel = $("panel")
+  if (S.tab === "history") {
+    if (!S.history.length) return panel.replaceChildren(h("div", { class: "empty" }, "Calls made here, by scenarios, or in another tab show up here."))
+    panel.replaceChildren(
+      h("div", { class: "row" }, h("button", { onclick: clearHistory }, "Clear")),
+      ...[...S.history].reverse().map((r) =>
+        h(
+          "button",
+          { class: "item", onclick: () => showRecord(r) },
+          h("div", { class: "top" }, h("span", { class: r.ok ? "ok" : "bad" }, r.ok ? "✓" : "✗"), h("span", { class: "name" }, r.command), h("small", {}, time(r.at))),
+          h("small", {}, `as ${r.profile} · ${r.ok ? "ok" : `${r.error.code}${typeof r.error.reason === "string" ? ` (${r.error.reason})` : ""}`} · ${r.durationMs} ms`),
+        ),
+      ),
+    )
+  } else if (S.tab === "scenarios") {
+    if (!S.scenarios.length) return panel.replaceChildren(h("div", { class: "empty" }, "No scenario files in inspect/scenarios. Use “Add to scenario…” on a result to create one."))
+    panel.replaceChildren(
+      ...S.scenarios.map((s) => {
+        const run = S.scenarioRuns[s.file]
+        const steps = run ? run.steps : []
+        return h(
+          "div",
+          { class: "card" },
+          h(
+            "div",
+            { class: "head" },
+            h("strong", {}, s.name),
+            h("span", { class: "muted" }, `${s.file} · ${s.steps} steps`),
+            run && run.result ? h("span", { class: run.result.pass ? "ok" : "bad" }, run.result.pass ? "✓ passed" : "✗ failed") : null,
+            h("span", { class: "grow" }),
+            h("button", { disabled: Boolean(s.error) || (run && run.running), onclick: () => runScenario(s.file) }, run && run.running ? "Running…" : "Run"),
+          ),
+          s.description || s.error || steps.length
+            ? h(
+                "div",
+                { class: "body" },
+                s.description ? h("div", { class: "muted" }, s.description) : null,
+                s.error ? h("div", { class: "note" }, "Invalid file: ", s.error.join("; ")) : null,
+                steps.length
+                  ? h("ul", { class: "steps" }, steps.map((st) => [h("li", {}, h("span", { class: st.pass ? "ok" : "bad" }, st.pass ? "✓ " : "✗ "), `${st.step}. ${st.name} `, h("small", { class: "muted" }, `as ${st.as} · ${st.durationMs} ms`)), st.failures.map((f) => h("li", { class: "fail" }, `${f.path}: expected ${JSON.stringify(f.expected)}, got ${JSON.stringify(f.actual)}`))]))
+                  : null,
+              )
+            : null,
+        )
+      }),
+    )
+  } else {
+    const audit = S.state.audit
+    if (!audit.available) return panel.replaceChildren(h("div", { class: "note" }, "Audit events are not available for this target. ", audit.reason || ""))
+    if (!S.audit.length) return panel.replaceChildren(h("div", { class: "empty" }, "Waiting for audit events. Every call to the server shows up here (including calls made by agents)."))
+    panel.replaceChildren(
+      ...[...S.audit].reverse().map((e) =>
+        h(
+          "details",
+          { class: "item" },
+          h(
+            "summary",
+            {},
+            h("span", { class: e.outcome === "success" ? "ok" : "bad" }, e.outcome),
+            " ",
+            h("code", {}, e.command),
+            " ",
+            h("small", {}, `${time(e.at)} · ${e.surface}${e.actor ? ` · ${e.actor.kind}:${e.actor.id}` : ""}${e.client ? ` · ${e.client.name}` : ""}${e.error ? ` · ${e.error.code}` : ""}${e.approval ? ` · approval ${e.approval.required ? (e.approval.confirmed ? "confirmed" : "not confirmed") : "not required"}` : ""}`),
+          ),
+          jsonBlock(e),
+        ),
+      ),
+    )
+  }
+}
+
+async function showRecord(record) {
+  await select(record.command, { input: record.input, keepCards: true })
+  S.cards = [{ profile: record.profile, progress: [], record }]
+  renderCenter()
+}
+async function clearHistory() {
+  await getJson("/api/history", { method: "DELETE" })
+  S.history = []
+  renderSide()
+}
+async function loadScenarios() {
+  S.scenarios = await getJson("/api/scenarios")
+  renderSide()
+}
+async function runScenario(file) {
+  const run = (S.scenarioRuns[file] = { running: true, steps: [], result: null })
+  renderSide()
+  try {
+    for await (const event of stream("/api/scenarios/run", { file })) {
+      if (event.type === "step") run.steps.push(event.step)
+      else if (event.type === "result") run.result = event.result
+      renderSide()
+    }
+  } catch (error) {
+    toast(error.message)
+  }
+  run.running = false
+  renderSide()
+}
+
+/** 호출 기록 · 감사 이벤트 스트림 (끊기면 다시) */
+async function listen() {
+  for (;;) {
+    try {
+      const response = await api("/api/events")
+      for await (const event of lines(response)) {
+        if (event.type === "record") {
+          if (!S.history.some((r) => r.id === event.record.id)) S.history.push(event.record)
+          renderSide()
+        } else if (event.type === "audit") {
+          S.audit.push(event.event)
+          renderSide()
+          if (S.cards.some((c) => c.record)) renderCenter()
+        }
+      }
+    } catch {
+      // 다시 연결
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+}
+
+/* ---------------------------------------------------------------- 시작 */
+
+async function reload() {
+  renderHeader()
+  const names = involved()
+  const lists = await getJson(`/api/commands?as=${encodeURIComponent(names.join(","))}`)
+  S.lists = Object.fromEntries(lists.map((entry) => [entry.profile, entry]))
+  renderTree()
+  if (S.selected) await select(S.selected, { keepCards: true, input: safeRead() })
+  else renderCenter()
+}
+function safeRead() {
+  try {
+    return S.info ? readForm() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function start() {
+  S.state = await getJson("/api/state")
+  const usable = S.state.profiles.filter((p) => p.available)
+  S.profile = (usable.find((p) => p.name === S.state.default) || usable[0] || S.state.profiles[0]).name
+  ;[S.history, S.audit] = await Promise.all([getJson("/api/history"), getJson("/api/audit")])
+  renderSide()
+  await loadScenarios()
+  S.selected = decodeURIComponent(location.hash.slice(1)) || null
+  await reload()
+  void listen()
+}
+window.addEventListener("hashchange", () => {
+  const id = decodeURIComponent(location.hash.slice(1))
+  if (id && id !== S.selected) void select(id)
+})
+start().catch((error) => {
+  $("center").replaceChildren(h("div", { class: "note" }, `Could not load: ${error.message}`))
+})
+</script>
+</body>
+</html>

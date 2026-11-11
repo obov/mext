@@ -182,6 +182,7 @@ mext inspect show posts.publish                       # 안전성 · 승인 · s
 mext inspect call --as editor,agent posts.publish --id p1    # 같은 호출을 프로필마다 → 결과 비교 (오류 code · reason)
 mext inspect call --confirmed --save inspect/scenarios/publish.json posts.publish --id p1   # 호출 + 관찰한 결과를 시나리오로 저장
 mext inspect run                                      # inspect/scenarios/*.json 을 다시 실행 (exit 0 = 전부 통과)
+mext inspect ui                                       # 웹 UI (http://127.0.0.1:4747/)
 ```
 
 대상 = `--url` > `MEXT_URL` > 이 프로젝트에서 실행 중인 `mext dev`. 프로필 = `inspect/profiles.json` (커밋해서 사람 · CLI · 에이전트가 같이 쓴다). 토큰 · 비밀 헤더는 **환경변수 이름만** 적는다 (평문 = 파일 오류). 값은 출력 · 호출 기록에 `[redacted]` 로 나온다.
@@ -199,6 +200,17 @@ mext inspect run                                      # inspect/scenarios/*.json
   { "call": "posts.publish", "input": { "id": "{{postId}}" }, "expect": { "error": { "code": "APPROVAL_REQUIRED", "reason": "unconfirmed" } } },
   { "call": "posts.publish", "input": { "id": "{{postId}}" }, "confirmed": true, "expect": { "ok": true } }
 ] }
+```
+
+웹 UI (`mext inspect ui`) = 같은 일을 브라우저에서: 네임스페이스 트리, 입력 스키마로 만든 폼 (`examples` 채우기), 프로필을 바꿔 같은 호출 비교, 확인 요청 · 진행률 · task · 취소, 호출 기록, 시나리오 실행, 원시 요청 · 응답. `127.0.0.1` 에만 열리고 (`--port`, 기본 4747), 호출은 inspector 프로세스가 보낸다: 토큰은 브라우저로 가지 않는다.
+
+감사 이벤트 = 대상이 이 프로젝트의 `mext dev` 면 자동으로 받는다 (설정 변경 없음. 호출 옆과 감사 탭에 표시, 에이전트 등 다른 클라이언트의 호출도 감사 탭에 나온다). 원격 서버 · `mext start` 는 받을 수 없다. 그 경우 프로그램 API 로 감사 출처를 직접 잇는다.
+
+```ts
+import { auditChannel, createInspector, loadProfiles } from "@obov/mext/inspect"
+
+const audit = auditChannel() // audit.push 를 서버의 audit.sink 에 연결 (같은 프로세스의 테스트). 감사 저장소를 읽는다면 { subscribe } 를 직접 구현
+const inspector = createInspector({ url, profiles: loadProfiles(process.cwd()), audit })
 ```
 
 ## 관측 (instrumentation.ts)

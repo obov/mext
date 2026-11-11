@@ -1,0 +1,384 @@
+import { randomBytes, timingSafeEqual } from "node:crypto"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import type { AddressInfo } from "node:net"
+import { join, resolve } from "node:path"
+import { CallError } from "../client/typed.ts"
+import type { CommandInfo, CommandList, InputAnswer, InputRequestInfo } from "../client/types.ts"
+import { VERSION } from "../version-constant.ts"
+import { InspectUsageError, orderedBody, type ErrorBody, type Inspector, type InspectTarget } from "./inspector.ts"
+import { INSPECT_DIR } from "./profiles.ts"
+import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError, SCENARIOS_DIR, stepFromRecord } from "./scenario.ts"
+
+/**
+ * 웹 UI 의 중계 서버 (specs/inspector.md §5). 페이지 하나 (ui.html) 와 /api 를 127.0.0.1 에서만 제공한다.
+ * 브라우저는 대상 서버를 직접 호출하지 않는다: 호출은 이 프로세스의 Inspector 가 보낸다 (프로필의 토큰은 브라우저로 가지 않는다).
+ * 보호 = Host 검사 (DNS rebinding) · Origin 검사 · 페이지에 심은 세션 토큰 헤더
+ */
+
+export const UI_DEFAULT_PORT = 4747
+/** 세션 토큰 헤더 */
+export const UI_TOKEN_HEADER = "x-mext-inspect"
+const UI_HOST = "127.0.0.1"
+const MAX_BODY = 1024 * 1024
+const KEEPALIVE_MS = 15_000
+/** inspect/scenarios 안의 파일 이름만 (경로 구분자 · 상위 폴더 없음) */
+const SCENARIO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/
+
+export interface UiServerOptions {
+  inspector: Inspector
+  target: InspectTarget
+  /** 프로젝트 루트 (inspect/scenarios 의 기준) */
+  cwd: string
+  /** 기본 4747. 0 = 빈 포트 */
+  port?: number
+  /** 감사 이벤트를 받을 수 없는 이유 (Inspector 에 감사 출처가 없을 때 화면에 표시) */
+  auditReason?: string
+}
+
+export interface UiServer {
+  /** http://127.0.0.1:<port>/ */
+  url: string
+  port: number
+  /** /api 요청의 X-Mext-Inspect 값 (페이지에 심는 값. 테스트용으로 노출) */
+  token: string
+  close(): Promise<void>
+}
+
+class HttpError extends Error {
+  readonly status: number
+  readonly body: Record<string, unknown>
+  constructor(status: number, message: string, body: Record<string, unknown> = {}) {
+    super(message)
+    this.status = status
+    this.body = { code: status === 404 ? "NOT_FOUND" : "BAD_REQUEST", message, ...body }
+  }
+}
+
+interface ActiveCall {
+  controller: AbortController
+  /** 대기 중인 입력 요청 → 답 */
+  inputs: Map<string, { resolve: (answer: InputAnswer) => void; reject: (error: Error) => void }>
+}
+
+export async function startUiServer(options: UiServerOptions): Promise<UiServer> {
+  const { inspector } = options
+  const token = randomBytes(24).toString("base64url")
+  const expected = Buffer.from(token)
+  const page = readFileSync(new URL("./ui.html", import.meta.url), "utf8")
+  const scenariosDir = join(resolve(options.cwd), INSPECT_DIR, SCENARIOS_DIR)
+  const calls = new Map<string, ActiveCall>()
+  const streams = new Set<ServerResponse>()
+  let callSeq = 0
+  let port = 0
+
+  const authorized = (req: IncomingMessage): boolean => {
+    const header = req.headers[UI_TOKEN_HEADER]
+    const given = Buffer.from(typeof header === "string" ? header : "")
+    return given.length === expected.length && timingSafeEqual(given, expected)
+  }
+  /** Host · Origin = 이 서버의 주소만 */
+  const sameSite = (req: IncomingMessage): boolean => {
+    const hosts = [`${UI_HOST}:${port}`, `localhost:${port}`]
+    if (!hosts.includes(req.headers.host ?? "")) return false
+    const origin = req.headers.origin
+    return origin === undefined || hosts.some((host) => origin === `http://${host}`)
+  }
+
+  const scenarioPath = (name: unknown): string => {
+    if (typeof name !== "string" || !SCENARIO_NAME.test(name)) {
+      throw new HttpError(400, `file must be a scenario file name inside ${INSPECT_DIR}/${SCENARIOS_DIR} (<name>.json)`)
+    }
+    return join(scenariosDir, name)
+  }
+
+  const profileNames = (value: string | null): string[] => {
+    const names = (value ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s !== "")
+    return (names.length > 0 ? names : [inspector.profileSet.default]).map((name) => inspector.profile(name).name)
+  }
+
+  const routes: Record<string, (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void> | void> = {
+    "GET /api/state": async (_req, res) => {
+      let server: unknown
+      try {
+        server = await inspector.server()
+      } catch (error) {
+        server = { error: listErrorBody(error) }
+      }
+      json(res, 200, {
+        version: VERSION,
+        target: options.target,
+        server,
+        default: inspector.profileSet.default,
+        profiles: inspector.profiles(),
+        audit: inspector.auditConnected ? { available: true } : { available: false, reason: options.auditReason ?? "No audit source is connected." },
+      })
+    },
+    "GET /api/commands": async (_req, res, url) => {
+      const out: ({ profile: string; ok: true; list: CommandList } | { profile: string; ok: false; error: ErrorBody })[] = []
+      for (const profile of profileNames(url.searchParams.get("as"))) {
+        try {
+          out.push({ profile, ok: true, list: await inspector.commands(profile) })
+        } catch (error) {
+          out.push({ profile, ok: false, error: listErrorBody(error) })
+        }
+      }
+      json(res, 200, out)
+    },
+    "GET /api/command": async (_req, res, url) => {
+      const id = url.searchParams.get("id") ?? ""
+      let info: CommandInfo | undefined
+      let firstError: ErrorBody | undefined
+      const visibleTo: Record<string, boolean> = {}
+      for (const profile of profileNames(url.searchParams.get("as"))) {
+        try {
+          const found = await inspector.describe(id, profile)
+          info ??= found
+          visibleTo[profile] = true
+        } catch (error) {
+          firstError ??= listErrorBody(error)
+          visibleTo[profile] = false
+        }
+      }
+      if (!info) return json(res, 404, { error: firstError, visibleTo })
+      json(res, 200, { info, visibleTo })
+    },
+    "POST /api/call": async (req, res) => {
+      const body = await readJson(req)
+      if (typeof body.id !== "string" || body.id === "") throw new HttpError(400, "id must be a command ID")
+      if (body.input !== undefined && !isRecord(body.input)) throw new HttpError(400, "input must be an object")
+      const profile = inspector.profile(typeof body.as === "string" ? body.as : undefined).name
+      const call = String(++callSeq)
+      const active: ActiveCall = { controller: new AbortController(), inputs: new Map() }
+      calls.set(call, active)
+      let finished = false
+      let requestSeq = 0
+      const send = ndjson(res)
+      // 브라우저가 스트림을 닫음 = 취소
+      res.on("close", () => {
+        if (finished) return
+        active.controller.abort(new Error("Cancelled."))
+        for (const pending of active.inputs.values()) pending.reject(new Error("Cancelled."))
+        active.inputs.clear()
+      })
+      send({ type: "start", call })
+      try {
+        const record = await inspector.call(body.id, body.input ?? {}, {
+          profile,
+          ...(body.confirmed === true ? { confirmed: true } : {}),
+          signal: active.controller.signal,
+          onProgress: (update) => send({ type: "progress", update }),
+          onTask: (task) => send({ type: "task", task }),
+          onInput: (request: InputRequestInfo) =>
+            new Promise<InputAnswer>((resolveAnswer, reject) => {
+              const id = String(++requestSeq)
+              active.inputs.set(id, { resolve: resolveAnswer, reject })
+              send({
+                type: "input",
+                request: {
+                  id,
+                  kind: request.kind,
+                  message: request.message,
+                  ...(request.schema ? { schema: request.schema } : {}),
+                  ...(request.url !== undefined ? { url: request.url } : {}),
+                },
+              })
+            }),
+        })
+        send({ type: "record", record })
+      } finally {
+        finished = true
+        calls.delete(call)
+        res.end()
+      }
+    },
+    "POST /api/call/input": async (req, res) => {
+      const body = await readJson(req)
+      const pending = calls.get(String(body.call))?.inputs.get(String(body.request))
+      if (!pending) throw new HttpError(404, "No input request is waiting for this answer.")
+      const answer = body.answer
+      const valid =
+        typeof answer === "boolean" ||
+        (isRecord(answer) &&
+          (answer.action === "decline" || answer.action === "cancel" || (answer.action === "accept" && (answer.content === undefined || isRecord(answer.content)))))
+      if (!valid) throw new HttpError(400, 'answer must be true, false, or { "action": "accept" | "decline" | "cancel", "content"?: object }')
+      calls.get(String(body.call))!.inputs.delete(String(body.request))
+      pending.resolve(answer as InputAnswer)
+      json(res, 200, { ok: true })
+    },
+    "GET /api/history": (_req, res) => json(res, 200, inspector.history()),
+    "DELETE /api/history": (_req, res) => {
+      inspector.clearHistory()
+      json(res, 200, { ok: true })
+    },
+    "GET /api/audit": (_req, res) => json(res, 200, inspector.auditEvents()),
+    "GET /api/scenarios": (_req, res) => {
+      const names = existsSync(scenariosDir)
+        ? readdirSync(scenariosDir)
+            .filter((name) => SCENARIO_NAME.test(name))
+            .sort()
+        : []
+      json(
+        res,
+        200,
+        names.map((file) => {
+          try {
+            const scenario = loadScenario(join(scenariosDir, file), inspector.profileSet)
+            return { file, name: scenario.name, ...(scenario.description !== undefined ? { description: scenario.description } : {}), steps: scenario.steps.length }
+          } catch (error) {
+            return { file, name: file, steps: 0, error: error instanceof ScenarioFileError ? [...error.issues] : [String(error)] }
+          }
+        }),
+      )
+    },
+    "POST /api/scenarios/run": async (req, res) => {
+      const body = await readJson(req)
+      const file = scenarioPath(body.file)
+      if (!existsSync(file)) throw new HttpError(404, `No scenario ${String(body.file)}.`)
+      let scenario
+      try {
+        scenario = loadScenario(file, inspector.profileSet)
+      } catch (error) {
+        if (error instanceof ScenarioFileError) throw new HttpError(400, "Invalid scenario file.", { issues: [...error.issues] })
+        throw error
+      }
+      const controller = new AbortController()
+      let finished = false
+      res.on("close", () => {
+        if (!finished) controller.abort(new Error("Cancelled."))
+      })
+      const send = ndjson(res)
+      try {
+        const result = await runScenario(inspector, scenario, {
+          bail: body.bail === true,
+          signal: controller.signal,
+          onStep: (step) => send({ type: "step", step }),
+        })
+        send({ type: "result", result: { ...result, file: body.file } })
+      } finally {
+        finished = true
+        res.end()
+      }
+    },
+    "POST /api/scenarios/append": async (req, res) => {
+      const body = await readJson(req)
+      const file = scenarioPath(body.file)
+      const record = inspector.history().find((r) => r.id === body.record)
+      if (!record) throw new HttpError(404, "No such call in the history.")
+      try {
+        json(res, 200, { file: body.file, steps: appendStep(file, stepFromRecord(record)) })
+      } catch (error) {
+        if (error instanceof ScenarioFileError) throw new HttpError(400, "The existing scenario file is invalid.", { issues: [...error.issues] })
+        throw error
+      }
+    },
+    "GET /api/events": (_req, res) => {
+      const send = ndjson(res)
+      const unsubscribe = inspector.subscribe((event) => send(event))
+      streams.add(res)
+      res.on("close", () => {
+        unsubscribe()
+        streams.delete(res)
+      })
+    },
+  }
+
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    res.setHeader("cache-control", "no-store")
+    res.setHeader("x-content-type-options", "nosniff")
+    if (!sameSite(req)) return json(res, 403, { code: "FORBIDDEN", message: "Forbidden." })
+    const url = new URL(req.url ?? "/", `http://${UI_HOST}:${port}`)
+    if (url.pathname === "/" && (req.method === "GET" || req.method === "HEAD")) {
+      const nonce = randomBytes(16).toString("base64")
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        "referrer-policy": "no-referrer",
+      })
+      res.end(req.method === "HEAD" ? undefined : page.replaceAll("__MEXT_INSPECT_NONCE__", nonce).replaceAll("__MEXT_INSPECT_TOKEN__", token))
+      return
+    }
+    if (!url.pathname.startsWith("/api/")) return json(res, 404, { code: "NOT_FOUND", message: "Not found." })
+    if (!authorized(req)) return json(res, 403, { code: "FORBIDDEN", message: "Forbidden." })
+    const route = routes[`${req.method} ${url.pathname}`]
+    if (!route) return json(res, 404, { code: "NOT_FOUND", message: "Not found." })
+    await route(req, res, url)
+  }
+
+  const server: Server = createServer((req, res) => {
+    handle(req, res).catch((error: unknown) => {
+      const [status, body] =
+        error instanceof HttpError
+          ? [error.status, error.body]
+          : error instanceof CallError
+            ? [502, orderedBody(error)]
+            : [error instanceof InspectUsageError ? 400 : 500, { code: "INSPECT_ERROR", message: error instanceof Error ? error.message : String(error) }]
+      if (res.headersSent) res.end()
+      else json(res, status, body)
+    })
+  })
+  await new Promise<void>((done, reject) => {
+    server.once("error", reject)
+    server.listen(options.port ?? UI_DEFAULT_PORT, UI_HOST, () => {
+      server.off("error", reject)
+      done()
+    })
+  })
+  port = (server.address() as AddressInfo).port
+  const keepalive = setInterval(() => {
+    for (const res of streams) res.write("\n")
+  }, KEEPALIVE_MS)
+  keepalive.unref()
+
+  return {
+    url: `http://${UI_HOST}:${port}/`,
+    port,
+    token,
+    async close() {
+      clearInterval(keepalive)
+      for (const active of calls.values()) active.controller.abort(new Error("Cancelled."))
+      server.closeAllConnections()
+      await new Promise<void>((done) => server.close(() => done()))
+    },
+  }
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" })
+  res.end(JSON.stringify(body))
+}
+
+/** NDJSON 스트림 시작. 반환 = 한 줄 쓰기 (닫힌 뒤에는 무시) */
+function ndjson(res: ServerResponse): (value: unknown) => void {
+  res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "x-accel-buffering": "no" })
+  res.flushHeaders()
+  return (value) => {
+    if (!res.writableEnded && !res.destroyed) res.write(`${JSON.stringify(value)}\n`)
+  }
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(400, "Content-Type must be application/json")
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length
+    if (size > MAX_BODY) throw new HttpError(400, "Request body too large.")
+    chunks.push(chunk as Buffer)
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+  } catch {
+    throw new HttpError(400, "Request body must be JSON.")
+  }
+  if (!isRecord(value)) throw new HttpError(400, "Request body must be a JSON object.")
+  return value
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}

@@ -15,6 +15,8 @@ import {
   type Inspector,
   type InspectTarget,
 } from "../inspect/inspector.ts"
+import { resolveAudit } from "../inspect/audit.ts"
+import { startUiServer, UI_DEFAULT_PORT } from "../inspect/ui-server.ts"
 import { INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, type ProfileSet } from "../inspect/profiles.ts"
 import {
   appendStep,
@@ -36,7 +38,7 @@ import { EXIT, formatError, formatJson, formatProgress, formatResult } from "./o
 export const INSPECT_PROG = "mext inspect"
 
 /**
- * mext inspect <commands|show|call|run|profiles> (specs/inspector.md §3).
+ * mext inspect <commands|show|call|run|profiles|ui> (specs/inspector.md §3 · §5).
  * 대상 = --url > MEXT_URL > 이 프로젝트의 mext dev. 호출자 = --as <프로필>[,<프로필>…] (inspect/profiles.json)
  */
 
@@ -52,9 +54,10 @@ interface Flags {
   bail: boolean
   answers?: Answers
   save?: string
+  port?: string
 }
 
-const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save"] as const
+const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port"] as const
 const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail"] as const
 /** 하위 명령별로 받는 플래그 (공통 제외) */
 const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
@@ -63,6 +66,7 @@ const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
   call: ["confirmed", "decline", "raw", "answers", "save"],
   run: ["bail"],
   profiles: [],
+  ui: ["port"],
 }
 const COMMON_FLAGS = ["url", "profiles", "as", "json"]
 
@@ -129,7 +133,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
         .map((s) => s.trim())
         .filter((s) => s !== "")
     } else if (name === "answers") flags.answers = parseAnswers(value)
-    else flags[name as "url" | "profiles" | "save"] = value
+    else flags[name as "url" | "profiles" | "save" | "port"] = value
   }
   const [sub, ...args] = positionals
   if (sub === undefined || sub === "help") {
@@ -141,7 +145,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     return EXIT.ok
   }
   const allowed = SUBCOMMAND_FLAGS[sub]
-  if (!allowed) throw new UsageError(`unknown subcommand "${sub}" (commands · show · call · run · profiles)`)
+  if (!allowed) throw new UsageError(`unknown subcommand "${sub}" (commands · show · call · run · profiles · ui)`)
   for (const name of given) {
     if (!COMMON_FLAGS.includes(name) && !allowed.includes(name)) throw new UsageError(`--${name} is not a flag of "${INSPECT_PROG} ${sub}"`)
   }
@@ -152,6 +156,11 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     return printProfiles(profiles, io, flags.json)
   }
   const target = resolveTarget({ ...(flags.url !== undefined ? { url: flags.url } : {}), env: io.env, cwd: io.cwd })
+  if (sub === "ui") {
+    if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`)
+    if (flags.as || flags.json) throw new UsageError(`--${flags.as ? "as" : "json"} is not a flag of "${INSPECT_PROG} ui" (pick profiles in the page)`)
+    return ui(target, profiles, flags, io)
+  }
   const inspector = createInspector({ url: target.url, profiles, env: io.env })
   // 이름 확인 (없는 프로필 = 사용법 오류)
   const names = (flags.as ?? [profiles.default]).map((name) => inspector.profile(name).name)
@@ -506,6 +515,40 @@ function stepLines(step: StepResult): string {
   return `${lines.join("\n")}\n`
 }
 
+/* ui */
+
+/** 웹 UI (§5): 127.0.0.1 에 페이지 · 중계 API 를 열고 SIGINT 까지 실행 */
+async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io: CliIo): Promise<number> {
+  const port = flags.port === undefined ? UI_DEFAULT_PORT : Number(flags.port)
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new UsageError("--port must be a port number (0 = any free port)")
+  const audit = resolveAudit(target, io.cwd)
+  const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit.available ? { audit: audit.source } : {}) })
+  let server
+  try {
+    server = await startUiServer({ inspector, target, cwd: io.cwd, port, ...(audit.available ? {} : { auditReason: audit.reason }) })
+  } catch (error) {
+    inspector.close()
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      io.stderr.write(`error: port ${port} is in use. Pass --port <n> (0 = any free port).\n`)
+      return EXIT.error
+    }
+    throw error
+  }
+  io.stderr.write(
+    `${INSPECT_PROG}: ${server.url}\n` +
+      `  target  ${targetLine(target)}\n` +
+      `  audit   ${audit.available ? "streaming from mext dev" : "not available for this target"}\n` +
+      "Press Ctrl-C to stop.\n",
+  )
+  await new Promise<void>((done) => {
+    if (io.signal?.aborted) return done()
+    io.signal?.addEventListener("abort", () => done(), { once: true })
+  })
+  await server.close()
+  inspector.close()
+  return EXIT.ok
+}
+
 /* help */
 
 export function inspectHelp(): string {
@@ -518,6 +561,7 @@ export function inspectHelp(): string {
     `  ${INSPECT_PROG} call [flags] <id> [input]      Call a command (input: --flag value, or --input-json '<json>')`,
     `  ${INSPECT_PROG} run [<scenario|folder>...]     Run scenario files (default: ${INSPECT_DIR}/scenarios)`,
     `  ${INSPECT_PROG} profiles                       List caller profiles (values are never printed)`,
+    `  ${INSPECT_PROG} ui [--port <n>]                Web UI on http://127.0.0.1:${UI_DEFAULT_PORT} (calls go through this process)`,
     "",
     "Server: --url <url>, or MEXT_URL, or the mext dev server running in this project.",
     `Profiles: ${INSPECT_DIR}/${PROFILES_FILE} names tokens and headers by environment variable, e.g.`,

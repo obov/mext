@@ -1,7 +1,7 @@
 // npm 패키지 = dist (컴파일된 JS · .d.ts). 저장소의 나머지 테스트는 src condition 으로 원본 .ts 실행
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -68,7 +68,7 @@ test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
     [],
   )
   assert.ok(paths.every((p) => p === "package.json" || p.startsWith("dist/")), paths.join("\n"))
-  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/inspect/index.js"]) assert.ok(paths.includes(p), p)
+  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html"]) assert.ok(paths.includes(p), p)
 })
 
 test("dist: @obov/mext/client = dist/client/index.js (타입 client, specs/client.md §1)", async () => {
@@ -119,4 +119,30 @@ test("dist: @obov/mext/inspect = dist/inspect/index.js. 기본 entry · mext bin
   }
   // mext inspect 는 inspector 코드를 읽는다 (같은 방법으로 확인)
   assert.ok(reach("cli/inspect.js").includes("inspect/inspector.js"))
+})
+
+test("dist: mext inspect ui 가 페이지 (dist/inspect/ui.html) 를 제공한다 (specs/inspector.md §5)", async () => {
+  await built
+  // 대상 서버는 닿지 않아도 된다 (페이지 제공만 확인)
+  const child = spawn(process.execPath, [distBin, "inspect", "ui", "--port", "0", "--url", "http://127.0.0.1:9/mcp"], { cwd: example, env: distEnv })
+  let stderr = ""
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+  const exited = new Promise((resolve) => child.on("exit", resolve))
+  try {
+    const deadline = Date.now() + 15_000
+    let url: string | undefined
+    while (!(url = /mext inspect: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(stderr)?.[1])) {
+      if (Date.now() > deadline) throw new Error(`mext inspect ui did not start\n${stderr}`)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    const response = await fetch(url)
+    const html = await response.text()
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get("content-type") ?? "", /^text\/html/)
+    assert.equal(html, readFileSync(join(pkg, "dist/inspect/ui.html"), "utf8").replaceAll("__MEXT_INSPECT_NONCE__", /nonce-([A-Za-z0-9+/=_-]+)/.exec(response.headers.get("content-security-policy") ?? "")?.[1] ?? "").replaceAll("__MEXT_INSPECT_TOKEN__", /name="mext-inspect-token" content="([^"]+)"/.exec(html)?.[1] ?? ""))
+    assert.equal(readFileSync(join(pkg, "dist/inspect/ui.html"), "utf8"), readFileSync(join(pkg, "src/inspect/ui.html"), "utf8"))
+  } finally {
+    child.kill("SIGINT")
+    await exited
+  }
 })

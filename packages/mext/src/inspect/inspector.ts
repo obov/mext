@@ -1,8 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import { randomBytes } from "node:crypto"
+import type { AuditEvent } from "../audit.ts"
 import { readDevLock } from "../cli/dev-lock.ts"
 import { VERSION } from "../version-constant.ts"
 import { CallError, createClient, type MextClient } from "../client/typed.ts"
 import type { CallOptions, CommandInfo, CommandList, InputAnswer, InputRequestInfo, ProgressUpdate, ServerInfo, TaskStatus } from "../client/types.ts"
+import type { AuditSource } from "./audit.ts"
 import {
   describeProfiles,
   findProfile,
@@ -96,6 +99,11 @@ export interface CallRecord {
   inputs: InputRecord[]
   /** task 로 실행됐으면 마지막 상태 */
   task?: TaskStatus
+  /**
+   * 이 호출의 tools/call 요청에 실은 trace ID (params._meta.traceparent, W3C trace context).
+   * 서버의 감사 이벤트 traceId 와 같다 = 호출과 이벤트를 잇는 값
+   */
+  traceId: string
   exchanges: Exchange[]
 }
 
@@ -133,7 +141,14 @@ export interface InspectorOptions {
   historyLimit?: number
   /** 호출 기록이 추가될 때 */
   onRecord?: (record: CallRecord) => void
+  /** 감사 출처 (§6). 없음 = 감사 이벤트 없음 */
+  audit?: AuditSource
+  /** 보관할 감사 이벤트 수 (기본 500) */
+  auditLimit?: number
 }
+
+/** Inspector 가 알리는 일: 호출 기록 추가 · 감사 이벤트 수신 */
+export type InspectorEvent = { type: "record"; record: CallRecord } | { type: "audit"; event: AuditEvent }
 
 export interface Inspector {
   readonly url: string
@@ -151,6 +166,14 @@ export interface Inspector {
   /** 오래된 것부터 */
   history(): CallRecord[]
   clearHistory(): void
+  /** 감사 출처가 연결돼 있는지 */
+  readonly auditConnected: boolean
+  /** 받은 감사 이벤트 (오래된 것부터, 프로필의 비밀 값은 [redacted]) */
+  auditEvents(): AuditEvent[]
+  /** 호출 기록 · 감사 이벤트 구독. 반환 = 해제 */
+  subscribe(listener: (event: InspectorEvent) => void): () => void
+  /** 감사 출처 연결 해제 */
+  close(): void
 }
 
 const DEFAULT_CLIENT_INFO = { name: "mext-inspect", version: VERSION }
@@ -162,6 +185,7 @@ const SECRET_HEADERS = new Set(["authorization", "cookie", "proxy-authorization"
 
 interface Recording {
   exchanges: Exchange[]
+  traceparent: string
   secrets: readonly string[]
   pending: Capture[]
 }
@@ -178,11 +202,41 @@ export function createInspector(options: InspectorOptions): Inspector {
   const recording = new AsyncLocalStorage<Recording>()
   const clients = new Map<string, MextClient>()
   const records: CallRecord[] = []
+  const listeners = new Set<(event: InspectorEvent) => void>()
+  const notify = (event: InspectorEvent): void => {
+    for (const listener of listeners) {
+      try {
+        listener(event)
+      } catch {
+        // 구독자의 예외는 호출 · 수신에 영향을 주지 않는다
+      }
+    }
+  }
   let seq = 0
+
+  /* 감사 이벤트 (§6) */
+  const audits: AuditEvent[] = []
+  const auditLimit = options.auditLimit ?? 500
+  /** 지금 읽을 수 있는 모든 프로필의 비밀 값 (이벤트의 입력 · 요약에 섞여 있으면 가린다) */
+  const allSecrets = (): string[] =>
+    options.profiles.profiles.flatMap((profile) => {
+      try {
+        return resolveProfile(profile, env).secrets
+      } catch {
+        return []
+      }
+    })
+  const unsubscribeAudit = options.audit?.subscribe((raw) => {
+    const event = redactValue(raw, allSecrets()) as AuditEvent
+    audits.push(event)
+    if (audits.length > auditLimit) audits.splice(0, audits.length - auditLimit)
+    notify({ type: "audit", event })
+  })
 
   const recordingFetch = (async (input, init) => {
     const store = recording.getStore()
     if (!store) return baseFetch(input, init)
+    init = withTrace(init, store.traceparent)
     const started = Date.now()
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
     const body = typeof init?.body === "string" ? parseBody(redact(init.body, store.secrets), "application/json") : undefined
@@ -259,6 +313,7 @@ export function createInspector(options: InspectorOptions): Inspector {
     records.push(record)
     if (records.length > limit) records.splice(0, records.length - limit)
     options.onRecord?.(record)
+    notify({ type: "record", record })
     return record
   }
 
@@ -287,6 +342,7 @@ export function createInspector(options: InspectorOptions): Inspector {
     async call(id, input = {}, o = {}) {
       const profile = profileOf(o.profile)
       const started = Date.now()
+      const traceId = randomBytes(16).toString("hex")
       const record: CallRecord = {
         id: ++seq,
         at: new Date(started).toISOString(),
@@ -298,6 +354,7 @@ export function createInspector(options: InspectorOptions): Inspector {
         durationMs: 0,
         progress: [],
         inputs: [],
+        traceId,
         exchanges: [],
       }
       const fail = (error: ErrorBody): CallRecord => {
@@ -305,16 +362,17 @@ export function createInspector(options: InspectorOptions): Inspector {
         record.durationMs = Date.now() - started
         return push(record)
       }
+      // 가릴 값 = 이 프로필뿐 아니라 읽을 수 있는 모든 프로필의 비밀 값 (다른 프로필의 토큰이 입력 · 결과에 섞여도 가린다)
       let secrets: readonly string[]
       try {
-        secrets = resolveProfile(profile, env).secrets
+        secrets = [...new Set([...resolveProfile(profile, env).secrets, ...allSecrets()])]
       } catch (error) {
         if (!(error instanceof ProfileUnavailableError)) throw error
         return fail({ code: error.code, message: error.message, profile: error.profile, missing: [...error.missing] })
       }
       // 입력에 비밀 값이 그대로 들어온 경우 (환경변수와 같은 값) 도 기록에서 가린다
       record.input = redactValue(input, secrets) as Record<string, unknown>
-      const store: Recording = { exchanges: record.exchanges, secrets, pending: [] }
+      const store: Recording = { exchanges: record.exchanges, traceparent: `00-${traceId}-${randomBytes(8).toString("hex")}-01`, secrets, pending: [] }
       const callOptions: CallOptions = {
         onProgress: (update) => {
           record.progress.push(update)
@@ -349,6 +407,13 @@ export function createInspector(options: InspectorOptions): Inspector {
     },
     history: () => [...records],
     clearHistory: () => void (records.length = 0),
+    auditConnected: options.audit !== undefined,
+    auditEvents: () => [...audits],
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+    close: () => unsubscribeAudit?.(),
   }
 }
 
@@ -437,6 +502,19 @@ function parseBody(text: string, contentType: string): unknown {
     return messages
   }
   return tryJson(text)
+}
+
+/**
+ * tools/call 요청에 traceparent 를 싣는다 (요청에 이미 있으면 그대로). 서버는 이 trace ID 를 감사 이벤트의 traceId 로 남긴다.
+ * 다른 요청 (discover · tasks/* 등) · JSON 이 아닌 본문은 건드리지 않는다
+ */
+function withTrace(init: RequestInit | undefined, traceparent: string): RequestInit | undefined {
+  if (typeof init?.body !== "string") return init
+  const message = tryJson(init.body)
+  if (!isRecord(message) || message.method !== "tools/call" || !isRecord(message.params)) return init
+  const meta = isRecord(message.params._meta) ? message.params._meta : {}
+  if (meta.traceparent !== undefined) return init
+  return { ...init, body: JSON.stringify({ ...message, params: { ...message.params, _meta: { ...meta, traceparent } } }) }
 }
 
 function tryJson(text: string): unknown {

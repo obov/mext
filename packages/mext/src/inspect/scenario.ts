@@ -427,7 +427,8 @@ export function stepFromRecord(record: CallRecord, options: { answers?: Answers;
   const step: CallStep = { as: record.profile, call: record.command }
   if (Object.keys(record.input).length > 0) step.input = record.input
   if (record.confirmed) step.confirmed = true
-  if (options.answers) step.answers = options.answers
+  const answers = options.answers ?? (options.decline ? undefined : answersOf(record))
+  if (answers) step.answers = answers
   if (options.decline) step.decline = true
   if (record.ok) step.expect = record.value === undefined ? { ok: true } : { ok: true, value: record.value }
   else {
@@ -435,6 +436,18 @@ export function stepFromRecord(record: CallRecord, options: { answers?: Answers;
     step.expect = { error: typeof error?.reason === "string" ? { code: error.code, reason: error.reason } : (error?.code ?? "UNKNOWN") }
   }
   return step
+}
+
+/** 기록의 입력 요청에 보낸 답 → 시나리오 answers (종류별 마지막 답). 답한 요청이 없으면 undefined */
+function answersOf(record: CallRecord): Answers | undefined {
+  const answers: Answers = {}
+  for (const { kind, answer } of record.inputs) {
+    if (answer === undefined) continue
+    const accepted = answer === true || (typeof answer === "object" && answer.action === "accept")
+    if (kind === "form") answers.form = accepted ? ((typeof answer === "object" && "content" in answer ? answer.content : undefined) ?? {}) : false
+    else answers[kind] = accepted
+  }
+  return Object.keys(answers).length > 0 ? answers : undefined
 }
 
 /** 시나리오 파일 끝에 단계를 덧붙인다 (파일이 없으면 만든다). 반환 = 단계 수 */

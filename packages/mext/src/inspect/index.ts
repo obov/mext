@@ -3,6 +3,10 @@
  * mext inspect CLI 가 쓰는 것과 같은 객체: 호출자 프로필 · Inspector (프로필별 호출 · 호출 기록) · 시나리오.
  * @obov/mext (.) 와 mext start · 고객 CLI 는 이 entry 를 import 하지 않는다
  */
+export { auditChannel, devAuditSource, resolveAudit } from "./audit.ts"
+export type { AuditAvailability, AuditChannel, AuditSource, DevAuditCredentials, DevAuditSourceOptions } from "./audit.ts"
+export { startUiServer, UI_DEFAULT_PORT, UI_TOKEN_HEADER } from "./ui-server.ts"
+export type { UiServer, UiServerOptions } from "./ui-server.ts"
 export { createInspector, InspectUsageError, outcomeOf, redactValue, resolveTarget } from "./inspector.ts"
 export type {
   Answers,
@@ -13,6 +17,7 @@ export type {
   InputRecord,
   InspectCallOptions,
   Inspector,
+  InspectorEvent,
   InspectorOptions,
   InspectTarget,
 } from "./inspector.ts"

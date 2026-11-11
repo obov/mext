@@ -150,8 +150,6 @@ save          { "<변수>": "<값 경로>" }. 성공 값에서 점 구분 경로
 `mext inspect ui` 가 inspector 프로세스 안에서 페이지 하나와 중계 API 를 제공한다. 브라우저는 대상 서버를 직접 호출하지 않는다:
 호출은 inspector 프로세스 (Inspector, §1) 가 보낸다. 프로필의 토큰 · 비밀 헤더 값은 브라우저로 가지 않는다 (프로필 이름만 오간다).
 
-미구현: 이 절 전체
-
 ```text
 브라우저 (ui.html) ─ 같은 출처 /api/* ─► mext inspect ui (Inspector · 프로필 · 시나리오) ─ POST /mcp ─► 대상 서버
 ```
@@ -180,6 +178,7 @@ POST /api/call              { id, input, as, confirmed? } → 응답 = NDJSON �
                             브라우저가 스트림을 닫음 = 취소 (호출 signal abort → 진행 중 요청 종료 · task 는 tasks/cancel)
 POST /api/call/input        { call, request, answer } 입력 요청의 답 (true · false · { action, content }). 대기 중인 요청이 아니면 404
 GET  /api/history           CallRecord[] (오래된 것부터). DELETE = 비움
+GET  /api/audit             AuditEvent[] (오래된 것부터, §6). 감사 출처 없음 = []
 GET  /api/scenarios         inspect/scenarios/*.json 목록 { file, name, description?, steps, error? } (형식 오류 = error 에 문제 목록)
 POST /api/scenarios/run     { file, bail? } → NDJSON: { type: "step", step: StepResult } … { type: "result", result: ScenarioResult }
 POST /api/scenarios/append  { file, record } 호출 기록 (ID) 을 시나리오 단계로 덧붙인다 (§3 --save). file = inspect/scenarios 안의 <이름>.json 만
@@ -210,8 +209,6 @@ GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", 
 
 서버의 감사 이벤트 (AuditEvent, mext.md §11.1) 를 inspector 가 받아 호출 옆에 보여 준다. 에이전트 검증 (§7) 의 통과 기준도 이 이벤트다.
 
-미구현: 이 절 전체
-
 ```text
 감사 출처     AuditSource = { subscribe(listener: (event: AuditEvent) => void): () => void }. Inspector 옵션 audit 로 연결 (@obov/mext/inspect)
 mext dev      대상이 이 프로젝트의 mext dev (대상 URL = .mext/dev/lock 의 url) = 자동 연결: mext dev 의 감사 tap (mext.md §10)
@@ -220,10 +217,16 @@ mext dev      대상이 이 프로젝트의 mext dev (대상 URL = .mext/dev/loc
 그 외 대상    --url 원격 서버 · mext start · auditToken 이 없는 이전 버전 mext dev = 감사 이벤트를 받을 수 없다. 웹 UI 감사 탭 = "사용 불가" + 이유
               프로그램 API 로 직접 연결할 수 있다: createInspector({ audit: 감사 출처 }). 예 = 프로젝트의 감사 저장소를 읽는 출처,
               같은 프로세스에서 서버를 띄운 테스트의 audit.sink 를 잇는 출처 (auditChannel())
-Inspector     받은 이벤트를 최근 500건 보관 (auditEvents()) · onAudit 로 전달. 웹 UI = /api/events 의 { type: "audit", event }
+Inspector     받은 이벤트를 최근 500건 보관 (auditEvents()) · subscribe(listener) 로 전달 ({ type: "audit", event }). close() = 출처 연결 해제
+              웹 UI = /api/events 의 { type: "audit", event } · GET /api/audit
               프로필의 비밀 값 (환경변수에서 읽은 값) 이 이벤트 안에 있으면 [redacted] (§2 출력)
 화면          시간 · 명령어 · outcome (success · error · denied · hidden) · 표면 · 행위자 · client · 승인 신호 · 대상 · 요약. 누르면 이벤트 전체
-              호출 기록의 호출을 열면 그 호출 시간 구간에 든 같은 명령어의 이벤트를 함께 표시
+              호출 결과 옆 = 그 호출의 이벤트 (trace ID 가 같은 것)
+호출과 잇기   Inspector 는 호출마다 새 trace ID 를 만들어 tools/call 요청의 params._meta.traceparent (W3C trace context) 로 싣는다
+              (CallRecord.traceId. 한 호출의 재요청 = 같은 값. 원시 요청에 그대로 보인다)
+              서버는 그 trace ID 를 이벤트의 traceId 로 남긴다 (mext.md §11.1 trace). 호출의 이벤트 = traceId 가 같은 이벤트
+              서버에 tracer 는 있는데 요청 trace context 를 잇지 않는 설정 (propagator 없음) = traceId 가 달라 호출 옆에는 나오지 않는다 (감사 탭에는 나온다)
+              inspector 밖의 호출 (에이전트 · 다른 클라이언트) 의 이벤트 = 감사 탭에만
 ```
 
 ## 7. 에이전트 plugin

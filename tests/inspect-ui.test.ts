@@ -1,0 +1,544 @@
+import { after, before, beforeEach, describe, test } from "node:test"
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { request } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Readable } from "node:stream"
+import { z } from "zod"
+import {
+  ANONYMOUS,
+  createRegistry,
+  defineCommand,
+  loadRegistry,
+  runCli,
+  startMcpHttpServer,
+  unauthenticated,
+  type AuditEvent,
+  type CliIo,
+  type McpHttpServer,
+  type Principal,
+} from "@obov/mext"
+import {
+  auditChannel,
+  createInspector,
+  loadProfiles,
+  parseProfiles,
+  resolveAudit,
+  startUiServer,
+  type CallRecord,
+  type Inspector,
+  type StepResult,
+  type UiServer,
+} from "@obov/mext/inspect"
+import { state } from "./fixtures/inspect/state.ts"
+
+// inspector 웹 UI (specs/inspector.md §5 · §6): 페이지 제공 · 중계 API 의 요청 검사 · 호출 스트림 · 시나리오 · 감사 이벤트.
+// 화면 동작 (ui.html 의 스크립트) 은 자동 테스트 범위 밖 (브라우저 확인은 수동)
+
+const repo = join(import.meta.dirname, "..")
+const FIXTURE = join(import.meta.dirname, "fixtures/inspect")
+
+const ENV = {
+  INSPECT_EDITOR_TOKEN: "tok-editor-7f3a91",
+  INSPECT_EDITOR_KEY: "key-editor-55c2d0",
+  INSPECT_READER_TOKEN: "tok-reader-1b8e44",
+  INSPECT_INTERN_TOKEN: "tok-intern-93aa07",
+  INSPECT_AGENT_TOKEN: "tok-agent-c41f6e",
+  INSPECT_PLAIN_TOKEN: "tok-plain-0d72b5",
+}
+const SECRETS = Object.values(ENV)
+const RW = ["posts:read", "posts:write"]
+const PRINCIPALS: Record<string, Principal> = {
+  [ENV.INSPECT_EDITOR_TOKEN]: { id: "ed", kind: "token", scopes: RW, surface: "web", actor: { kind: "human", id: "ed" } },
+  [ENV.INSPECT_READER_TOKEN]: { id: "rd", kind: "token", scopes: ["posts:read"], surface: "web", actor: { kind: "human", id: "rd" } },
+  [ENV.INSPECT_INTERN_TOKEN]: { id: "intern", kind: "token", scopes: RW, surface: "web", actor: { kind: "human", id: "intern" } },
+  [ENV.INSPECT_AGENT_TOKEN]: { id: "bot", kind: "token", scopes: RW, actor: { kind: "agent", id: "happy-bot" } },
+  [ENV.INSPECT_PLAIN_TOKEN]: { id: "pl", kind: "token", scopes: ["*"] },
+}
+
+const tmpRoots: string[] = []
+after(() => {
+  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true })
+})
+function tmp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tmpRoots.push(dir)
+  return dir
+}
+
+/** NDJSON 응답 → 줄 배열 (스트림 끝까지) */
+async function ndjson(response: Response): Promise<any[]> {
+  const text = await response.text()
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as unknown)
+}
+
+/** NDJSON 스트림에서 조건에 맞는 줄이 나올 때까지 읽는다 (연결은 유지) */
+async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, seen: any[], done: (lines: any[]) => boolean): Promise<void> {
+  const decoder = new TextDecoder()
+  let buffer = ""
+  const deadline = Date.now() + 5_000
+  while (!done(seen)) {
+    if (Date.now() > deadline) throw new Error(`stream timeout: ${JSON.stringify(seen)}`)
+    const chunk = await reader.read()
+    if (chunk.done) break
+    buffer += decoder.decode(chunk.value, { stream: true })
+    let i: number
+    while ((i = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, i)
+      buffer = buffer.slice(i + 1)
+      if (line !== "") seen.push(JSON.parse(line))
+    }
+  }
+}
+
+describe("웹 UI 중계 서버", () => {
+  let mext: McpHttpServer
+  let inspector: Inspector
+  let ui: UiServer
+  let cwd: string
+  /** 모든 /api 응답 본문 (비밀 값이 없는지 마지막에 확인) */
+  let bodies = ""
+
+  before(async () => {
+    const channel = auditChannel()
+    mext = await startMcpHttpServer({
+      registry: await loadRegistry(join(FIXTURE, "commands")),
+      auth: ({ authorization }) => {
+        if (!authorization) return ANONYMOUS
+        const principal = PRINCIPALS[authorization.replace(/^Bearer\s+/i, "")]
+        if (!principal) throw unauthenticated("invalid_token")
+        return principal
+      },
+      approval: { surfaces: { web: "client" } },
+      audit: { sink: (event) => channel.push(event), includeReadOnly: true, includeHidden: true },
+      server: { port: 0 },
+    })
+    // 프로젝트 폴더 사본 (시나리오 덧붙이기가 fixture 를 바꾸지 않게)
+    cwd = tmp("mext-inspect-ui-")
+    cpSync(join(FIXTURE, "inspect"), join(cwd, "inspect"), { recursive: true })
+    inspector = createInspector({ url: mext.url, profiles: loadProfiles(cwd, { env: ENV }), env: ENV, audit: channel })
+    ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd, port: 0 })
+  })
+  after(async () => {
+    await ui.close()
+    inspector.close()
+    await mext.close()
+  })
+  beforeEach(() => {
+    state.posts.clear()
+    state.ran.length = 0
+  })
+
+  const api = async (path: string, init: RequestInit = {}): Promise<Response> =>
+    fetch(new URL(path, ui.url), {
+      ...init,
+      headers: { "X-Mext-Inspect": ui.token, ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}), ...(init.headers as Record<string, string> | undefined) },
+    })
+  const get = async (path: string): Promise<any> => {
+    const text = await (await api(path)).text()
+    bodies += text
+    return JSON.parse(text)
+  }
+  const post = async (path: string, body: unknown): Promise<Response> => api(path, { method: "POST", body: JSON.stringify(body) })
+  const call = async (body: Record<string, unknown>): Promise<CallRecord> => {
+    const response = await post("/api/call", body)
+    const text = await response.text()
+    bodies += text
+    assert.equal(response.status, 200, text)
+    const lines = text.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { type: string; record?: CallRecord })
+    return lines.at(-1)!.record!
+  }
+  /** Host 헤더를 바꿔 보낸 요청의 status (fetch 는 Host 를 바꿀 수 없다) */
+  const rawStatus = (path: string, headers: Record<string, string>): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: ui.port, path, headers }, (res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on("error", reject)
+      req.end()
+    })
+
+  test("바인딩 = 127.0.0.1. 페이지 = 단일 HTML (세션 토큰 · nonce CSP · 외부 요청 없음)", async () => {
+    assert.match(ui.url, /^http:\/\/127\.0\.0\.1:\d+\/$/)
+    const response = await fetch(ui.url)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("content-type"), "text/html; charset=utf-8")
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    const html = await response.text()
+    assert.ok(html.includes(`<meta name="mext-inspect-token" content="${ui.token}">`))
+    assert.ok(!html.includes("__MEXT_INSPECT_"))
+    const nonce = /script-src 'nonce-([^']+)'/.exec(response.headers.get("content-security-policy") ?? "")?.[1]
+    assert.ok(nonce && html.includes(`<script nonce="${nonce}">`) && html.includes(`<style nonce="${nonce}">`))
+    assert.match(response.headers.get("content-security-policy")!, /default-src 'none'.*connect-src 'self'.*frame-ancestors 'none'/)
+    // 의존성 없음: 외부 스크립트 · 스타일 · 이미지 · 폰트 참조가 없다
+    assert.doesNotMatch(html, /<script[^>]+src=|<link\b|<img\b|@import|url\(|https?:\/\/(?!127\.0\.0\.1)/)
+    // 페이지에 프로필의 비밀 값이 없다
+    for (const secret of SECRETS) assert.ok(!html.includes(secret))
+    // 요청마다 다른 nonce
+    const again = /script-src 'nonce-([^']+)'/.exec((await fetch(ui.url)).headers.get("content-security-policy") ?? "")?.[1]
+    assert.notEqual(again, nonce)
+  })
+
+  test("요청 검사: 세션 토큰 없음 · 다름 = 403, 다른 Host (DNS rebinding) = 403, 다른 Origin = 403. CORS 응답 없음", async () => {
+    assert.equal((await fetch(new URL("/api/state", ui.url))).status, 403)
+    assert.equal((await fetch(new URL("/api/state", ui.url), { headers: { "X-Mext-Inspect": "wrong" } })).status, 403)
+    assert.equal((await api("/api/state")).status, 200)
+    // Host
+    const token = { "x-mext-inspect": ui.token }
+    assert.equal(await rawStatus("/api/state", { ...token, host: `127.0.0.1:${ui.port}` }), 200)
+    assert.equal(await rawStatus("/api/state", { ...token, host: `localhost:${ui.port}` }), 200)
+    assert.equal(await rawStatus("/api/state", { ...token, host: "evil.example" }), 403)
+    assert.equal(await rawStatus("/api/state", { ...token, host: `evil.example:${ui.port}` }), 403)
+    assert.equal(await rawStatus("/", { host: "evil.example" }), 403)
+    // Origin
+    assert.equal((await api("/api/state", { headers: { Origin: `http://127.0.0.1:${ui.port}` } })).status, 200)
+    const cross = await api("/api/state", { headers: { Origin: "https://evil.example" } })
+    assert.equal(cross.status, 403)
+    assert.equal(cross.headers.get("access-control-allow-origin"), null)
+    const preflight = await fetch(new URL("/api/call", ui.url), { method: "OPTIONS", headers: { Origin: "https://evil.example", "Access-Control-Request-Method": "POST" } })
+    assert.equal(preflight.status, 403)
+    assert.equal(preflight.headers.get("access-control-allow-origin"), null)
+    // 그 외
+    assert.equal((await api("/api/nope")).status, 404)
+    assert.equal((await api("/other")).status, 404)
+    assert.equal((await api("/api/call", { method: "POST", body: "{}", headers: { "Content-Type": "text/plain" } })).status, 400)
+  })
+
+  test("state · commands · command: 프로필은 환경변수 이름과 설정 여부만. 프로필별 목록 · 보임 여부", async () => {
+    const s = await get("/api/state")
+    assert.deepEqual(s.target, { url: mext.url, source: "flag" })
+    assert.equal(s.default, "editor")
+    assert.equal(s.server.tools, "execute")
+    assert.deepEqual(s.audit, { available: true })
+    assert.deepEqual(s.profiles.find((p: { name: string }) => p.name === "editor").token, { env: "INSPECT_EDITOR_TOKEN", set: true })
+    assert.equal(s.profiles.find((p: { name: string }) => p.name === "offline").available, false)
+
+    const lists = await get("/api/commands?as=agent,editor,offline")
+    assert.deepEqual(lists.map((l: { profile: string; ok: boolean }) => [l.profile, l.ok]), [["agent", true], ["editor", true], ["offline", false]])
+    const ids = (i: number): string[] => lists[i].list.commands.map((c: { id: string }) => c.id)
+    assert.ok(!ids(0).includes("posts.approve") && ids(1).includes("posts.approve"))
+    assert.equal(lists[2].error.code, "PROFILE_UNAVAILABLE")
+    assert.equal((await api("/api/commands?as=ghost")).status, 400)
+
+    const shown = await get("/api/command?id=posts.approve&as=agent,editor")
+    assert.deepEqual([shown.info.id, shown.visibleTo], ["posts.approve", { agent: false, editor: true }])
+    assert.deepEqual(shown.info.inputSchema.required, ["id"])
+    const hidden = await api("/api/command?id=posts.approve&as=agent")
+    assert.equal(hidden.status, 404)
+    assert.equal(((await hidden.json()) as { error: { code: string } }).error.code, "UNKNOWN_COMMAND")
+  })
+
+  test("call 스트림: start → progress → input 요청 → 답 (call/input) → record. 답할 요청이 없으면 404", async () => {
+    const response = await post("/api/call", { id: "reports.build", input: { month: "2026-05" }, as: "editor" })
+    assert.equal(response.headers.get("content-type"), "application/x-ndjson; charset=utf-8")
+    const reader = response.body!.getReader()
+    const seen: any[] = []
+    await readUntil(reader, seen, (lines) => lines.some((l) => l.type === "input"))
+    assert.deepEqual(seen.map((l) => l.type), ["start", "progress", "input"])
+    const input = seen[2].request
+    assert.deepEqual([input.kind, input.message, Object.keys(input.schema.properties)], ["form", "Which format?", ["format"]])
+    assert.equal((await post("/api/call/input", { call: seen[0].call, request: "nope", answer: true })).status, 404)
+    assert.equal((await post("/api/call/input", { call: seen[0].call, request: input.id, answer: "yes" })).status, 400)
+    assert.equal((await post("/api/call/input", { call: seen[0].call, request: input.id, answer: { action: "accept", content: { format: "pdf" } } })).status, 200)
+    await readUntil(reader, seen, (lines) => lines.some((l) => l.type === "record"))
+    const record = seen.at(-1).record as CallRecord
+    assert.deepEqual([record.ok, record.value, record.profile], [true, { month: "2026-05", format: "pdf" }, "editor"])
+    assert.deepEqual(record.inputs, [{ kind: "form", message: "Which format?", answer: { action: "accept", content: { format: "pdf" } } }])
+    // 끝난 호출의 입력 요청 = 없음
+    assert.equal((await post("/api/call/input", { call: seen[0].call, request: input.id, answer: true })).status, 404)
+  })
+
+  test("call: 승인 (unconfirmed → confirmed: true 로 다시 → 성공 · 에이전트 = human_required). 응답에 토큰 값이 없다", async () => {
+    state.posts.set("p1", { id: "p1", title: "Hello", status: "draft" })
+    const first = await call({ id: "posts.publish", input: { id: "p1" }, as: "editor" })
+    assert.deepEqual([first.ok, first.error!.code, first.error!.reason, first.error!.meta_key], [false, "APPROVAL_REQUIRED", "unconfirmed", "dev.mext/approval"])
+    assert.deepEqual(state.ran, [])
+    const agent = await call({ id: "posts.publish", input: { id: "p1" }, as: "agent", confirmed: true })
+    assert.deepEqual([agent.error!.code, agent.error!.reason], ["APPROVAL_REQUIRED", "human_required"])
+    const confirmed = await call({ id: "posts.publish", input: { id: "p1" }, as: "editor", confirmed: true })
+    assert.deepEqual([confirmed.ok, confirmed.confirmed, confirmed.value], [true, true, { id: "p1", status: "published", surface: "web" }])
+    // 원시 요청 = 가린 값
+    const exchange = confirmed.exchanges.findLast((x) => x.rpc === "tools/call")!
+    assert.equal(exchange.request.headers.authorization, "Bearer [redacted]")
+    assert.deepEqual((exchange.request.body as { params: { _meta: Record<string, unknown> } }).params._meta["dev.mext/approval"], { confirmed: true })
+    // 입력에 토큰 값을 넣어도 응답에는 가려진다
+    const echoed = await call({ id: "whoami", input: { echo: ENV.INSPECT_EDITOR_TOKEN }, as: "editor" })
+    assert.equal((echoed.value as { echo: string }).echo, "[redacted]")
+    // 잘못된 요청
+    assert.equal((await post("/api/call", { input: {} })).status, 400)
+    assert.equal((await post("/api/call", { id: "whoami", as: "ghost" })).status, 400)
+  })
+
+  test("스트림을 닫음 = 취소: 입력 요청 대기 중인 호출이 끝나고 기록에 남는다", async () => {
+    const before = inspector.history().length
+    const controller = new AbortController()
+    const response = await api("/api/call", { method: "POST", body: JSON.stringify({ id: "reports.build", input: {}, as: "editor" }), signal: controller.signal })
+    const reader = response.body!.getReader()
+    const seen: any[] = []
+    await readUntil(reader, seen, (lines) => lines.some((l) => l.type === "input"))
+    controller.abort()
+    await reader.read().catch(() => {})
+    const deadline = Date.now() + 3_000
+    while (inspector.history().length === before && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+    const record = inspector.history().at(-1)!
+    assert.deepEqual([record.command, record.ok], ["reports.build", false])
+    assert.equal((await post("/api/call/input", { call: seen[0].call, request: seen.at(-1).request.id, answer: true })).status, 404)
+  })
+
+  test("events 스트림 · history · audit: 호출 기록과 감사 이벤트가 온다 (프로필의 비밀 값은 가린다)", async () => {
+    const stream = await api("/api/events")
+    const reader = stream.body!.getReader()
+    const seen: any[] = []
+    const record = await call({ id: "posts.create", input: { title: `note ${ENV.INSPECT_AGENT_TOKEN}` }, as: "editor" })
+    assert.equal(record.ok, true)
+    await readUntil(reader, seen, (lines) => lines.some((l) => l.type === "record") && lines.some((l) => l.type === "audit" && l.event.command === "posts.create"))
+    await reader.cancel()
+    const audit = seen.find((l) => l.type === "audit" && l.event.command === "posts.create").event as AuditEvent
+    assert.deepEqual([audit.outcome, audit.surface, audit.actor, audit.client?.name], ["success", "web", { kind: "human", id: "ed" }, "mext-inspect"])
+    assert.deepEqual(audit.input, { title: "note [redacted]", tags: [] })
+    assert.equal(seen.find((l) => l.type === "record").record.id, record.id)
+
+    const history = (await get("/api/history")) as CallRecord[]
+    assert.ok(history.some((r) => r.id === record.id))
+    const events = (await get("/api/audit")) as AuditEvent[]
+    assert.ok(events.some((e) => e.command === "posts.create" && e.outcome === "success"))
+    // 숨긴 명령어 호출 시도 · 승인 신호도 감사에 보인다 (서버 audit 설정이 넘기는 범위)
+    await call({ id: "posts.approve", input: { id: "p1" }, as: "agent" })
+    await call({ id: "posts.publish", input: { id: "p1" }, as: "editor" })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const after = (await get("/api/audit")) as AuditEvent[]
+    assert.ok(after.some((e) => e.command === "posts.approve" && e.outcome === "hidden" && e.actor?.kind === "agent"))
+    assert.deepEqual(after.findLast((e) => e.command === "posts.publish")!.approval, { required: true, method: "client", confirmed: false })
+
+    assert.equal((await api("/api/history", { method: "DELETE" })).status, 200)
+    assert.deepEqual(await get("/api/history"), [])
+  })
+
+  test("시나리오: 목록 · 실행 (단계 스트림) · 호출 기록 덧붙이기. inspect/scenarios 밖 경로는 거부", async () => {
+    writeFileSync(join(cwd, "inspect/scenarios/broken.json"), JSON.stringify({ steps: [{ call: "a.b", as: "ghost" }] }))
+    const list = await get("/api/scenarios")
+    assert.deepEqual(list.map((s: { file: string; steps: number }) => [s.file, s.steps]), [["broken.json", 0], ["publish.json", 12]])
+    assert.match(list[0].error[0], /steps\[1\]\.as: unknown profile "ghost"/)
+    assert.equal(list[1].name, "게시 승인 흐름")
+
+    const response = await post("/api/scenarios/run", { file: "publish.json" })
+    const lines = await ndjson(response)
+    bodies += JSON.stringify(lines)
+    const steps = lines.filter((l) => l.type === "step").map((l) => l.step as StepResult)
+    assert.deepEqual([steps.length, steps.every((s) => s.pass)], [12, true])
+    assert.deepEqual([lines.at(-1).type, lines.at(-1).result.pass, lines.at(-1).result.file], ["result", true, "publish.json"])
+    assert.equal((await post("/api/scenarios/run", { file: "broken.json" })).status, 400)
+    assert.equal((await post("/api/scenarios/run", { file: "none.json" })).status, 404)
+
+    // 덧붙이기: 입력 요청에 보낸 답도 단계에 남는다
+    const response2 = await post("/api/call", { id: "reports.build", input: {}, as: "editor" })
+    const reader = response2.body!.getReader()
+    const seen: any[] = []
+    await readUntil(reader, seen, (l) => l.some((x) => x.type === "input"))
+    await post("/api/call/input", { call: seen[0].call, request: seen.at(-1).request.id, answer: { action: "accept", content: { format: "csv" } } })
+    await readUntil(reader, seen, (l) => l.some((x) => x.type === "record"))
+    const record = seen.at(-1).record as CallRecord
+    const appended = await post("/api/scenarios/append", { file: "from-ui.json", record: record.id })
+    assert.deepEqual(await appended.json(), { file: "from-ui.json", steps: 1 })
+    assert.deepEqual(JSON.parse(readFileSync(join(cwd, "inspect/scenarios/from-ui.json"), "utf8")), {
+      name: "from-ui",
+      steps: [{ as: "editor", call: "reports.build", answers: { form: { format: "csv" } }, expect: { ok: true, value: { month: "2026-01", format: "csv" } } }],
+    })
+    const rerun = await ndjson(await post("/api/scenarios/run", { file: "from-ui.json" }))
+    assert.equal(rerun.at(-1).result.pass, true)
+    for (const file of ["../escape.json", "a/b.json", "/tmp/x.json", "notes.txt", ".hidden.json", ""]) {
+      assert.equal((await post("/api/scenarios/append", { file, record: record.id })).status, 400, file)
+      assert.equal((await post("/api/scenarios/run", { file })).status, 400, file)
+    }
+    assert.equal(existsSync(join(cwd, "inspect/escape.json")), false)
+    assert.equal((await post("/api/scenarios/append", { file: "from-ui.json", record: 999_999 })).status, 404)
+  })
+
+  test("모든 /api 응답에 프로필의 토큰 · 환경변수 헤더 값이 없다", () => {
+    assert.ok(bodies.length > 10_000)
+    for (const secret of SECRETS) assert.ok(!bodies.includes(secret), "secret in an /api response")
+  })
+})
+
+describe("웹 UI: 취소 · 감사 출처 없음", () => {
+  test("실행 중인 호출: 스트림을 닫으면 핸들러의 ctx.signal 이 abort 된다. 감사 출처가 없으면 이유를 state 에", async () => {
+    const ran: string[] = []
+    const mext = await startMcpHttpServer({
+      registry: createRegistry({
+        commands: [
+          {
+            id: "jobs.wait",
+            command: defineCommand({
+              description: "Wait until cancelled",
+              input: z.object({}),
+              readOnly: true,
+              execute: (_input, ctx) =>
+                new Promise((_resolve, reject) => {
+                  ran.push("started")
+                  ctx.signal.addEventListener("abort", () => {
+                    ran.push("aborted")
+                    reject(new Error("aborted"))
+                  })
+                }),
+            }),
+          },
+        ],
+      }),
+      server: { port: 0 },
+    })
+    const inspector = createInspector({ url: mext.url, profiles: parseProfiles({ profiles: { anonymous: {} } }, "inline"), env: {} })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: tmp("mext-inspect-ui-"), port: 0, auditReason: "remote target" })
+    try {
+      const headers = { "X-Mext-Inspect": ui.token, "Content-Type": "application/json" }
+      const s = (await (await fetch(new URL("/api/state", ui.url), { headers })).json()) as { audit: unknown }
+      assert.deepEqual(s.audit, { available: false, reason: "remote target" })
+      assert.deepEqual(await (await fetch(new URL("/api/audit", ui.url), { headers })).json(), [])
+      assert.deepEqual(await (await fetch(new URL("/api/scenarios", ui.url), { headers })).json(), [])
+
+      const controller = new AbortController()
+      const response = await fetch(new URL("/api/call", ui.url), { method: "POST", headers, body: JSON.stringify({ id: "jobs.wait" }), signal: controller.signal })
+      const reader = response.body!.getReader()
+      await readUntil(reader, [], (lines) => lines.some((l) => l.type === "start"))
+      const until = async (what: string): Promise<void> => {
+        const deadline = Date.now() + 3_000
+        while (!ran.includes(what)) {
+          if (Date.now() > deadline) throw new Error(`handler not ${what}`)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+      }
+      await until("started")
+      controller.abort()
+      await until("aborted")
+    } finally {
+      await ui.close()
+      await mext.close()
+    }
+  })
+})
+
+describe("감사 출처: 실제 mext dev (감사 tap)", () => {
+  test("대상 = 이 프로젝트의 mext dev → 자동 연결, 호출의 감사 이벤트가 Inspector 에 온다. 그 외 대상 = 사용 불가 + 이유", async () => {
+    const dir = tmp("mext-inspect-dev-")
+    symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"), "dir")
+    mkdirSync(join(dir, "commands"))
+    writeFileSync(
+      join(dir, "commands/ping.ts"),
+      'import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\n\nexport default defineCommand({ description: "ping", input: z.object({ note: z.string().optional() }), readOnly: true, execute: () => ({ pong: true }) })\n',
+    )
+    const bin = join(repo, "packages/mext/src/cli/bin.ts")
+    const dev = spawn(process.execPath, [...process.execArgv.filter((a) => !a.startsWith("--test")), bin, "dev", "--port", "0"], { cwd: dir })
+    let stderr = ""
+    dev.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+    const exited = new Promise((resolve) => dev.on("exit", resolve))
+    const wait = async <T>(check: () => T | undefined | false, what: string): Promise<T> => {
+      const deadline = Date.now() + 15_000
+      for (;;) {
+        const value = check()
+        if (value) return value
+        if (Date.now() > deadline) throw new Error(`timeout: ${what}\n${stderr}`)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
+    try {
+      const url = await wait(() => /listening on (\S+)/.exec(stderr)?.[1], "url")
+      await wait(() => stderr.includes("mext dev: ready"), "ready")
+
+      // 다른 대상 · 이전 형식의 잠금 = 사용 불가
+      const remote = resolveAudit({ url: "https://api.example.com/mcp" }, dir)
+      assert.ok(!remote.available && /only streamed from the mext dev server of this project/.test(remote.reason) && /createInspector\(\{ audit \}\)/.test(remote.reason))
+      const old = tmp("mext-inspect-old-")
+      mkdirSync(join(old, ".mext/dev"), { recursive: true })
+      writeFileSync(join(old, ".mext/dev/lock"), JSON.stringify({ pid: process.pid, url, startedAt: "" }))
+      const older = resolveAudit({ url }, old)
+      assert.ok(!older.available && /older mext/.test(older.reason))
+
+      // 이 프로젝트의 dev (localhost 로 적어도 같은 대상)
+      const audit = resolveAudit({ url: url.replace("127.0.0.1", "localhost") }, dir)
+      assert.ok(audit.available)
+      const SECRET = "tok-dev-profile-41aa"
+      const inspector = createInspector({
+        url,
+        profiles: parseProfiles({ profiles: { dev: { token: { env: "DEV_TOKEN" } } } }, "inline"),
+        env: { DEV_TOKEN: SECRET },
+        audit: audit.source,
+      })
+      try {
+        const seen: AuditEvent[] = []
+        inspector.subscribe((event) => {
+          if (event.type === "audit") seen.push(event.event)
+        })
+        const record = await inspector.call("ping", { note: `my ${SECRET}` })
+        assert.equal(record.ok, true)
+        await wait(() => seen.length >= 1, "audit event")
+        assert.deepEqual([seen[0]!.command, seen[0]!.outcome, seen[0]!.readOnly, seen[0]!.client?.name], ["ping", "success", true, "mext-inspect"])
+        // 프로필의 비밀 값이 입력에 섞여 있으면 가린다
+        assert.deepEqual(seen[0]!.input, { note: "my [redacted]" })
+        // 호출과 이벤트를 잇는 값 = trace ID (inspector 가 tools/call 의 _meta.traceparent 로 싣고, 서버가 이벤트의 traceId 로 남긴다)
+        assert.match(record.traceId, /^[0-9a-f]{32}$/)
+        assert.equal(seen[0]!.traceId, record.traceId)
+        const sent = record.exchanges.findLast((x) => x.rpc === "tools/call")!.request.body as { params: { _meta: { traceparent: string } } }
+        assert.match(sent.params._meta.traceparent, new RegExp(`^00-${record.traceId}-[0-9a-f]{16}-01$`))
+        const again = await inspector.call("ping", {})
+        assert.notEqual(again.traceId, record.traceId)
+        assert.deepEqual(inspector.auditEvents(), seen)
+        assert.equal(inspector.auditConnected, true)
+      } finally {
+        inspector.close()
+      }
+    } finally {
+      dev.kill("SIGINT")
+      await exited
+    }
+  })
+})
+
+describe("mext inspect ui (CLI)", () => {
+  test("--port 0 = 빈 포트에 열고 주소를 출력, SIGINT 까지 실행. 사용 중인 포트 = 오류 + 안내. --as = 사용법 오류", async () => {
+    const mext = await startMcpHttpServer({ registry: await loadRegistry(join(FIXTURE, "commands")), server: { port: 0 } })
+    const run = (argv: string[], signal?: AbortSignal): { done: Promise<number>; err: () => string } => {
+      let stderr = ""
+      const io: Partial<CliIo> = {
+        cwd: FIXTURE,
+        isTTY: false,
+        env: { ...ENV, MEXT_URL: mext.url },
+        stdin: Readable.from([]),
+        stdout: { write: () => true },
+        stderr: { write: (s: string) => (stderr += s) },
+        ...(signal ? { signal } : {}),
+      }
+      return { done: runCli(["inspect", "ui", ...argv], io), err: () => stderr }
+    }
+    try {
+      const controller = new AbortController()
+      const first = run(["--port", "0"], controller.signal)
+      const deadline = Date.now() + 5_000
+      while (!first.err().includes("Press Ctrl-C") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+      const url = /mext inspect: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(first.err())?.[1]
+      assert.ok(url, first.err())
+      assert.match(first.err(), /audit {3}not available for this target/)
+      const page = await fetch(url)
+      assert.equal(page.status, 200)
+      assert.match(await page.text(), /<title>mext inspect<\/title>/)
+      // 같은 포트 = 오류
+      const second = run(["--port", new URL(url).port])
+      assert.equal(await second.done, 1)
+      assert.match(second.err(), /port \d+ is in use\. Pass --port <n>/)
+      controller.abort()
+      assert.equal(await first.done, 0)
+      await assert.rejects(fetch(url))
+      for (const secret of SECRETS) assert.ok(!first.err().includes(secret))
+
+      const usage = run(["--as", "editor"])
+      assert.equal(await usage.done, 2)
+      assert.equal(await run(["--port", "x"]).done, 2)
+    } finally {
+      await mext.close()
+    }
+  })
+})
