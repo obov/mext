@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
@@ -589,6 +589,56 @@ describe("mext inspect CLI (§3)", () => {
     assert.equal(invalid.code, 2)
     assert.match(invalid.stderr, /broken\.json: invalid scenario file\n {2}steps\[1\]\.as: unknown profile "ghost"/)
     assert.equal((await inspect(["run", join(tmp, "none.json")])).code, 2)
+  })
+
+  test("mcp-config: 에이전트용 mcp.toml 스니펫 (토큰 = 환경변수 이름, 값 없음). 파일을 쓰지 않는다. --as 필수", async () => {
+    const url = "http://127.0.0.1:3199/mcp"
+    const r = await inspect(["mcp-config", "--as", "agent", "--name", "demo", "--url", url])
+    assert.equal(r.code, 0, r.stderr)
+    const lines = r.stdout.trimEnd().split("\n")
+    assert.deepEqual(lines.filter((l) => !l.startsWith("#")), ["[mcp_servers.demo]", "url = " + JSON.stringify(url), 'bearer_token_env_var = "INSPECT_AGENT_TOKEN"'])
+    assert.match(r.stdout, /^# 1\. Add it to the mcp\.toml in the bot's folder .* This command does not write that file\.$/m)
+    assert.match(r.stdout, /^# 2\. The Happy daemon reads the token from its own environment: INSPECT_AGENT_TOKEN must be set where the daemon runs/m)
+    // 고정 헤더 = http_headers, 환경변수 참조 헤더 = 넣지 않고 주석 (값은 어디에도 없다: inspect() 가 확인)
+    const editor = await inspect(["mcp-config", "--as", "editor"])
+    assert.match(editor.stdout, /^\[mcp_servers\.inspect\]$/m) // 기본 이름 = 프로젝트 폴더 이름
+    assert.match(editor.stdout, /^http_headers = \{ "X-Trace" = "t-1" \}$/m)
+    assert.match(editor.stdout, /^# Not included: header X-Api-Key comes from \$INSPECT_EDITOR_KEY/m)
+    assert.doesNotMatch(editor.stdout, /"X-Api-Key" =/)
+    // 토큰 없는 프로필 · 환경변수가 설정되지 않은 프로필도 출력한다 (이름만 쓴다)
+    const anonymous = await inspect(["mcp-config", "--as", "anonymous", "--name", "my server"])
+    assert.match(anonymous.stdout, /^\[mcp_servers\."my server"\]$/m)
+    assert.doesNotMatch(anonymous.stdout, /bearer_token_env_var/)
+    assert.match((await inspect(["mcp-config", "--as", "offline"])).stdout, /^bearer_token_env_var = "INSPECT_MISSING_TOKEN"$/m)
+    const json = JSON.parse((await inspect(["mcp-config", "--as", "editor", "--json", "--name", "demo"])).stdout) as Record<string, unknown>
+    assert.deepEqual(
+      [json.name, json.profile, json.bearerTokenEnvVar, json.httpHeaders, json.skippedHeaders, json.toml],
+      [
+        "demo",
+        "editor",
+        "INSPECT_EDITOR_TOKEN",
+        { "X-Trace": "t-1" },
+        [{ name: "X-Api-Key", env: "INSPECT_EDITOR_KEY" }],
+        "[mcp_servers.demo]\nurl = " + JSON.stringify(server.url) + '\nbearer_token_env_var = "INSPECT_EDITOR_TOKEN"\nhttp_headers = { "X-Trace" = "t-1" }\n',
+      ],
+    )
+    // mext dev 대상 = 포트를 고정하라는 안내. 아무 파일도 만들지 않는다
+    const project = mkdtempSync(join(tmpdir(), "mext-inspect-mcp-"))
+    try {
+      mkdirSync(join(project, ".mext/dev"), { recursive: true })
+      writeFileSync(join(project, ".mext/dev/lock"), JSON.stringify({ pid: process.pid, url, startedAt: new Date().toISOString() }))
+      const dev = await inspect(["mcp-config", "--as", "default"], { url: null, cwd: project })
+      assert.match(dev.stdout, /^# This URL is this project's mext dev server\. Keep the port fixed \(mext dev --port 3199\)/m)
+      assert.deepEqual(readdirSync(project), [".mext"])
+      assert.deepEqual(readdirSync(join(project, ".mext/dev")), ["lock"])
+    } finally {
+      rmSync(project, { recursive: true, force: true })
+    }
+    // --as 없음 · 여러 개 · 없는 프로필 = 사용법 오류
+    const none = await inspect(["mcp-config"])
+    assert.deepEqual([none.code, /needs --as <profile>/.test(none.stderr), none.stdout], [2, true, ""])
+    assert.equal((await inspect(["mcp-config", "--as", "editor,agent"])).code, 2)
+    assert.equal((await inspect(["mcp-config", "--as", "ghost"])).code, 2)
   })
 
   test("대상 서버 없음 · 모르는 플래그 · 없는 프로필 = exit 2. 연결 실패 = exit 1. help", async () => {

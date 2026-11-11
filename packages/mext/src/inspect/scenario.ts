@@ -328,6 +328,8 @@ export interface RunScenarioOptions {
   bail?: boolean
   signal?: AbortSignal
   onStep?: (result: StepResult) => void
+  /** 단계를 시작할 때 (오래 걸리는 agent 단계의 진행 표시) */
+  onStepStart?: (info: { step: number; name: string; as: string }) => void
   /** agent 단계가 지시할 에이전트 (§7). 없음 = agent 단계 실패 (AGENT_UNAVAILABLE). close 는 만든 쪽이 한다 */
   agent?: AgentClient
   /** agent 단계: idle 뒤 감사 이벤트를 기다리는 시간 (기본 500ms) */
@@ -342,13 +344,15 @@ export async function runScenario(inspector: Inspector, scenario: Scenario, opti
   for (const [i, step] of scenario.steps.entries()) {
     if (options.signal?.aborted) break
     const as = "agent" in step ? AGENT_AS : inspector.profile(step.as ?? scenario.as).name
+    const name = step.name ?? defaultName(step, as)
+    options.onStepStart?.({ step: i + 1, name, as })
     const result =
       "agent" in step
         ? await runAgent(inspector, step, vars, options)
         : "call" in step
           ? await runCall(inspector, step, as, vars, options.signal)
           : await runCommands(inspector, step, as)
-    const full: StepResult = { step: i + 1, name: step.name ?? defaultName(step, as), as, ...result, pass: result.failures.length === 0 }
+    const full: StepResult = { step: i + 1, name, as, ...result, pass: result.failures.length === 0 }
     steps.push(full)
     options.onStep?.(full)
     if (!full.pass && options.bail === true) break

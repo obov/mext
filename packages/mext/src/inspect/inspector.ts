@@ -170,6 +170,8 @@ export interface Inspector {
   readonly auditConnected: boolean
   /** 받은 감사 이벤트 (오래된 것부터, 프로필의 비밀 값은 [redacted]) */
   auditEvents(): AuditEvent[]
+  /** 값 안의 문자열에서 지금 읽을 수 있는 모든 프로필의 비밀 값을 가린다 (기록 · 이벤트와 같은 규칙) */
+  redact<T>(value: T): T
   /** 호출 기록 · 감사 이벤트 구독. 반환 = 해제 */
   subscribe(listener: (event: InspectorEvent) => void): () => void
   /** 감사 출처 연결 해제 */
@@ -409,6 +411,7 @@ export function createInspector(options: InspectorOptions): Inspector {
     clearHistory: () => void (records.length = 0),
     auditConnected: options.audit !== undefined,
     auditEvents: () => [...audits],
+    redact: <T>(value: T): T => redactValue(value, allSecrets()) as T,
     subscribe(listener) {
       listeners.add(listener)
       return () => void listeners.delete(listener)

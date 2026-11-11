@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs"
-import { relative, resolve } from "node:path"
+import { basename, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { entryFromHelp } from "../client/runner.ts"
 import { CallError } from "../client/typed.ts"
@@ -20,7 +20,7 @@ import {
 import { isAgentClient, type AgentClient, type AgentPluginContext } from "../inspect/agent.ts"
 import { resolveAudit } from "../inspect/audit.ts"
 import { startUiServer, UI_DEFAULT_PORT } from "../inspect/ui-server.ts"
-import { INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, type ProfileSet } from "../inspect/profiles.ts"
+import { findProfile, INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, type ProfileSet } from "../inspect/profiles.ts"
 import {
   appendStep,
   listErrorBody,
@@ -60,9 +60,10 @@ interface Flags {
   save?: string
   port?: string
   agent?: string
+  name?: string
 }
 
-const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "agent"] as const
+const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "agent", "name"] as const
 const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail"] as const
 /** 하위 명령별로 받는 플래그 (공통 제외) */
 const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
@@ -71,7 +72,8 @@ const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
   call: ["confirmed", "decline", "raw", "answers", "save"],
   run: ["bail", "agent"],
   profiles: [],
-  ui: ["port"],
+  ui: ["port", "agent"],
+  "mcp-config": ["name"],
 }
 const COMMON_FLAGS = ["url", "profiles", "as", "json"]
 
@@ -138,7 +140,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
         .map((s) => s.trim())
         .filter((s) => s !== "")
     } else if (name === "answers") flags.answers = parseAnswers(value)
-    else flags[name as "url" | "profiles" | "save" | "port" | "agent"] = value
+    else flags[name as "url" | "profiles" | "save" | "port" | "agent" | "name"] = value
   }
   const [sub, ...args] = positionals
   if (sub === undefined || sub === "help") {
@@ -150,7 +152,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     return EXIT.ok
   }
   const allowed = SUBCOMMAND_FLAGS[sub]
-  if (!allowed) throw new UsageError(`unknown subcommand "${sub}" (commands · show · call · run · profiles · ui)`)
+  if (!allowed) throw new UsageError(`unknown subcommand "${sub}" (commands · show · call · run · profiles · ui · mcp-config)`)
   for (const name of given) {
     if (!COMMON_FLAGS.includes(name) && !allowed.includes(name)) throw new UsageError(`--${name} is not a flag of "${INSPECT_PROG} ${sub}"`)
   }
@@ -167,6 +169,10 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     return ui(target, profiles, flags, io)
   }
   // run = 감사 이벤트를 비교한다 (expect.audit · agent 단계): 대상이 이 프로젝트의 mext dev 면 감사 출처를 잇는다
+  if (sub === "mcp-config") {
+    if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`)
+    return mcpConfig(target, profiles, flags, io)
+  }
   const audit = sub === "run" ? resolveAudit(target, io.cwd) : undefined
   const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit?.available ? { audit: audit.source } : {}) })
   // 이름 확인 (없는 프로필 = 사용법 오류)
@@ -235,6 +241,57 @@ function printProfiles(profiles: ProfileSet, io: CliIo, json: boolean): number {
     p.description ?? "",
   ])
   io.stdout.write(`Profiles: ${source}\n${table([["  NAME", "TOKEN", "HEADERS", "DESCRIPTION"], ...rows]).join("\n")}\n`)
+  return EXIT.ok
+}
+
+/* mcp-config */
+
+/**
+ * 에이전트 (Happy 봇) 가 이 서버를 MCP 서버로 쓰게 하는 설정 스니펫 (mcp.toml 형식, §3). 출력만 한다 (파일을 쓰지 않는다).
+ * 토큰 = 환경변수 이름 (bearer_token_env_var). 값은 읽지도 출력하지도 않는다
+ */
+function mcpConfig(target: InspectTarget, profiles: ProfileSet, flags: Flags, io: CliIo): number {
+  if (!flags.as || flags.as.length !== 1) {
+    throw new UsageError(`"${INSPECT_PROG} mcp-config" needs --as <profile>: the profile whose token the agent will use (profiles: ${profiles.profiles.map((p) => p.name).join(", ")})`)
+  }
+  const profile = findProfile(profiles, flags.as[0])
+  if (!profile) throw new UsageError(`Unknown profile "${flags.as[0]}". Profiles: ${profiles.profiles.map((p) => p.name).join(", ")}`)
+  const name = flags.name ?? (basename(resolve(io.cwd)).replace(/[^A-Za-z0-9_-]+/g, "_") || "mext")
+  const fixed = Object.entries(profile.headers).filter((entry): entry is [string, string] => typeof entry[1] === "string")
+  const fromEnv = Object.entries(profile.headers).flatMap(([header, value]) => (typeof value === "string" ? [] : [{ name: header, env: value.env }]))
+  const key = /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name)
+  const entry = [
+    `[mcp_servers.${key}]`,
+    `url = ${JSON.stringify(target.url)}`,
+    ...(profile.token ? [`bearer_token_env_var = ${JSON.stringify(profile.token.env)}`] : []),
+    ...(fixed.length > 0 ? [`http_headers = { ${fixed.map(([header, value]) => `${JSON.stringify(header)} = ${JSON.stringify(value)}`).join(", ")} }`] : []),
+  ]
+  if (flags.json) {
+    io.stdout.write(
+      formatJson({
+        name,
+        profile: profile.name,
+        url: target.url,
+        bearerTokenEnvVar: profile.token?.env ?? null,
+        httpHeaders: Object.fromEntries(fixed),
+        skippedHeaders: fromEnv,
+        toml: `${entry.join("\n")}\n`,
+      }),
+    )
+    return EXIT.ok
+  }
+  const lines = [
+    `# MCP server entry for a Happy Agent bot, calling as profile "${profile.name}" (${INSPECT_PROG} mcp-config).`,
+    "# 1. Add it to the mcp.toml in the bot's folder (for example ~/Happy/Bots/<bot>/mcp.toml). This command does not write that file.",
+    profile.token
+      ? `# 2. The Happy daemon reads the token from its own environment: ${profile.token.env} must be set where the daemon runs (not only in this shell).`
+      : "# 2. This profile has no token: the bot calls the server anonymously.",
+    "# 3. Ask the bot to reload its MCP servers.",
+    ...entry,
+    ...fromEnv.map((h) => `# Not included: header ${h.name} comes from $${h.env} in this profile, and mcp.toml headers are fixed values only.`),
+    ...(target.source === "dev" ? [`# This URL is this project's mext dev server. Keep the port fixed (mext dev --port ${new URL(target.url).port}) so the entry stays valid.`] : []),
+  ]
+  io.stdout.write(`${lines.join("\n")}\n`)
   return EXIT.ok
 }
 
@@ -506,7 +563,15 @@ async function loadAgent(path: string, io: CliIo): Promise<AgentClient> {
   if (!existsSync(file)) throw new UsageError(`--agent: ${shown(io.cwd, file)} not found`)
   const module = (await import(pathToFileURL(file).href)) as { default?: unknown }
   const plugin = module.default
-  const client: unknown = typeof plugin === "function" ? await (plugin as (context: AgentPluginContext) => unknown)({ cwd: io.cwd, env: io.env }) : plugin
+  let client: unknown = plugin
+  if (typeof plugin === "function") {
+    try {
+      client = await (plugin as (context: AgentPluginContext) => unknown)({ cwd: io.cwd, env: io.env })
+    } catch (error) {
+      // 설정이 빠진 plugin (환경변수 등) = 사용법 오류
+      throw new UsageError(`--agent: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   if (!isAgentClient(client)) {
     throw new UsageError(`--agent: the default export of ${shown(io.cwd, file)} must be an AgentClient ({ connect, send, onEvent }) or a function that returns one`)
   }
@@ -568,10 +633,11 @@ async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io:
   const port = flags.port === undefined ? UI_DEFAULT_PORT : Number(flags.port)
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new UsageError("--port must be a port number (0 = any free port)")
   const audit = resolveAudit(target, io.cwd)
+  const agent = flags.agent !== undefined ? await loadAgent(flags.agent, io) : undefined
   const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit.available ? { audit: audit.source } : {}) })
   let server
   try {
-    server = await startUiServer({ inspector, target, cwd: io.cwd, port, ...(audit.available ? {} : { auditReason: audit.reason }) })
+    server = await startUiServer({ inspector, target, cwd: io.cwd, port, ...(audit.available ? {} : { auditReason: audit.reason }), ...(agent ? { agent } : {}) })
   } catch (error) {
     inspector.close()
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
@@ -584,6 +650,7 @@ async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io:
     `${INSPECT_PROG}: ${server.url}\n` +
       `  target  ${targetLine(target)}\n` +
       `  audit   ${audit.available ? "streaming from mext dev" : "not available for this target"}\n` +
+      (agent ? `  agent   ${agent.name ?? "connected on the first agent step"}\n` : "") +
       "Press Ctrl-C to stop.\n",
   )
   await new Promise<void>((done) => {
@@ -592,6 +659,7 @@ async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io:
   })
   await server.close()
   inspector.close()
+  await agent?.close?.().catch(() => {})
   return EXIT.ok
 }
 
@@ -607,7 +675,8 @@ export function inspectHelp(): string {
     `  ${INSPECT_PROG} call [flags] <id> [input]      Call a command (input: --flag value, or --input-json '<json>')`,
     `  ${INSPECT_PROG} run [<scenario|folder>...]     Run scenario files (default: ${INSPECT_DIR}/scenarios)`,
     `  ${INSPECT_PROG} profiles                       List caller profiles (values are never printed)`,
-    `  ${INSPECT_PROG} ui [--port <n>]                Web UI on http://127.0.0.1:${UI_DEFAULT_PORT} (calls go through this process)`,
+    `  ${INSPECT_PROG} ui [--port <n>] [--agent <m>]  Web UI on http://127.0.0.1:${UI_DEFAULT_PORT} (calls go through this process)`,
+    `  ${INSPECT_PROG} mcp-config --as <profile>      Print the mcp.toml entry that lets an agent (a Happy bot) use this server`,
     "",
     "Server: --url <url>, or MEXT_URL, or the mext dev server running in this project.",
     `Profiles: ${INSPECT_DIR}/${PROFILES_FILE} names tokens and headers by environment variable, e.g.`,
@@ -632,7 +701,7 @@ export function inspectHelp(): string {
       ["--raw", "Also print the raw requests and responses (secrets redacted)"],
     ]).map((l) => `  ${l}`),
     "",
-    "Flags of run:",
+    "Flags of run (--agent also works for ui):",
     ...table([
       ["--bail", "Stop a scenario at its first failing step"],
       ["--agent <module>", 'Agent client for "agent" steps (default export: { connect, send, onEvent })'],

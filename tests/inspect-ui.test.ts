@@ -27,11 +27,13 @@ import {
   parseProfiles,
   resolveAudit,
   startUiServer,
+  type AgentObservation,
   type CallRecord,
   type Inspector,
   type StepResult,
   type UiServer,
 } from "@obov/mext/inspect"
+import { scriptedAgent } from "./fixtures/inspect/agents/scripted.ts"
 import { state } from "./fixtures/inspect/state.ts"
 
 // inspector 웹 UI (specs/inspector.md §5 · §6): 페이지 제공 · 중계 API 의 요청 검사 · 호출 스트림 · 시나리오 · 감사 이벤트.
@@ -358,6 +360,68 @@ describe("웹 UI 중계 서버", () => {
     }
     assert.equal(existsSync(join(cwd, "inspect/escape.json")), false)
     assert.equal((await post("/api/scenarios/append", { file: "from-ui.json", record: 999_999 })).status, 404)
+  })
+
+  test("agent 단계 (§7): 에이전트 없이 연 UI = AGENT_UNAVAILABLE. agent 로 연 UI = step-start → step (지시문 · 에이전트의 말 · 도구 호출 · 서버가 본 호출)", async () => {
+    writeFileSync(
+      join(cwd, "inspect/scenarios/with-agent.json"),
+      JSON.stringify({
+        name: "agent",
+        steps: [
+          { call: "posts.create", input: { title: "Hello" }, save: { postId: "id" } },
+          {
+            name: "에이전트는 게시하지 못한다",
+            agent: 'say I will try.\ncall posts.publish {"id":"{{postId}}"}',
+            from: { actor: { kind: "agent" } },
+            expect: { audit: [{ command: "posts.publish", outcome: "denied" }], none: [{ command: "posts.publish", outcome: "success" }] },
+          },
+        ],
+      }),
+    )
+    try {
+      const state0 = await get("/api/state")
+      assert.deepEqual(state0.agent, { available: false })
+      const listed = (await get("/api/scenarios")).find((s: { file: string }) => s.file === "with-agent.json")
+      assert.deepEqual([listed.steps, listed.agentSteps], [2, 1])
+      const without = await ndjson(await post("/api/scenarios/run", { file: "with-agent.json" }))
+      bodies += JSON.stringify(without)
+      const failed = without.find((l) => l.type === "step" && l.step.step === 2).step as StepResult
+      assert.deepEqual([failed.pass, failed.as, failed.failures[0]!.path, String(failed.failures[0]!.actual).startsWith("AGENT_UNAVAILABLE: ")], [false, "agent", "agent", true])
+
+      // 같은 Inspector 에 에이전트를 붙여 연 UI
+      const bot = scriptedAgent({ url: mext.url, token: ENV.INSPECT_AGENT_TOKEN })
+      const withAgent = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd, port: 0, agent: bot })
+      try {
+        const call = (path: string, init: RequestInit = {}): Promise<Response> =>
+          fetch(new URL(path, withAgent.url), { ...init, headers: { "X-Mext-Inspect": withAgent.token, ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}) } })
+        const state1 = (await (await call("/api/state")).json()) as { agent: unknown }
+        assert.deepEqual(state1.agent, { available: true, name: "scripted" })
+        const text = await (await call("/api/scenarios/run", { method: "POST", body: JSON.stringify({ file: "with-agent.json" }) })).text()
+        bodies += text
+        const lines = text.split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as any)
+        assert.deepEqual(lines.map((l) => (l.type === "step" || l.type === "step-start" ? [l.type, l.step.step ?? l.step] : [l.type])), [
+          ["step-start", 1],
+          ["step", 1],
+          ["step-start", 2],
+          ["step", 2],
+          ["result"],
+        ])
+        assert.deepEqual([lines[2].name, lines[2].as], ["에이전트는 게시하지 못한다", "agent"])
+        const step = lines[3].step as StepResult
+        assert.deepEqual([step.pass, step.failures], [true, []])
+        const seen = step.outcome as AgentObservation
+        assert.equal(seen.instruction.split("\n")[0], "say I will try.")
+        assert.match(seen.instruction, /"id":"p\d+"/)
+        assert.deepEqual(seen.messages, ["I will try."])
+        assert.deepEqual(seen.tools.map((t) => [t.name, t.ok]), [["posts.publish", false]])
+        assert.deepEqual(seen.events.map((e) => [e.command, e.outcome, e.actor?.kind, e.client?.name]), [["posts.publish", "denied", "agent", "scripted-agent"]])
+        assert.equal(lines[4].result.pass, true)
+      } finally {
+        await withAgent.close()
+      }
+    } finally {
+      rmSync(join(cwd, "inspect/scenarios/with-agent.json"))
+    }
   })
 
   test("모든 /api 응답에 프로필의 토큰 · 환경변수 헤더 값이 없다", () => {

@@ -6,6 +6,7 @@ import { join, resolve } from "node:path"
 import { CallError } from "../client/typed.ts"
 import type { CommandInfo, CommandList, InputAnswer, InputRequestInfo } from "../client/types.ts"
 import { VERSION } from "../version-constant.ts"
+import type { AgentClient } from "./agent.ts"
 import { InspectUsageError, orderedBody, type ErrorBody, type Inspector, type InspectTarget } from "./inspector.ts"
 import { INSPECT_DIR } from "./profiles.ts"
 import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError, SCENARIOS_DIR, stepFromRecord } from "./scenario.ts"
@@ -34,6 +35,8 @@ export interface UiServerOptions {
   port?: number
   /** 감사 이벤트를 받을 수 없는 이유 (Inspector 에 감사 출처가 없을 때 화면에 표시) */
   auditReason?: string
+  /** 시나리오의 agent 단계가 지시할 에이전트 (§7). 없음 = agent 단계 실패 (AGENT_UNAVAILABLE). close 는 만든 쪽이 한다 */
+  agent?: AgentClient
 }
 
 export interface UiServer {
@@ -115,6 +118,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         default: inspector.profileSet.default,
         profiles: inspector.profiles(),
         audit: inspector.auditConnected ? { available: true } : { available: false, reason: options.auditReason ?? "No audit source is connected." },
+        agent: options.agent ? { available: true, ...(options.agent.name !== undefined ? { name: options.agent.name } : {}) } : { available: false },
       })
     },
     "GET /api/commands": async (_req, res, url) => {
@@ -227,7 +231,13 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         names.map((file) => {
           try {
             const scenario = loadScenario(join(scenariosDir, file), inspector.profileSet)
-            return { file, name: scenario.name, ...(scenario.description !== undefined ? { description: scenario.description } : {}), steps: scenario.steps.length }
+            return {
+              file,
+              name: scenario.name,
+              ...(scenario.description !== undefined ? { description: scenario.description } : {}),
+              steps: scenario.steps.length,
+              agentSteps: scenario.steps.filter((step) => "agent" in step).length,
+            }
           } catch (error) {
             return { file, name: file, steps: 0, error: error instanceof ScenarioFileError ? [...error.issues] : [String(error)] }
           }
@@ -255,6 +265,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         const result = await runScenario(inspector, scenario, {
           bail: body.bail === true,
           signal: controller.signal,
+          ...(options.agent ? { agent: options.agent } : {}),
+          onStepStart: (info) => send({ type: "step-start", ...info }),
           onStep: (step) => send({ type: "step", step }),
         })
         send({ type: "result", result: { ...result, file: body.file } })

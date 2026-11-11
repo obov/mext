@@ -68,6 +68,8 @@ export interface AgentObservation {
   ok: boolean
   /** ok 아님 = 이유 ("timeout" · error 이벤트의 메시지 · "cancelled") */
   problem?: string
+  /** 보낸 지시문 */
+  instruction: string
   /** 관찰 구간에 온 이 에이전트의 감사 이벤트 (오래된 것부터) */
   events: AuditEvent[]
   /** 에이전트가 한 말 */
@@ -152,7 +154,15 @@ export async function instructAgent(inspector: Inspector, agent: AgentClient, op
     if (Number.isFinite(at) && at < started) return false
     return options.from === undefined || matches(options.from, event)
   })
-  return { ok: problem === undefined, ...(problem !== undefined ? { problem } : {}), events, messages, tools }
+  // 에이전트가 한 말 · 도구 호출에 프로필의 비밀 값이 섞여 있으면 가린다 (감사 이벤트는 받을 때 이미 가렸다)
+  return inspector.redact({
+    ok: problem === undefined,
+    ...(problem !== undefined ? { problem } : {}),
+    instruction: options.text,
+    events,
+    messages,
+    tools,
+  })
 }
 
 /** 기대와 관찰한 이벤트 비교. 못 찾은 audit 항목 · 걸린 none 항목 = failures */

@@ -87,6 +87,9 @@ h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .steps { margin: 6px 0 0; padding: 0; list-style: none; }
 .steps li { padding: 2px 0; }
 .steps .fail { color: var(--dim); font-family: var(--mono); font-size: 11px; padding-left: 18px; }
+.steps .agent { padding-left: 18px; }
+.steps .agent h5 { margin: 8px 0 2px; font-size: 11px; color: var(--dim); font-weight: 600; }
+.steps .agent .said { white-space: pre-wrap; padding: 2px 0; }
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 16px; width: min(520px, 90vw); }
 dialog::backdrop { background: rgba(0, 0, 0, .45); }
 dialog h4 { margin: 0 0 8px; font-size: 14px; }
@@ -738,8 +741,21 @@ function renderSide() {
                 { class: "body" },
                 s.description ? h("div", { class: "muted" }, s.description) : null,
                 s.error ? h("div", { class: "note" }, "Invalid file: ", s.error.join("; ")) : null,
-                steps.length
-                  ? h("ul", { class: "steps" }, steps.map((st) => [h("li", {}, h("span", { class: st.pass ? "ok" : "bad" }, st.pass ? "✓ " : "✗ "), `${st.step}. ${st.name} `, h("small", { class: "muted" }, `as ${st.as} · ${st.durationMs} ms`)), st.failures.map((f) => h("li", { class: "fail" }, `${f.path}: expected ${JSON.stringify(f.expected)}, got ${JSON.stringify(f.actual)}`))]))
+                s.agentSteps > 0 && !S.state.agent.available
+                  ? h("div", { class: "note" }, `${s.agentSteps} agent step${s.agentSteps === 1 ? "" : "s"}: no agent is connected. Start with “mext inspect ui --agent <module>” to run them.`)
+                  : null,
+                s.agentSteps > 0 && S.state.agent.available ? h("div", { class: "muted" }, `Agent: ${S.state.agent.name || "connected"}`) : null,
+                steps.length || (run && run.current)
+                  ? h(
+                      "ul",
+                      { class: "steps" },
+                      steps.map((st) => [
+                        h("li", {}, h("span", { class: st.pass ? "ok" : "bad" }, st.pass ? "✓ " : "✗ "), `${st.step}. ${st.name} `, h("small", { class: "muted" }, `as ${st.as} · ${st.durationMs} ms`)),
+                        st.failures.map((f) => h("li", { class: "fail" }, `${f.path}: expected ${JSON.stringify(f.expected)}, got ${JSON.stringify(f.actual)}`)),
+                        st.outcome && Array.isArray(st.outcome.events) ? h("li", { class: "agent" }, agentDetails(st)) : null,
+                      ]),
+                      run && run.current ? h("li", { class: "muted" }, `… ${run.current.step}. ${run.current.name} `, h("small", {}, run.current.as === "agent" ? "waiting for the agent" : "running")) : null,
+                    )
                   : null,
               )
             : null,
@@ -781,16 +797,51 @@ async function clearHistory() {
   S.history = []
   renderSide()
 }
+/** agent 단계의 결과: 지시문 · 에이전트가 한 말 · 에이전트 쪽 도구 호출 · 서버가 본 호출 (감사 이벤트). 판정은 서버가 본 호출로만 한다 */
+function agentDetails(st) {
+  const o = st.outcome
+  const said = o.messages.length ? o.messages.map((m) => h("div", { class: "said" }, m)) : h("div", { class: "muted" }, "(nothing)")
+  const tools = o.tools.map((t) =>
+    h("details", {}, h("summary", {}, h("span", { class: t.ok === false ? "bad" : "ok" }, t.ok === false ? "✗ " : "✓ "), h("code", {}, t.name)), jsonBlock({ input: t.input, output: t.output })),
+  )
+  const saw = o.events.map((e) =>
+    h(
+      "details",
+      {},
+      h("summary", {}, h("span", { class: e.outcome === "success" ? "ok" : "bad" }, e.outcome), " ", h("code", {}, e.command), h("small", { class: "muted" }, ` ${[e.actor ? `${e.actor.kind}:${e.actor.id}` : null, e.client ? e.client.name : null, e.error ? e.error.code : null].filter(Boolean).join(" · ")}`)),
+      jsonBlock(auditLine(e)),
+    ),
+  )
+  return h(
+    "details",
+    { open: !st.pass },
+    h("summary", {}, `Agent · said ${o.messages.length} · tool calls ${o.tools.length} · server saw ${o.events.length}`),
+    o.ok ? null : h("div", { class: "note" }, `The agent did not finish: ${o.problem}`),
+    h("h5", {}, "Instruction"),
+    jsonBlock(o.instruction),
+    h("h5", {}, "Server saw (audit events — the pass criterion)"),
+    saw.length ? saw : h("div", { class: "muted" }, "No call from the agent reached the server."),
+    h("h5", {}, "Agent said"),
+    said,
+    h("h5", {}, `Agent's own tool calls (${o.tools.length}, not used for pass / fail)`),
+    tools.length ? tools : h("div", { class: "muted" }, "(none reported)"),
+  )
+}
+
 async function loadScenarios() {
   S.scenarios = await getJson("/api/scenarios")
   renderSide()
 }
 async function runScenario(file) {
-  const run = (S.scenarioRuns[file] = { running: true, steps: [], result: null })
+  const run = (S.scenarioRuns[file] = { running: true, steps: [], result: null, current: null })
   renderSide()
   try {
     for await (const event of stream("/api/scenarios/run", { file })) {
-      if (event.type === "step") run.steps.push(event.step)
+      if (event.type === "step-start") run.current = { step: event.step, name: event.name, as: event.as }
+      else if (event.type === "step") {
+        run.current = null
+        run.steps.push(event.step)
+      }
       else if (event.type === "result") run.result = event.result
       renderSide()
     }
@@ -798,6 +849,7 @@ async function runScenario(file) {
     toast(error.message)
   }
   run.running = false
+  run.current = null
   renderSide()
 }
 

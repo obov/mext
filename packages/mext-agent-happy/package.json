@@ -1,0 +1,18 @@
+{
+  "name": "@obov/mext-agent-happy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "mext inspect agent plugin for a Happy Agent bot (REST send + event stream). Not published.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18",
+    "bun": ">=1.4"
+  },
+  "devDependencies": {
+    "@obov/mext": "*"
+  }
+}

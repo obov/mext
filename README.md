@@ -228,7 +228,19 @@ const inspector = createInspector({ url, profiles: loadProfiles(process.cwd()), 
 mext inspect run --agent ./inspect/agent.ts     # 모듈의 default export = AgentClient ({ connect, send, onEvent }), 또는 그것을 만드는 함수
 ```
 
+웹 UI 도 같은 플래그 (`mext inspect ui --agent <모듈>`): 시나리오 탭에서 agent 단계를 실행하고 지시문 · 서버가 본 호출 · 에이전트의 말 · 에이전트 쪽 도구 호출을 나란히 본다.
+
 에이전트 연결 (plugin) 은 `AgentClient` 를 구현한 모듈이다: `send({ text })` 로 지시를 전하고, 처리가 끝나면 `{ type: "idle" }` 이벤트를 알린다. 에이전트가 이 서버를 MCP 서버로 쓰도록 등록하는 일은 plugin 밖 (에이전트 설정) 이다. 타입: `@obov/mext/inspect` 의 `AgentClient` · `AgentEvent`.
+
+Happy Agent 봇용 plugin = [packages/mext-agent-happy](packages/mext-agent-happy/src/index.ts) (이 저장소 안에서만 쓰는 private 패키지, npm 배포 없음). 봇 쪽 준비는 두 가지다: 봇 폴더의 `mcp.toml` 에 이 서버를 등록하고 (스니펫 = `mext inspect mcp-config --as <프로필>`, 파일은 직접 고친다), Happy 에서 그 봇에게 메시지를 한 번 보낸다.
+
+```sh
+mext inspect mcp-config --as agent --name my_server     # [mcp_servers.my_server] url · bearer_token_env_var (토큰은 환경변수 이름만)
+MEXT_HAPPY_AGENT_ID=<봇의 agent ID> MEXT_HAPPY_SOCKET=<데몬 socket 경로> MEXT_HAPPY_TOKEN_FILE=<데몬 토큰 파일 경로> \
+  mext inspect run --agent packages/mext-agent-happy/src/index.ts
+```
+
+plugin 은 Happy 데몬의 세 경로 (메시지 전송 · 이벤트 스트림 · mode 조회) 만 부르고, 데몬 토큰은 파일 경로로만 받아 요청 헤더에만 쓴다.
 
 ## 관측 (instrumentation.ts)
 
