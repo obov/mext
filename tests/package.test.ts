@@ -114,6 +114,8 @@ test("dist: @obov/mext/inspect = dist/inspect/index.js. 기본 entry · mext bin
       [],
       `${entry} imports inspector code`,
     )
+    // 감사 tap (서버 자식 쪽) = mext dev 가 fork 하는 cli/dev-server.js 만 읽는다 (mext.md §10)
+    assert.ok(!files.includes("cli/dev-tap.js") && !files.includes("cli/dev-server.js"), `${entry} imports the dev audit tap`)
   }
   // mext inspect 는 inspector 코드를 읽는다 (같은 방법으로 확인)
   assert.ok(reach("cli/inspect.js").includes("inspect/inspector.js"))

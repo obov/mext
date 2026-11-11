@@ -20,6 +20,7 @@ import { redirectStdout, serveMcpStdio } from "../mcp/stdio.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRegistry } from "../scan.ts"
+import { createDevAuditHub, newAuditToken, type DevAuditHub } from "./dev-audit.ts"
 import { acquireDevLock, releaseDevLock, updateDevLock, type DevLock } from "./dev-lock.ts"
 import type { DevChildMessage, DevParentMessage } from "./dev-server.ts"
 import { table } from "./help.ts"
@@ -155,9 +156,11 @@ async function supervise(args: DevArgs, io: CliIo): Promise<number> {
   const cwd = resolve(io.cwd)
   const log = (line: string): void => void io.stderr.write(`${DEV_PROG}: ${line}\n`)
 
+  // 감사 tap (spec §10): 실행마다 새 토큰. 잠금 파일에만 적는다 (출력하지 않는다)
+  const auditToken = newAuditToken()
   let lock: DevLock
   try {
-    const got = acquireDevLock(cwd)
+    const got = acquireDevLock(cwd, null, auditToken)
     if ("running" in got) {
       const where = got.running.url ? `at ${got.running.url}` : "(starting)"
       io.stderr.write(
@@ -174,7 +177,7 @@ async function supervise(args: DevArgs, io: CliIo): Promise<number> {
   const onExit = (): void => releaseDevLock(cwd)
   process.on("exit", onExit)
 
-  const supervisor = new DevSupervisor(cwd, log)
+  const supervisor = new DevSupervisor(cwd, log, createDevAuditHub(auditToken))
   try {
     const first = await supervisor.start()
     const host = args.host ?? first?.host ?? DEFAULT_HOST
@@ -238,10 +241,13 @@ class DevSupervisor {
   private debounce: NodeJS.Timeout | undefined
   private changed = new Set<string>()
   private firstConfig: ((server: { host?: string; port?: number } | undefined) => void) | undefined
+  /** 감사 tap: 자식이 넘긴 이벤트 보관 · endpoint */
+  private readonly audit: DevAuditHub
 
-  constructor(cwd: string, log: (line: string) => void) {
+  constructor(cwd: string, log: (line: string) => void, audit: DevAuditHub) {
     this.cwd = cwd
     this.log = log
+    this.audit = audit
     this.commandsDir = resolve(cwd, "commands")
     this.optionalDirs = ["routes", "resources", "prompts"].map((name) => resolve(cwd, name))
   }
@@ -292,6 +298,7 @@ class DevSupervisor {
     child.proc.on("message", (message: DevChildMessage) => {
       if (message.type === "config") this.onConfig(child, message)
       else if (message.type === "ready") this.onReady(child, message.port, message.commands)
+      else if (message.type === "audit") this.audit.push(message.event)
       else if (message.type === "error") {
         failed = true
         this.onLoadFailed(child, message.message)
@@ -391,6 +398,8 @@ class DevSupervisor {
   /* -------------------------------------------------------------- 요청 중계 */
 
   private dispatch(req: IncomingMessage, res: ServerResponse): void {
+    // 감사 tap endpoint = 감독 프로세스가 직접 응답 (자식으로 중계하지 않는다. 재시작 중에도 응답)
+    if (this.audit.handle(req, res)) return
     if (this.pending) {
       this.queue.push(() => this.dispatch(req, res))
       return
@@ -523,6 +532,7 @@ class DevSupervisor {
     this.closing = true
     clearTimeout(this.debounce)
     for (const w of this.watchers.values()) w.close()
+    this.audit.close()
     this.watchers.clear()
     const children = [this.current, this.pending, ...this.retired].filter((c): c is ServerChild => c !== undefined)
     const exited = children.map(

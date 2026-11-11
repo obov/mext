@@ -715,8 +715,8 @@ state         재시작 = 새 자식의 새 state. memoryState 의 실행 중 ta
 재시작 중     새 자식 준비까지 요청 대기 후 새 자식이 처리. 진행 중 요청은 이전 자식이 끝까지 처리 후 종료
 로드 오류     stderr 출력. 이전 자식이 계속 처리, 이전 자식이 없으면 503 + JSON-RPC 오류. 다음 변경에 재시도
 잠금          .mext/dev/lock = { pid, url, startedAt, auditToken }. 실행 중인 dev 가 있으면 두 번째 mext dev = 오류 (URL · PID 안내)
-              미구현: auditToken = 실행마다 임의 값 (감사 tap 의 endpoint 용). 파일 권한 600 · dev 종료 시 파일 삭제. 로그 · 오류 메시지에 출력하지 않는다
-감사 tap      미구현: mext dev (HTTP) 만. 서버 자식이 감사 이벤트 (§11.1) 를 감독 프로세스로 넘기고, 감독 프로세스가 dev 전용 endpoint 로 내보낸다
+              auditToken = 실행마다 임의 값 (감사 tap 의 endpoint 용). 파일 권한 600 · dev 종료 시 파일 삭제. 로그 · 오류 메시지에 출력하지 않는다
+감사 tap      mext dev (HTTP) 만. 서버 자식이 감사 이벤트 (§11.1) 를 감독 프로세스로 넘기고, 감독 프로세스가 dev 전용 endpoint 로 내보낸다
               용도 = mext inspect 의 감사 표시 · 에이전트 검증 (inspector.md §6). 프로젝트 설정 (mext.config.ts) 을 바꾸지 않는다
               mext dev --stdio · mext start · server.js · handler.js · 로컬 bin · 고객 CLI = 없다 (코드 경로 없음)
   endpoint    GET /__mext/dev/audit (감독 프로세스의 주소). 응답 = NDJSON 스트림 (연결 유지): 보관 중인 이벤트 후 새 이벤트

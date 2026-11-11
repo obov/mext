@@ -6,6 +6,7 @@
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { relative } from "node:path"
+import type { AuditEvent } from "../audit.ts"
 import { loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
@@ -14,10 +15,14 @@ import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { resolveTypesPath, writeTypes } from "../typegen.ts"
+import { tapAudit } from "./dev-tap.ts"
 
 /** 자식 → 부모 */
 export type DevChildMessage =
-  | {
+  | { type: "error"; message: string }
+  /** 감사 tap (spec §10): 호출 1건의 감사 이벤트 */
+  | { type: "audit"; event: AuditEvent }
+| {
       type: "config"
       commandsDir: string
       routesDir: string
@@ -68,8 +73,12 @@ async function main(): Promise<void> {
   )
   const routes = await loadRoutes(routesDir)
   generateTypes(cwd, config.types, commandsDir)
+  // 감사 tap: 모든 호출의 이벤트를 감독 프로세스로 (전달을 기다리지 않는다). 프로젝트 audit 설정의 동작은 그대로
+  const tapped = tapAudit(registry, config.audit, (event) => {
+    if (process.connected) process.send!({ type: "audit", event } satisfies DevChildMessage, undefined, {}, () => {})
+  })
   const listener = createMcpHttpHandler({
-    registry,
+    registry: tapped.registry,
     instrumentation,
     ...(config.app ? { app: config.app } : {}),
     ...(config.auth ? { auth: config.auth } : {}),
@@ -77,6 +86,7 @@ async function main(): Promise<void> {
     ...(config.oauth ? { oauth: config.oauth } : {}),
     ...(routes.length > 0 ? { routes } : {}),
     ...mcpDeclarations(config),
+    audit: tapped.audit,
     server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
     onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
   })
