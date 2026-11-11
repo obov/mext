@@ -12,12 +12,11 @@ import {
   loadProfiles,
   parseScenario,
   runScenario,
-  type AgentClient,
   type AgentEvent,
   type AgentObservation,
   type Inspector,
 } from "@obov/mext/inspect"
-import plugin, { ENV_AGENT_ID, ENV_SOCKET, ENV_TOKEN_FILE, happyAgent } from "@obov/mext-agent-happy"
+import plugin, { ENV_AGENT_ID, ENV_SOCKET, ENV_TOKEN_FILE, happyAgent, type HappyAgentClient } from "@obov/mext-agent-happy"
 import { MODE, startFakeDaemon, type FakeDaemon } from "./fixtures/happy/daemon.ts"
 import { state } from "./fixtures/inspect/state.ts"
 
@@ -53,10 +52,10 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 describe("Happy 봇 plugin: 가짜 데몬", () => {
   let daemon: FakeDaemon
-  let agent: AgentClient
+  let agent: HappyAgentClient
   let events: AgentEvent[]
 
-  const make = (options: Partial<Parameters<typeof happyAgent>[0]> = {}): AgentClient => {
+  const make = (options: Partial<Parameters<typeof happyAgent>[0]> = {}): HappyAgentClient => {
     const made = happyAgent({ agentId: BOT, socketPath: daemon.socketPath, tokenFile: daemon.tokenFile, retryMs: 10, ...options })
     made.onEvent((event) => events.push(event))
     return made
@@ -282,6 +281,57 @@ describe("Happy 봇 plugin: 가짜 데몬", () => {
       { type: "text", text: "The daemon token is [redacted]." },
       { type: "error", message: "the agent's run ended as failed (reason: [redacted])" },
     ])
+  })
+
+  test("mode() = 지금의 mode (지시 전 권한 모드 확인). trace = 이 에이전트의 이벤트 종류 · 모양만 (본문 · 다른 에이전트 · 토큰 값 없음)", async () => {
+    assert.deepEqual(await agent.mode(), MODE)
+    daemon.modes.set(BOT, { ...MODE, permissionMode: "read_only" })
+    assert.equal((await agent.mode()).permissionMode, "read_only")
+    daemon.modes.set(BOT, MODE)
+    assert.deepEqual(daemon.requests.map((r) => r.path), [`/v0/agents/${BOT}/mode`, `/v0/agents/${BOT}/mode`])
+
+    const lines: string[] = []
+    await agent.close?.()
+    events.length = 0
+    agent = make({ trace: (line) => lines.push(line) })
+    await agent.connect()
+    await agent.send({ text: "SECRET-INSTRUCTION" })
+    const theirs = daemon.startRun(OTHER, ["someoneelse1"])
+    theirs.say("OTHER-AGENT-TEXT")
+    theirs.finish()
+    const run = daemon.startRun(BOT, [lastSent()])
+    run.tool("mcp__mext__execute", { command: "SECRET-ARGUMENT" }, { output: `token ${daemon.token}` }, "completed", { review: { outcome: "allowed", reason: "SECRET-REASON" } })
+    run.say("SECRET-ANSWER")
+    run.finish()
+    await until(() => events.at(-1)?.type === "idle", "idle")
+    const kinds = [...new Set(lines.map((l) => l.split(" ")[0]!))].sort((x, y) => x.localeCompare(y))
+    assert.deepEqual(kinds, ["agent.context.updated", "agent.updated", "message.created", "message.delta", "message.updated", "run.finished", "run.started"])
+    assert.ok(lines.some((l) => /^run\.started run=\w+:running\/null accepted=1$/.test(l)), lines.join("\n"))
+    assert.ok(lines.some((l) => /^message\.updated runId=\w+ message=\w+:agent\[tool_call\(mcp__mext__execute:completed\+result,review=allowed\)\]$/.test(l)))
+    assert.ok(lines.some((l) => /^message\.updated runId=\w+ message=\w+:agent\[reasoning,text\(13\)\]$/.test(l)))
+    assert.ok(lines.some((l) => /^run\.finished run=\w+:completed\/completed$/.test(l)))
+    const all = lines.join("\n")
+    assert.doesNotMatch(all, /SECRET|OTHER-AGENT|someoneelse/)
+    assert.ok(!all.includes(daemon.token))
+    // trace 가 던져도 수신은 그대로
+    await agent.close?.()
+    events.length = 0
+    agent = make({ trace: () => { throw new Error("trace failed") } })
+    await agent.connect()
+    await agent.send({ text: "x" })
+    daemon.startRun(BOT, [lastSent()]).finish()
+    await until(() => events.at(-1)?.type === "idle", "idle")
+  })
+
+  test("text 가 message.delta 로만 와도 (끝의 message.updated 없음) 같은 말이 나온다", async () => {
+    daemon.finalText = false
+    await agent.connect()
+    await agent.send({ text: "a" })
+    const run = daemon.startRun(BOT, [lastSent()])
+    run.say("assembled from deltas only")
+    run.finish()
+    await until(() => events.at(-1)?.type === "idle", "idle")
+    assert.deepEqual(events, [{ type: "text", text: "assembled from deltas only" }, { type: "idle" }])
   })
 
   test("default export (--agent 모듈): 환경변수 3개. 없는 것 = 이름을 알려 주는 오류. 에이전트 ID 형식 검사", async () => {

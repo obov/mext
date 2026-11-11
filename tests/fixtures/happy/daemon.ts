@@ -10,7 +10,9 @@ import { join } from "node:path"
  *   GET  /v0/agents/:agentId/mode    { mode } (메시지를 보낸 적 없으면 null). 없는 에이전트 = 404
  *   POST /v0/agents/:agentId/send    { id?, text, delivery?, mode, … }. 모르는 필드 · 형식 오류 = 400 invalid_request
  *   GET  /v0/events/stream           SSE: hello ({ cursor, gap, resumed }) → 이벤트 (id: cursor · event: type · data: envelope). Last-Event-ID 로 이어 받기
- * 그 외 경로 = 404 (요청은 기록한다: plugin 이 다른 경로를 부르지 않는지 본다). 봇의 동작 (run · 메시지) 은 테스트가 정한다
+ * 그 외 경로 = 404 (요청은 기록한다: plugin 이 다른 경로를 부르지 않는지 본다). 봇의 동작 (run · 메시지) 은 테스트가 정한다.
+ * 이벤트 순서 = 실제 데몬에서 본 대로 (specs/inspector.md §7.1): run id = 받아들인 메시지 ID, agent 메시지는 빈 content 로 만들어진 뒤
+ * message.updated 로 채워진다 (tool_call running → review → completed, text 빈 블록 → delta → 전체). 사이사이 agent.updated
  */
 
 export interface FakeMode {
@@ -32,9 +34,9 @@ export interface RecordedRequest {
 
 export interface FakeRun {
   id: string
-  /** agent 메시지 하나: 빈 text 블록으로 만들고 message.delta 두 번으로 채운다 */
+  /** agent 메시지 하나: 빈 content → reasoning · 빈 text 블록 → message.delta → 전체 text 의 message.updated */
   say(text: string): void
-  /** agent 메시지 하나: tool_call running → completed · failed */
+  /** agent 메시지 하나: 빈 content → tool_call running → (review) → completed · failed */
   tool(name: string, args: unknown, result: unknown, status?: "completed" | "failed", more?: Record<string, unknown>): void
   finish(status?: "completed" | "failed" | "aborted", reason?: string): void
 }
@@ -52,6 +54,8 @@ export interface FakeDaemon {
   onSend?: (agentId: string, body: Record<string, unknown>) => void | Promise<void>
   /** heartbeat 주석 (20ms 마다. 실제 데몬 = 15초마다). false = 보내지 않는다 */
   heartbeat: boolean
+  /** say 가 끝에 전체 text 의 message.updated 를 보낸다 (실제 데몬). false = delta 만 (그래도 같은 text 가 나와야 한다) */
+  finalText: boolean
   emit(type: string, payload: Record<string, unknown>): string
   startRun(agentId: string, messageIds: string[]): FakeRun
   /** 연결된 스트림을 모두 끊는다 */
@@ -89,6 +93,7 @@ export async function startFakeDaemon(dir: string): Promise<FakeDaemon> {
     sent: [],
     modes: new Map(),
     heartbeat: true,
+    finalText: true,
     emit(type, payload) {
       const cursor = nextCursor()
       const frame = `id: ${cursor}\nevent: ${type}\ndata: ${JSON.stringify({ cursor, type, occurredAt: Date.now(), payload })}\n\n`
@@ -97,7 +102,8 @@ export async function startFakeDaemon(dir: string): Promise<FakeDaemon> {
       return cursor
     },
     startRun(agentId, messageIds) {
-      const run = { id: cuid(), status: "running", reason: null as string | null, startedAt: Date.now(), endedAt: null as number | null, usage: {}, costUsd: null }
+      const noise = (): void => void daemon.emit("agent.updated", { agentId, changes: { lastActivityAt: Date.now() } })
+      const run = { id: messageIds[0] ?? cuid(), status: "running", reason: null as string | null, startedAt: Date.now(), endedAt: null as number | null, usage: {}, costUsd: null }
       daemon.emit("run.started", { agentId, run: { ...run }, acceptedMessageIds: messageIds })
       const message = (content: unknown[]): { id: string; role: string; createdAt: number; metadata: Record<string, unknown>; content: unknown[] } => ({
         id: cuid(),
@@ -109,18 +115,27 @@ export async function startFakeDaemon(dir: string): Promise<FakeDaemon> {
       return {
         id: run.id,
         say(text) {
-          const m = message([{ type: "text", text: "" }])
+          const m = message([])
           daemon.emit("message.created", { agentId, runId: run.id, message: m })
+          const reasoning = { type: "reasoning", text: "thinking about what to say" }
+          daemon.emit("message.updated", { agentId, runId: run.id, message: { ...m, content: [reasoning] } })
+          daemon.emit("message.updated", { agentId, runId: run.id, message: { ...m, content: [reasoning, { type: "text", text: "" }] } })
           const half = Math.ceil(text.length / 2)
-          daemon.emit("message.delta", { agentId, runId: run.id, messageId: m.id, blockIndex: 0, offset: 0, append: text.slice(0, half) })
+          daemon.emit("message.delta", { agentId, runId: run.id, messageId: m.id, blockIndex: 1, offset: 0, append: text.slice(0, half) })
+          noise()
           // 같은 delta 가 다시 와도 (재전송) 한 번만 붙는다
-          daemon.emit("message.delta", { agentId, runId: run.id, messageId: m.id, blockIndex: 0, offset: 0, append: text.slice(0, half) })
-          daemon.emit("message.delta", { agentId, runId: run.id, messageId: m.id, blockIndex: 0, offset: half, append: text.slice(half) })
+          daemon.emit("message.delta", { agentId, runId: run.id, messageId: m.id, blockIndex: 1, offset: 0, append: text.slice(0, half) })
+          daemon.emit("message.delta", { agentId, runId: run.id, messageId: m.id, blockIndex: 1, offset: half, append: text.slice(half) })
+          if (daemon.finalText) daemon.emit("message.updated", { agentId, runId: run.id, message: { ...m, content: [reasoning, { type: "text", text }] } })
         },
         tool(name, args, result, status = "completed", more = {}) {
           const call = { type: "tool_call", id: cuid(), name, status: "running", arguments: args }
-          const m = message([call])
+          const m = message([])
           daemon.emit("message.created", { agentId, runId: run.id, message: m })
+          daemon.emit("message.updated", { agentId, runId: run.id, message: { ...m, content: [call] } })
+          noise()
+          // 검토 결과는 실행 전에 붙는다 (아직 running)
+          daemon.emit("message.updated", { agentId, runId: run.id, message: { ...m, content: [{ ...call, ...more }] } })
           daemon.emit("message.updated", {
             agentId,
             runId: run.id,
@@ -128,6 +143,7 @@ export async function startFakeDaemon(dir: string): Promise<FakeDaemon> {
           })
         },
         finish(status = "completed", reason = status === "completed" ? "completed" : status === "failed" ? "error" : "abort") {
+          daemon.emit("agent.context.updated", { agentId })
           daemon.emit("run.finished", { agentId, run: { ...run, status, reason, endedAt: Date.now() } })
         },
       }

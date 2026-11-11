@@ -22,6 +22,25 @@ export interface HappyAgentOptions {
   silenceMs?: number
   /** 다시 연결하기 전 기다리는 시간 (기본 500ms, 실패가 이어지면 5초까지 늘어난다) */
   retryMs?: number
+  /**
+   * 진단용: 설정한 에이전트의 이벤트마다 종류와 모양만 알린다 (run 상태 · 메시지 역할 · 블록 종류와 상태 · 도구 이름).
+   * 본문 (말 · 도구 인자 · 결과) 과 다른 에이전트의 이벤트는 싣지 않는다
+   */
+  trace?: (line: string) => void
+}
+
+/** 에이전트의 mode (마지막 메시지의 모델 · 권한 모드). send 가 그대로 돌려보낸다 */
+export interface HappyMode {
+  providerId: string
+  modelId: string
+  effort: string
+  serviceTier: string | null
+  permissionMode: string
+}
+
+export interface HappyAgentClient extends AgentClient {
+  /** 지금의 mode (GET /v0/agents/:agentId/mode). 지시를 보내기 전에 권한 모드를 확인할 때 */
+  mode(): Promise<HappyMode>
 }
 
 export const ENV_AGENT_ID = "MEXT_HAPPY_AGENT_ID"
@@ -42,13 +61,7 @@ const OUTAGE_AFTER = 3
 
 type Route = "send" | "mode" | "stream"
 
-interface Mode {
-  providerId: string
-  modelId: string
-  effort: string
-  serviceTier: string | null
-  permissionMode: string
-}
+type Mode = HappyMode
 
 interface Block {
   type?: unknown
@@ -67,7 +80,7 @@ interface Run {
 }
 
 /** mext inspect run --agent packages/mext-agent-happy/src/index.ts (환경변수 3개) */
-export default function plugin(context: AgentPluginContext): AgentClient {
+export default function plugin(context: AgentPluginContext): HappyAgentClient {
   const read = (name: string): string => context.env[name]?.trim() ?? ""
   const missing = [ENV_AGENT_ID, ENV_SOCKET, ENV_TOKEN_FILE].filter((name) => read(name) === "")
   if (missing.length > 0) {
@@ -78,7 +91,7 @@ export default function plugin(context: AgentPluginContext): AgentClient {
   return happyAgent({ agentId: read(ENV_AGENT_ID), socketPath: read(ENV_SOCKET), tokenFile: read(ENV_TOKEN_FILE) })
 }
 
-export function happyAgent(options: HappyAgentOptions): AgentClient {
+export function happyAgent(options: HappyAgentOptions): HappyAgentClient {
   const { agentId, socketPath, tokenFile } = options
   if (!ID.test(agentId)) throw new Error(`Happy agent plugin: "${agentId}" is not a Happy agent ID (lowercase letters and digits)`)
   const silenceMs = options.silenceMs ?? 45_000
@@ -243,6 +256,13 @@ export function happyAgent(options: HappyAgentOptions): AgentClient {
   const onEvent = (type: string, envelope: unknown): void => {
     const payload = isRecord(envelope) ? envelope.payload : undefined
     if (!isRecord(payload) || payload.agentId !== agentId) return
+    if (options.trace) {
+      try {
+        options.trace(safe(shapeOf(type, payload)))
+      } catch {
+        // 진단 출력의 예외는 수신에 영향을 주지 않는다
+      }
+    }
     if (type === "run.started") {
       accepted(payload.acceptedMessageIds, isRecord(payload.run) ? payload.run.id : undefined)
     } else if (type === "run.boundary") {
@@ -420,6 +440,7 @@ export function happyAgent(options: HappyAgentOptions): AgentClient {
 
   return {
     name: `happy:${agentId}`,
+    mode: getMode,
     async connect(connectOptions = {}) {
       if (started) return
       const signal = connectOptions.signal
@@ -478,6 +499,33 @@ export function happyAgent(options: HappyAgentOptions): AgentClient {
       runs.clear()
     },
   }
+}
+
+/** 진단용 한 줄: 이벤트 종류와 모양 (본문 없음) */
+function shapeOf(type: string, payload: Record<string, unknown>): string {
+  const parts: string[] = [type]
+  for (const key of ["run", "finishedRun", "startedRun"]) {
+    const run = payload[key]
+    if (isRecord(run)) parts.push(`${key}=${String(run.id)}:${String(run.status)}/${String(run.reason)}${typeof run.kind === "string" ? `/${run.kind}` : ""}`)
+  }
+  if (typeof payload.runId === "string" || payload.runId === null) parts.push(`runId=${String(payload.runId)}`)
+  if (Array.isArray(payload.acceptedMessageIds)) parts.push(`accepted=${payload.acceptedMessageIds.length}`)
+  const message = payload.message
+  if (isRecord(message)) {
+    const blocks = Array.isArray(message.content)
+      ? (message.content as unknown[]).filter(isRecord).map((block) =>
+          block.type === "tool_call"
+            ? `tool_call(${String(block.name)}:${String(block.status)}${block.result !== undefined ? "+result" : ""}${isRecord(block.review) ? `,review=${String(block.review.outcome)}` : ""})`
+            : block.type === "text" && typeof block.text === "string"
+              ? `text(${block.text.length})`
+              : String(block.type),
+        )
+      : []
+    parts.push(`message=${String(message.id)}:${String(message.role)}[${blocks.join(",")}]`)
+  }
+  if (typeof payload.messageId === "string") parts.push(`messageId=${payload.messageId}`)
+  if (typeof payload.blockIndex === "number") parts.push(`block=${payload.blockIndex}@${String(payload.offset)}+${typeof payload.append === "string" ? payload.append.length : "?"}`)
+  return parts.join(" ")
 }
 
 /** message.delta 적용 (API.md Event types): 끝에 이어 붙임 · 이미 있는 부분은 무시 · 맞지 않으면 그대로 둔다 */

@@ -342,8 +342,8 @@ send          mode 를 다시 읽어 { id (새 메시지 ID), text, delivery: "q
               그 run 이 뒤늦게 한 서버 호출은 다음 agent 단계의 관찰 구간에 들어올 수 있다 (서버 쪽에서는 구분할 수 없다)
 전제 (봇 쪽)   대상 봇 폴더의 mcp.toml 에 이 서버 등록 (§3 mcp-config 가 스니펫 출력. plugin · inspector 는 그 파일을 쓰지 않는다)
               Happy 에서 그 봇에게 메시지를 한 번 이상 보낸 상태 (mode)
-미구현: mode() = 지금의 mode 를 돌려준다 (GET mode). 지시를 보내기 전에 권한 모드 (permissionMode) 를 확인할 때. happyAgent 의 반환 = AgentClient + mode
-미구현: trace 옵션 (진단) = 설정한 에이전트의 이벤트마다 종류와 모양 한 줄 (run 상태 · 메시지 역할 · 블록 종류와 상태 · 도구 이름). 본문 · 다른 에이전트의 이벤트는 싣지 않는다
+mode()        지금의 mode 를 돌려준다 (GET mode). 지시를 보내기 전에 권한 모드 (permissionMode) 를 확인할 때. happyAgent 의 반환 = AgentClient + mode
+trace         옵션 (진단). 설정한 에이전트의 이벤트마다 종류와 모양 한 줄 (run 상태 · 메시지 역할 · 블록 종류와 상태 · 도구 이름). 본문 · 다른 에이전트의 이벤트는 싣지 않는다
 ```
 
 실제 Happy 데몬에서 확인한 것 (2026-11-11, standalone, 봇 하나 · 읽기 전용 예제 서버):
