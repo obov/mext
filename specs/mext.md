@@ -128,6 +128,7 @@ input                  필수. Zod 스키마. 검증 · CLI 플래그 · help ·
 output                 선택. MCP outputSchema 의 원본 (tools: "command", §12.2). 있으면 모든 어댑터가 반환값을 검증
 readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
 task                   선택. true 또는 { ttlMs }. 장시간 명령어. 조건이 맞으면 MCP tasks 확장으로 실행 (§12.6)
+audit                  미구현: 선택. 감사 이벤트의 대상 · 요약 · 입력 가림 (§11.1)
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
@@ -608,6 +609,90 @@ export function onCommandError(error, info) {} // 핸들러 오류. info = { com
 register 는 설정 · 명령어 모듈 import 전에 await. 핸들러 오류 = 핸들러가 던진 MextError · CommandError 외 예외 (응답 `EXECUTION_ERROR`). 검증 · 권한 등 MextError · 취소 · MRTR 입력 대기는 보고하지 않는다. onCommandError 는 응답 전에 await, 그 자체의 예외는 stderr 출력만 (응답 불변).
 span = `@opentelemetry/api` (선택 peer) 가 있으면 명령어 실행마다 `mext.command <id>`. 속성 `mext.command.id` · `mext.transport` (http · stdio · local) · `mext.principal.kind`. 인자 · 결과 · 토큰은 기록하지 않는다. 없으면 no-op. OpenTelemetry SDK 설정은 `register()` 에서 도입 프로젝트가 한다.
 실패 span = status ERROR + `mext.error.code` (MextError · CommandError code · `EXECUTION_ERROR`). exception 이벤트는 핸들러 오류만. MCP `params._meta` 의 `traceparent` · `tracestate` = 부모 trace context (등록된 propagator 로 해석).
+
+### 11.1 감사 (audit)
+
+미구현: 이 절 전체
+
+누가 어느 표면으로 무엇을 바꿨는지의 기록. 도입 프로젝트가 주입한 sink 로 호출 1건마다 이벤트 1건을 넘긴다.
+mext 는 저장소에 의존하지 않는다 (저장 · 조회 = 도입 프로젝트). span (§11) 은 표본 관측, 감사는 빠짐없는 기록.
+
+```ts
+// mext.config.ts
+audit: {
+  sink: async (event) => { await db.insert("audit_log", event) },   // 필수
+  includeReadOnly: false,   // 선택. 기본 false = readOnly 명령어는 기록하지 않는다
+  input: true,              // 선택. false = 입력을 기록하지 않는다
+  onerror: (error) => {},   // 선택. sink · target · summary · input 함수의 예외 보고. 기본 stderr 1줄
+}
+```
+
+```ts
+// commands/posts/publish.ts
+export default defineCommand({
+  description: "Publish a post",
+  input: z.object({ id: z.string(), versionHash: z.string(), note: z.string().optional() }),
+  audit: {
+    target: (input, result) => ({ type: "post", id: input.id, version: input.versionHash }),
+    summary: (input) => `Published post ${input.id}`,       // 문자열도 가능
+    input: (input) => ({ ...input, note: "[redacted]" }),   // false = 이 명령어의 입력을 기록하지 않는다
+  },
+  async execute(input, ctx) { /* … */ },
+})
+```
+
+```ts
+interface AuditEvent {
+  command: string                    // 정식 ID
+  readOnly: boolean
+  at: string                         // 시작 시각 (ISO 8601)
+  durationMs: number                 // 종료까지. task = 분리 실행 종료까지
+  surface: string                    // ctx.caller 와 같은 값 (§4)
+  transport: "local" | "http" | "stdio"
+  actor?: Actor
+  client?: ReportedClient            // 자가 신고
+  principal: { id: string; kind: "local" | "token" | "anonymous" }
+  outcome: "success" | "error" | "denied"
+  error?: { code: string; message: string }   // error · denied
+  input?: unknown                    // 검증된 입력 (가림 후)
+  target?: AuditTarget
+  summary?: string
+  traceId?: string
+  spanId?: string
+  taskId?: string
+}
+interface AuditTarget {              // 종류 · ID 외 값 (버전 해시 등) 을 자유롭게 싣는다
+  type: string
+  id?: string
+  [key: string]: unknown
+}
+```
+
+```text
+위치          invoke 경계. 모든 어댑터 (mext run · 로컬 bin · HTTP · stdio) 가 같은 이벤트
+              sink 미설정 = 이벤트를 만들지 않는다 (감사 없는 동작과 같다)
+대상          readOnly 가 아닌 명령어. includeReadOnly: true = 전부
+outcome       success = 핸들러 반환 (output 검증 통과)
+              denied  = PERMISSION_DENIED (scopes · anonymous · split query) · INPUT_DECLINED (확인 · 입력 요청 거절)
+              error   = 그 외. CommandError code · EXECUTION_ERROR · INPUT_UNAVAILABLE · INTERRUPTED (ctx.signal 취소 후 예외)
+기록 없음     UNKNOWN_COMMAND (명령어가 정해지지 않는다)
+              명령어 입력 검증 실패 INVALID_ARGUMENT (실행 전. 검증되지 않은 입력에는 가림 규칙을 적용할 수 없다)
+              dispatcher 인자 오류 · help
+              MRTR 입력 대기 라운드 (InputRequiredResult). 답을 받아 끝난 라운드가 1건
+input         입력 검증을 통과한 값. 그 전 거부 (scopes) = 없음
+              명령어 audit.input 함수 = 그 반환값 (실행 전에 계산), false = 없음. 설정 audit.input: false = 전체 없음
+target · summary
+              명령어 audit.target(input, result) · audit.summary (문자열 또는 (input, result) 함수)
+              result = 핸들러 반환값 (output 파싱 후, 타입 unknown). 실패 · 거부 = undefined
+              입력 검증 전 거부 = 호출하지 않는다
+task          분리 실행 (§12.6) = 실제 종료 시점에 1건 + taskId. tasks/cancel 로 끝난 실행 = error INTERRUPTED
+trace         span 이 있으면 그 traceId · spanId (§11). 없으면 요청 traceparent 의 traceId
+시점          응답 전에 sink 를 await. task = 결과 기록 (completed) 전
+예외          sink · target · summary · input 함수의 예외 = onerror (기본 stderr 1줄), 응답 불변 (onCommandError 와 같은 원칙)
+              input 함수 예외 = 입력 없이 기록 (가리지 않은 값으로 대체하지 않는다)
+제외          토큰 원문 · claims · scopes · 핸들러 반환값
+미결:         sink 예외 시 응답을 실패로 바꿀지. 지금 = 응답 불변
+```
 
 ## 12. 상태 · MCP 확장 기능
 
