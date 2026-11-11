@@ -147,11 +147,84 @@ save          { "<변수>": "<값 경로>" }. 성공 값에서 점 구분 경로
 
 ## 5. 웹 UI
 
-미구현: 이 절 전체. 범위 = 다음 계획
+`mext inspect ui` 가 inspector 프로세스 안에서 페이지 하나와 중계 API 를 제공한다. 브라우저는 대상 서버를 직접 호출하지 않는다:
+호출은 inspector 프로세스 (Inspector, §1) 가 보낸다. 프로필의 토큰 · 비밀 헤더 값은 브라우저로 가지 않는다 (프로필 이름만 오간다).
+
+미구현: 이 절 전체
+
+```text
+브라우저 (ui.html) ─ 같은 출처 /api/* ─► mext inspect ui (Inspector · 프로필 · 시나리오) ─ POST /mcp ─► 대상 서버
+```
+
+```text
+실행          mext inspect ui [--port <n>] [--url <url>] [--profiles <path>]. 주소를 stderr 에 출력하고 SIGINT 까지 실행
+바인딩        127.0.0.1 만 (기본 포트 4747. 사용 중 = 오류 + --port 안내. --port 0 = 빈 포트)
+              loopback 이 아닌 주소에는 열지 않는다 (--host 없음): 페이지에 닿는 누구나 프로필 권한으로 호출하게 되므로. 원격에서 볼 때 = SSH 포트 포워딩
+페이지        단일 HTML (packages/mext/src/inspect/ui.html). 의존성 · 프레임워크 · 빌드 단계 없음 (패키지 빌드 = dist 로 그대로 복사)
+              외부 요청 (CDN · 폰트 · 이미지) 없음. Content-Security-Policy 로 같은 출처 연결만 허용
+요청 검사     Host = 연 주소 (127.0.0.1:<port> · localhost:<port>) 가 아니면 403 (DNS rebinding)
+              Origin 이 있으면 같은 출처여야 한다 (그 외 403). CORS 응답 없음
+              /api/* = 헤더 X-Mext-Inspect: <세션 토큰> 필수 (프로세스마다 임의 값, 페이지에 심는다). 없음 · 다름 = 403
+              POST 본문 = application/json, 상한 1MB
+비밀 값       /api 응답 = Inspector 의 기록 그대로 (§2 출력: 환경변수에서 읽은 값은 [redacted]). 프로필 목록 = 환경변수 이름 · 설정 여부만
+```
+
+```text
+GET  /                      페이지 (세션 토큰 포함). Cache-Control: no-store
+GET  /api/state             { version, target: { url, source }, server: ServerInfo | { error }, default, profiles: ProfileView[], audit: { available, reason? } }
+GET  /api/commands?as=a,b   프로필별 목록 { profile, ok, list | error }[]
+GET  /api/command?id=&as=   { info: CommandInfo, visibleTo: { <프로필>: boolean } }. 어느 프로필에도 없음 = 404 + 오류 본문
+POST /api/call              { id, input, as, confirmed? } → 응답 = NDJSON 스트림 (한 줄 = 이벤트 하나), 마지막 줄 = record
+                            { type: "start", call } · { type: "progress", update } · { type: "task", task } ·
+                            { type: "input", request: { id, kind, message, schema?, url? } } · { type: "record", record: CallRecord }
+                            브라우저가 스트림을 닫음 = 취소 (호출 signal abort → 진행 중 요청 종료 · task 는 tasks/cancel)
+POST /api/call/input        { call, request, answer } 입력 요청의 답 (true · false · { action, content }). 대기 중인 요청이 아니면 404
+GET  /api/history           CallRecord[] (오래된 것부터). DELETE = 비움
+GET  /api/scenarios         inspect/scenarios/*.json 목록 { file, name, description?, steps, error? } (형식 오류 = error 에 문제 목록)
+POST /api/scenarios/run     { file, bail? } → NDJSON: { type: "step", step: StepResult } … { type: "result", result: ScenarioResult }
+POST /api/scenarios/append  { file, record } 호출 기록 (ID) 을 시나리오 단계로 덧붙인다 (§3 --save). file = inspect/scenarios 안의 <이름>.json 만
+GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", record } (다른 탭 · 시나리오 실행의 호출 포함) · { type: "audit", event } (§6)
+```
+
+```text
+화면          왼쪽 = 네임스페이스 트리 (검색 · 안전성 표시 · 비교 프로필에서 숨겨진 명령어 표시)
+              가운데 = 명령어: 설명 · 안전성 메타데이터 · 입력 폼 · 호출 · 결과
+              오른쪽 (탭) = 호출 기록 · 시나리오 · 감사 이벤트
+프로필        호출 프로필 하나 + 비교 프로필 (여러 개). 비교 = 같은 입력을 프로필마다 호출해 결과를 나란히 (ok · 오류 code · reason · 값)
+              트리 · 메타데이터에 프로필별 보임 여부 (expose). 환경변수가 없는 프로필 = 선택할 수 없고 이유 표시
+안전성        readOnly · destructive · requiresConfirmation · 승인 (required · conditional) · scopes · 별칭 · tool (split) · task · 오류 code
+입력 폼       입력 스키마 (JSON Schema) → 필드: string · number · integer · boolean · enum · 배열 (줄마다 한 항목) · 그 외 (객체 · union) = JSON 입력란
+              required 표시 · description · default. "JSON" 전환 = 입력 전체를 JSON 으로 편집. examples = 누르면 폼을 그 값으로 채운다
+결과          값 (JSON) 또는 오류 본문. 진행률 (메시지 · 막대) · task 상태 · 취소 버튼 (호출 중)
+              접을 수 있는 원시 요청 · 응답 (exchanges)
+입력 요청     confirm = 예 · 아니오 창. form = requestedSchema 로 만든 폼. url = 링크 + 동의 · 거절. 답 = POST /api/call/input
+승인          APPROVAL_REQUIRED (unconfirmed) = 확인 창 ("<명령어> 를 <입력> 으로 실행할까요?") → 예 = confirmed: true 로 같은 호출을 다시 보낸다 (mext.md §4 승인 클라이언트)
+              human_required = 다시 호출하지 않고 이유를 표시한다 (에이전트 프로필은 승인할 수 없다)
+              "확인됨" 체크 = 처음부터 confirmed: true 로 호출
+호출 기록      시간 · 프로필 · 명령어 · 결과 (ok · 오류 code). 누르면 그 호출의 입력 · 결과 · 원시 요청. "입력 다시 채우기" · "시나리오에 추가"
+시나리오      목록 · 실행 · 단계별 ✓ ✗ · 실패 항목 (path · expected · actual)
+주소          #<명령어 ID> = 그 명령어를 연 상태 (새로 고침 · 링크 공유)
+```
 
 ## 6. 감사 이벤트
 
-미구현: 이 절 전체. 범위 = 다음 계획
+서버의 감사 이벤트 (AuditEvent, mext.md §11.1) 를 inspector 가 받아 호출 옆에 보여 준다. 에이전트 검증 (§7) 의 통과 기준도 이 이벤트다.
+
+미구현: 이 절 전체
+
+```text
+감사 출처     AuditSource = { subscribe(listener: (event: AuditEvent) => void): () => void }. Inspector 옵션 audit 로 연결 (@obov/mext/inspect)
+mext dev      대상이 이 프로젝트의 mext dev (대상 URL = .mext/dev/lock 의 url) = 자동 연결: mext dev 의 감사 tap (mext.md §10)
+              lock 의 auditToken 으로 GET /__mext/dev/audit 를 읽는다 (끊기면 다시 연결, ?after 로 이어 받는다). 프로젝트 설정 변경 없음
+              범위 · 입력 가림 = mext.md §10 감사 tap (모든 호출 · readOnly · 숨긴 명령어 호출 시도 포함)
+그 외 대상    --url 원격 서버 · mext start · auditToken 이 없는 이전 버전 mext dev = 감사 이벤트를 받을 수 없다. 웹 UI 감사 탭 = "사용 불가" + 이유
+              프로그램 API 로 직접 연결할 수 있다: createInspector({ audit: 감사 출처 }). 예 = 프로젝트의 감사 저장소를 읽는 출처,
+              같은 프로세스에서 서버를 띄운 테스트의 audit.sink 를 잇는 출처 (auditChannel())
+Inspector     받은 이벤트를 최근 500건 보관 (auditEvents()) · onAudit 로 전달. 웹 UI = /api/events 의 { type: "audit", event }
+              프로필의 비밀 값 (환경변수에서 읽은 값) 이 이벤트 안에 있으면 [redacted] (§2 출력)
+화면          시간 · 명령어 · outcome (success · error · denied · hidden) · 표면 · 행위자 · client · 승인 신호 · 대상 · 요약. 누르면 이벤트 전체
+              호출 기록의 호출을 열면 그 호출 시간 구간에 든 같은 명령어의 이벤트를 함께 표시
+```
 
 ## 7. 에이전트 plugin
 
