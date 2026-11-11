@@ -70,6 +70,7 @@ mext inspect show <id>                  명령어 하나: 설명 · 안전성 ·
 mext inspect call [플래그] <id> [입력]  호출. 입력 = mext run 과 같은 플래그 (--id usr_1 · positional) · --input-json '<json>'
 mext inspect run [<시나리오...>]        시나리오 실행 (§4). 경로 생략 = inspect/scenarios. --bail · --agent <모듈> (§7)
 mext inspect profiles                   프로필 목록 (이름 · 설명 · 토큰 환경변수 이름과 설정 여부 · 헤더 이름). 값은 출력하지 않는다
+mext inspect mcp-config                 에이전트 (Happy 봇) 가 이 서버를 MCP 서버로 쓰게 하는 설정 스니펫을 출력 (§7.1 전제). 파일을 쓰지 않는다
 ```
 
 ```text
@@ -92,6 +93,11 @@ call          결과 = 반환값 (성공) 또는 오류 본문 { code, message, 
               --save <시나리오 파일> = 이 호출과 관찰한 결과를 시나리오 단계로 덧붙인다 (파일이 없으면 만든다)
               --raw = 이 호출이 보낸 원시 요청 · 응답 (JSON-RPC. SSE = 메시지 배열) 도 출력. 토큰 · 비밀 헤더는 [redacted]
 run           대상이 이 프로젝트의 mext dev 면 감사 출처를 잇는다 (§6): expect.audit · agent 단계 (§7) 의 비교에 쓴다
+mcp-config    미구현: 이 항목
+              mcp.toml 형식 ([mcp_servers.<이름>]) 을 stdout 에. url = 대상 서버 · bearer_token_env_var = --as 프로필 (하나) 의 토큰 환경변수 이름 (값이 아니다)
+              http_headers = 프로필의 고정 헤더. 환경변수 참조 헤더 = 넣지 않고 주석으로 알린다 (mcp.toml 의 헤더는 고정 값만 받는다)
+              토큰이 없는 프로필 = bearer_token_env_var 없음 (anonymous). --name <이름> = 서버 이름 (기본 = 프로젝트 폴더 이름)
+              주석 = 넣을 파일 (봇 폴더의 mcp.toml) · 넣은 뒤 할 일 (MCP 서버 reload) · 환경변수를 읽는 쪽 (Happy 데몬 프로세스)
 진행률        stderr 에 한 줄씩 (mext run 과 같은 형식). task = 종료까지 대기
               입력 요청 뒤 다시 실행되는 호출 (MRTR, mext.md §12.4) 은 앞 단계의 진행률이 다시 나온다
 exit code     0 = 호출 성공 (여러 프로필 = 전부 성공) · 시나리오 전부 통과
@@ -205,6 +211,11 @@ GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", 
               "확인됨" 체크 = 처음부터 confirmed: true 로 호출
 호출 기록      시간 · 프로필 · 명령어 · 결과 (ok · 오류 code). 누르면 그 호출의 입력 · 결과 · 원시 요청. "입력 다시 채우기" · "시나리오에 추가"
 시나리오      목록 · 실행 · 단계별 ✓ ✗ · 실패 항목 (path · expected · actual)
+agent 단계    미구현: 이 항목
+              mext inspect ui --agent <모듈> (§7) 로 열면 시나리오의 agent 단계를 실행한다. 없이 열면 그 단계 = AGENT_UNAVAILABLE 실패 + 안내
+              실행 중 = 단계 이름 + "에이전트 대기 중". 끝나면 단계 아래에 지시문 · 에이전트가 한 말 · 에이전트 쪽 도구 호출 ·
+              서버가 본 호출 (감사 이벤트) · 기대와의 차이 (실패 항목) 를 나란히 보여 준다
+              GET /api/state 의 agent = { available, name? }. POST /api/scenarios/run 스트림에 { type: "step-start", step, name, as }
 주소          #<명령어 ID> = 그 명령어를 연 상태 (새로 고침 · 링크 공유)
 ```
 
@@ -290,13 +301,44 @@ timeoutMs     기본 120000. 그 안에 idle 이 없음 = 실패 (path: "agent",
 expect.audit  기대 이벤트 목록 (각 항목 = 이벤트의 일부). 관찰한 이벤트에서 순서대로 찾는다 (사이에 다른 이벤트가 있어도 된다)
               못 찾은 항목 = 실패 (path: "audit.<n>", actual = 같은 명령어의 관찰 이벤트 요약, 없으면 [])
 expect.none   있으면 안 되는 이벤트 (일부 비교). 맞는 이벤트가 있음 = 실패 (path: "none.<n>", actual = 그 이벤트 요약)
-결과          outcome = { ok, events: 관찰한 이벤트, messages: 에이전트가 한 말, tools: 에이전트 쪽 도구 호출 }. 단계의 as = "agent"
+결과          outcome = { ok, instruction: 보낸 지시문, events: 관찰한 이벤트, messages: 에이전트가 한 말, tools: 에이전트 쪽 도구 호출 }. 단계의 as = "agent"
+              messages · tools = 프로필의 비밀 값이 섞여 있으면 [redacted] (§2 출력)
 연결          첫 agent 단계 전에 connect 한 번 (같은 AgentClient 로 시나리오 여러 개를 실행해도 한 번. 실패하면 다음 agent 단계가 다시 시도)
               connect 실패 = 그 단계 실패 (path: "agent", expected: "connected"). close = AgentClient 를 만든 쪽 (CLI = 모든 시나리오가 끝난 뒤)
               AgentClient 없이 agent 단계를 만남 = 그 단계 실패 (AGENT_UNAVAILABLE)
-CLI           mext inspect run --agent <모듈 경로> [경로…]. 모듈의 default export = AgentClient, 또는 그것을 만드는 함수
+CLI           mext inspect run --agent <모듈 경로> [경로…] (ui 도 같은 플래그, §5). 모듈의 default export = AgentClient, 또는 그것을 만드는 함수
               ({ cwd, env }) → AgentClient | Promise<AgentClient>. agent 단계가 있는데 --agent 가 없음 = 사용법 오류 (exit 2)
 프로그램 API  runScenario(inspector, scenario, { agent }) (@obov/mext/inspect)
-미구현: 웹 UI 에서 agent 단계 실행 (CLI · 프로그램 API 만)
-미구현: Happy 봇 plugin (조사 · 설계 보고 뒤 결정)
+```
+
+### 7.1 Happy 봇 plugin
+
+Happy Agent 의 봇 하나에게 지시하는 AgentClient. Happy 데몬의 REST API 로 메시지를 보내고 이벤트 스트림으로 끝을 안다.
+
+미구현: 이 절 전체
+
+```text
+위치          packages/mext-agent-happy (private workspace 패키지. npm 배포 대상 아님). 본체 (@obov/mext) 는 이 패키지를 모른다 (의존성 · import 없음)
+              mext inspect run --agent packages/mext-agent-happy/src/index.ts (ui 도 같은 플래그)
+설정          MEXT_HAPPY_AGENT_ID     지시할 에이전트 (봇) 의 ID. 이 하나에게만 보낸다
+              MEXT_HAPPY_SOCKET       Happy 데몬의 Unix socket 경로 (standalone 데몬의 paths.socketPath)
+              MEXT_HAPPY_TOKEN_FILE   데몬 토큰 파일 경로 (paths.tokenPath). 경로만 받는다 (토큰 값을 환경변수 · 설정에 넣지 않는다)
+              프로그램 API = happyAgent({ agentId, socketPath, tokenFile })
+토큰          데몬 토큰 = 데몬 전체 권한. 요청할 때마다 파일에서 읽어 Authorization 헤더로만 쓴다 (보관하지 않는다)
+              오류 메시지 · 이벤트 (text · tool · error) · 로그 어디에도 싣지 않는다. 내보내는 내용에 토큰 값이 섞여 있으면 [redacted]
+호출 경로      세 개뿐: POST /v0/agents/:agentId/send · GET /v0/events/stream · GET /v0/agents/:agentId/mode. 그 외 경로는 요청하지 않는다 (코드가 막는다)
+connect       mode 조회 (에이전트 · 토큰 확인) + 이벤트 스트림 연결 (hello 수신까지)
+              mode 가 null (메시지를 한 번도 보내지 않은 에이전트) = 실패 + 안내 (Happy 에서 그 봇에게 메시지를 한 번 보낸다)
+send          mode 를 다시 읽어 { id (새 메시지 ID), text, delivery: "queue", mode } 전송. 2xx = 전달 확인
+              에이전트가 다른 일을 하는 중이면 그 뒤에 처리된다 (끼어들지 않는다)
+이벤트        이벤트 스트림은 데몬의 모든 대화를 싣는다: payload.agentId 가 설정한 에이전트가 아닌 이벤트는 읽고 버린다 (내보내지 않는다)
+              run.started · run.boundary 의 acceptedMessageIds 에 보낸 메시지 ID 가 있음 = 이 지시의 run
+              그 run 의 run.finished: status completed = idle · failed · aborted = error (status · reason)
+              그 run 이 run.boundary 로 끝남 (사람이 끼어듦) = error
+              그 run 의 agent 메시지: tool_call 블록이 completed · failed 가 되면 tool 이벤트 ({ name, input: arguments, output: result, ok })
+              text 블록 = run 이 끝날 때 text 이벤트 (message.delta 를 이어 붙인 값). 큰 input · output 은 잘라서 싣는다
+끊김          45초 동안 아무것도 오지 않음 · 연결 종료 = 마지막 cursor 로 다시 연결 (Last-Event-ID). gap (이벤트 유실) · 인증 실패 = error
+취소 · timeout  inspector 가 기다림을 멈춘다. 에이전트의 실행은 멈추지 않는다 (abort 경로를 호출하지 않는다). 다음 지시는 그 뒤에 처리된다
+전제 (봇 쪽)   대상 봇 폴더의 mcp.toml 에 이 서버 등록 (§3 mcp-config 가 스니펫 출력. plugin · inspector 는 그 파일을 쓰지 않는다)
+              Happy 에서 그 봇에게 메시지를 한 번 이상 보낸 상태 (mode)
 ```
