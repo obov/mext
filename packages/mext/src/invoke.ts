@@ -1,5 +1,5 @@
 import * as z from "zod"
-import { startAudit, type AuditConfig } from "./audit.ts"
+import { auditHidden, startAudit, type AuditConfig } from "./audit.ts"
 import { callerOf, surfaceOf, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
@@ -7,7 +7,7 @@ import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
 import { hasScope, type Principal } from "./principal.ts"
-import { loadCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
+import { loadCommand, resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
 
 /** 어댑터가 주입하는 ctx.ask 구현. command = 정식 ID */
 export type AskHandler = (request: AskHandlerRequest) => Promise<unknown>
@@ -28,6 +28,11 @@ export interface InvokeOptions {
   app?: MextApp
   /** readOnly 명령어만 허용 (split 의 query 도구). 그 외 = PERMISSION_DENIED */
   readOnly?: boolean
+  /**
+   * 응답을 기다리게 하지 않을 작업 (숨긴 명령어 호출 시도의 감사 전달, §11.1) 을 넘겨받는다. MCP 어댑터 = waitUntil 또는 그대로 둠.
+   * 없음 = invoke 가 끝까지 기다린다 (로컬 실행: 프로세스가 곧 끝난다)
+   */
+  background?: (work: Promise<void>) => void
   /** loadInstrumentation 결과. onCommandError · mext.command span. 기본 = 없음 */
   instrumentation?: Instrumentation
   /** 실행 어댑터 (onCommandError · span 속성 · ctx.caller.transport · 기본 표면). 기본 "local" */
@@ -88,7 +93,22 @@ export async function invoke(
   options: InvokeOptions,
 ): Promise<InvokeResult> {
   // expose (§4): 주체의 표면에서 보이는 명령어만. 숨긴 명령어 = UNKNOWN_COMMAND (없는 ID 와 같은 본문)
-  const entry = findCommand(exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local")), id)
+  const view = exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local"))
+  let entry: RegisteredCommand
+  try {
+    entry = findCommand(view, id)
+  } catch (error) {
+    // 숨긴 명령어의 호출 시도 기록 (audit.includeHidden, §11.1). 응답 = 이 오류 그대로. 꺼져 있으면 찾지 않는다
+    if (options.audit?.includeHidden === true && view !== registry) {
+      const hidden = resolveCommand(registry, id)
+      const work = hidden && auditHidden(hidden, options)
+      if (work) {
+        if (options.background) options.background(work)
+        else await work
+      }
+    }
+    throw error
+  }
   // span 의 취소 판정 signal. 분리 실행 후 = task signal
   let signal = options.signal
   let handoff: ((result: InvokeResult) => void) | undefined

@@ -1,4 +1,4 @@
-import { startAudit } from "../audit.ts"
+import { auditHidden, startAudit } from "../audit.ts"
 import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal, type MextConfig } from "../config.ts"
 import { surfaceOf } from "../caller.ts"
 import { MextError } from "../errors.ts"
@@ -116,6 +116,14 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
       return printHelp(registry, id, io, prog, json, config.tools, source.footer)
     }
 
+    const help = lead.help || beforeDashDash.includes("--help") || beforeDashDash.includes("-h")
+    // 숨긴 명령어의 호출 시도 기록 (audit.includeHidden, §11.1): 전체 Registry 에서는 명령어인 경로. help 는 호출이 아니다.
+    // 응답 = 아래의 UNKNOWN_COMMAND 그대로. 프로세스가 곧 끝나므로 전달을 기다린다
+    if (principal && registry !== loaded.registry && config.audit?.includeHidden === true && !help) {
+      const target = resolveCommand(loaded.registry, resolvePath(loaded.registry, rest).id)
+      if (target && !registry.commands.has(target.id)) await auditHidden(target, { audit: config.audit, principal, transport: "local" })
+    }
+
     const { id, consumed } = resolvePath(registry, rest)
     const entry = id === "" ? undefined : resolveCommand(registry, id)
     const next = rest[consumed]
@@ -128,7 +136,6 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
     }
 
     await prepareCliSpec(entry)
-    const help = lead.help || beforeDashDash.includes("--help") || beforeDashDash.includes("-h")
     if (help) return printHelp(registry, id, io, prog, json, config.tools, source.footer)
 
     if (!entry) {

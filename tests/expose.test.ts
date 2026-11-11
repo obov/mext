@@ -442,6 +442,165 @@ describe("expose: stdio", () => {
   })
 })
 
+describe("expose: 숨긴 명령어 호출 시도 기록 (audit.includeHidden, spec §11.1)", () => {
+  /** sink 가 받은 이벤트 (at 형식 확인 후 제거) */
+  function collector(config: { includeHidden?: boolean; includeReadOnly?: boolean; hang?: boolean } = { includeHidden: true }) {
+    const events: Omit<AuditEvent, "at">[] = []
+    const { hang, ...rest } = config
+    const sink = (event: AuditEvent): unknown => {
+      const { at, ...others } = event
+      assert.match(at, /^\d{4}-\d{2}-\d{2}T/)
+      events.push(others)
+      // hang = 끝나지 않는 sink (응답이 sink 를 기다리지 않는지)
+      return hang ? new Promise(() => {}) : undefined
+    }
+    return { events, audit: { sink, ...rest } }
+  }
+  async function until(events: unknown[], count: number): Promise<void> {
+    for (let i = 0; i < 300 && events.length < count; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+    // 더 오는 이벤트가 없는지
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(events.length, count, JSON.stringify(events))
+  }
+  const hiddenEvent = (command: string, extra: Record<string, unknown> = {}) => ({
+    command,
+    readOnly: command === "posts.stats",
+    durationMs: 0,
+    surface: "mcp",
+    transport: "http",
+    actor: { kind: "agent", id: "happy-bot" },
+    principal: { id: "bot_1", kind: "token" },
+    outcome: "hidden",
+    ...extra,
+  })
+  const botPrincipal = TOKENS.bot!
+
+  test("invoke: 숨긴 ID · 별칭 = hidden 1건 (입력 · 오류 없음, readOnly 도). 없는 ID · 보이는 명령어 · 옵션 꺼짐 = hidden 없음. 오류 본문 불변", async () => {
+    const { events, audit } = collector()
+    const traceContext = { traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" }
+    for (const id of ["posts.approve", "posts.ok", "posts.stats", "posts.nope", "review"]) {
+      const withOption = await unknownCommand(
+        invoke(full, id, { id: "p1", secret: "s3cret" }, { principal: botPrincipal, transport: "http", audit, traceContext }),
+      )
+      const without = await unknownCommand(invoke(twin, id, { id: "p1" }, { principal: botPrincipal, transport: "http" }))
+      assert.deepEqual(withOption, without, id)
+    }
+    // background 없음 = invoke 가 전달을 기다린다
+    const traceId = "0af7651916cd43dd8448eb211c80319c"
+    assert.deepEqual(events, [
+      hiddenEvent("posts.approve", { traceId }),
+      hiddenEvent("posts.approve", { traceId }),
+      hiddenEvent("posts.stats", { traceId }),
+    ])
+    assert.ok(!JSON.stringify(events).includes("s3cret"))
+
+    // 보이는 명령어 = 기존 이벤트 (hidden 아님), 보이는 표면의 호출 = 기존과 같음
+    events.length = 0
+    await invoke(full, "posts.publish", { id: "p1" }, { principal: botPrincipal, transport: "http", audit })
+    await invoke(full, "posts.approve", { id: "p1" }, { principal: TOKENS.web!, transport: "http", audit })
+    assert.deepEqual(events.map((e) => [e.command, e.outcome, e.surface]), [
+      ["posts.publish", "success", "mcp"],
+      ["posts.approve", "success", "web"],
+    ])
+
+    // 옵션 꺼짐 (기본) · includeReadOnly 만 = 숨긴 호출 기록 없음
+    for (const config of [{}, { includeHidden: false }, { includeReadOnly: true }]) {
+      const off = collector(config)
+      await unknownCommand(invoke(full, "posts.approve", { id: "p1" }, { principal: botPrincipal, transport: "http", audit: off.audit }))
+      await unknownCommand(invoke(full, "posts.stats", {}, { principal: botPrincipal, transport: "http", audit: off.audit }))
+      assert.deepEqual(off.events, [], JSON.stringify(config))
+    }
+  })
+
+  test("invoke: background 가 있으면 전달을 기다리지 않는다 (끝나지 않는 sink 에도 UNKNOWN_COMMAND 가 바로 온다)", async () => {
+    const { events, audit } = collector({ includeHidden: true, hang: true })
+    const handed: Promise<void>[] = []
+    await unknownCommand(
+      invoke(full, "posts.approve", { id: "p1" }, { principal: botPrincipal, transport: "http", audit, background: (work) => void handed.push(work) }),
+    )
+    assert.equal(handed.length, 1)
+    // sink 호출은 응답 경로 뒤 (다음 macrotask)
+    assert.equal(events.length, 0)
+    await until(events, 1)
+    assert.equal(events[0]!.outcome, "hidden")
+  })
+
+  for (const mode of ["execute", "split", "command"] as ToolExposure[]) {
+    test(`HTTP tools: ${mode} · 기록을 켠 서버 = 끈 서버 = 숨긴 명령어가 없는 서버와 같은 응답. 숨긴 호출만 hidden (sink 를 기다리지 않음)`, async () => {
+      const on = collector({ includeHidden: true, hang: true })
+      const off = collector({})
+      const serve = (registry: Registry, audit: ReturnType<typeof collector>["audit"] | undefined, run: (url: string) => Promise<void>) =>
+        withHttp({ registry, auth, tools: mode, ...(audit ? { audit } : {}) }, (server) => run(server.url))
+      const targets = ["posts.approve", "posts.ok", "posts.stats", "review.sign", "jobs.rebuild", "posts.nope"]
+      const tools = mode === "command" ? [] : mode === "split" ? ["query", "mutate"] : ["execute"]
+      const requests =
+        mode === "command"
+          ? targets.map((name) => ({ name, arguments: { id: "p1" } }))
+          : tools.flatMap((name) => [
+              ...targets.map((command) => ({ name, arguments: { command, args: { id: "p1" } } })),
+              { name, arguments: { command: "help", args: { target: "posts.approve" } } },
+            ])
+      await serve(full, on.audit, async (onUrl) => {
+        await serve(full, off.audit, async (offUrl) => {
+          await serve(twin, undefined, async (twinUrl) => {
+            ran.length = 0
+            for (const params of requests) {
+              const recorded = await shape(rpc(onUrl, "tools/call", params, spoof))
+              assert.deepEqual(recorded, await shape(rpc(offUrl, "tools/call", params, spoof)), JSON.stringify(params))
+              assert.deepEqual(recorded, await shape(rpc(twinUrl, "tools/call", params, spoof)), JSON.stringify(params))
+            }
+            // 2025-11-25 요청
+            const legacyCall =
+              mode === "command"
+                ? { name: "review.sign", arguments: {} }
+                : { name: tools.at(-1)!, arguments: { command: "review.sign", args: {} } }
+            assert.deepEqual(
+              await shape(legacyRpc(onUrl, "tools/call", legacyCall, bot)),
+              await shape(legacyRpc(twinUrl, "tools/call", legacyCall, bot)),
+            )
+            assert.deepEqual(ran, [])
+          })
+        })
+      })
+      // command 노출: 도구 이름 = 정식 ID 만 (별칭 posts.ok 는 누구에게도 도구가 아니다 = 없는 이름)
+      const ids = mode === "command" ? ["posts.approve", "posts.stats", "review.sign", "jobs.rebuild"] : ["posts.approve", "posts.approve", "posts.stats", "review.sign", "jobs.rebuild"]
+      const expected = [...(mode === "split" ? [...ids, ...ids] : ids), "review.sign"]
+      await until(on.events, expected.length)
+      const client = { name: "web", version: "1.0.0" }
+      assert.deepEqual(
+        on.events,
+        expected.map((command, index) => hiddenEvent(command, index === expected.length - 1 ? {} : { client })),
+      )
+      assert.deepEqual(off.events, [])
+    })
+  }
+
+  test("stdio: execute = hidden 기록. tools: \"command\" = SDK 가 등록되지 않은 도구로 거부해 기록 없음 (제약)", async () => {
+    const stdioEvent = { command: "posts.approve", readOnly: false, durationMs: 0, surface: "stdio", transport: "stdio", principal: { id: "local:tester", kind: "local" }, outcome: "hidden" }
+    for (const mode of ["execute", "command"] as ToolExposure[]) {
+      const { events, audit } = collector({ includeHidden: true, hang: true })
+      const client = new StdioClient()
+      const server = serveMcpStdio({ registry: full, principal: localPrincipal("tester"), tools: mode, audit, stdin: client.stdin, stdout: client.stdout })
+      try {
+        if (mode === "execute") {
+          const value = await client.request<any>("tools/call", { name: "execute", arguments: { command: "posts.approve", args: { id: "p1" } } })
+          assert.equal(value.structuredContent.error.code, "UNKNOWN_COMMAND")
+          await until(events, 1)
+          assert.deepEqual(events, [stdioEvent])
+        } else {
+          client.send({ id: 900, method: "tools/call", params: { name: "posts.approve", arguments: { id: "p1" }, _meta: { "io.modelcontextprotocol/protocolVersion": VERSION, [CLIENT_CAPABILITIES_KEY]: {} } } })
+          const response = await client.next((m) => m.id === 900)
+          assert.match(JSON.stringify(response.error), /posts\.approve not found/)
+          await until(events, 0)
+        }
+      } finally {
+        client.stdin.end()
+        await server.closed.catch(() => {})
+      }
+    }
+  })
+})
+
 describe("expose: 로컬 실행 (mext run · mext dev --stdio)", () => {
   async function mext(argv: string[], surface?: string): Promise<{ code: number; stdout: string; stderr: string }> {
     let stdout = ""
@@ -531,6 +690,7 @@ describe("expose: mext build (manifest · 고객 CLI · 빌드 서버 · 로컬 
   let tmp: string
   let remote: string
   let local: string
+  let audited: string
   let source: Registry
   let manifest: BuildManifest
 
@@ -551,7 +711,8 @@ describe("expose: mext build (manifest · 고객 CLI · 빌드 서버 · 로컬 
     tmp = mkdtempSync(join(tmpdir(), "mext-expose-"))
     remote = join(tmp, "remote")
     local = join(tmp, "local")
-    for (const dir of [remote, local]) {
+    audited = join(tmp, "audited")
+    for (const dir of [remote, local, audited]) {
       cpSync(FIXTURE, dir, { recursive: true })
       symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir")
     }
@@ -559,6 +720,17 @@ describe("expose: mext build (manifest · 고객 CLI · 빌드 서버 · 로컬 
     writeFileSync(
       join(local, "mext.config.ts"),
       readFileSync(join(FIXTURE, "mext.config.ts"), "utf8").replace('url: "http://127.0.0.1:9/mcp"', "local: true"),
+    )
+    // 숨긴 명령어 호출 시도를 기록하는 설정 (sink = globalThis.__expoHidden)
+    writeFileSync(
+      join(audited, "mext.config.ts"),
+      [
+        'import { defineConfig } from "@obov/mext"',
+        "export default defineConfig({",
+        "  audit: { sink: (event) => void ((globalThis as { __expoHidden?: unknown[] }).__expoHidden ??= []).push(event), includeHidden: true },",
+        "})",
+        "",
+      ].join("\n"),
     )
     source = await loadRegistry(join(FIXTURE, "commands"))
     manifest = (await buildProject({ cwd: remote })).manifest
@@ -628,6 +800,52 @@ describe("expose: mext build (manifest · 고객 CLI · 빌드 서버 · 로컬 
     const get = await readRpc(await post("tools/call", { name: "execute", arguments: { command: "posts.get", args: { id: "p1" } } }))
     assert.deepEqual(get.result.structuredContent, { id: "p1", title: "Hello" })
     assert.equal(get.result._meta["dev.mext/manifestHash"], view)
+  })
+
+  test("mext run + audit.includeHidden: 숨긴 명령어 실행 시도 = hidden 1건 (종료 전 전달), 출력 · exit code 는 끈 프로젝트와 같음. help · 없는 경로 = 기록 없음", async () => {
+    const events = ((globalThis as { __expoHidden?: AuditEvent[] }).__expoHidden ??= [])
+    events.length = 0
+    const run = async (cwd: string, argv: string[]) => {
+      let stdout = ""
+      let stderr = ""
+      const code = await runCli(argv, {
+        cwd,
+        isTTY: false,
+        env: {},
+        stdin: Readable.from([]),
+        stdout: { write: (s: string) => (stdout += s) },
+        stderr: { write: (s: string) => (stderr += s) },
+      })
+      return { code, stdout, stderr }
+    }
+    delete process.env.EXPO_SURFACE
+    for (const argv of [
+      ["run", "ops", "sync", "--json"],
+      ["run", "ops", "sync"],
+      ["run", "ops", "sync", "--help"],
+      ["run", "help", "ops"],
+      ["run", "ops", "--json"],
+      ["run", "opz", "sync", "--json"],
+    ]) {
+      assert.deepEqual(await run(audited, argv), await run(FIXTURE, argv), argv.join(" "))
+    }
+    // 실행 시도 2건만 (--help · help · 네임스페이스만 · 없는 경로 제외). runCli 가 끝났을 때 이미 전달됨
+    assert.deepEqual(
+      events.map(({ at: _at, ...event }) => event),
+      [1, 2].map(() => ({
+        command: "ops.sync",
+        readOnly: false,
+        durationMs: 0,
+        surface: "cli",
+        transport: "local",
+        principal: { id: `local:${localPrincipal().id.replace(/^local:/, "")}`, kind: "local" },
+        outcome: "hidden",
+      })),
+    )
+    // 보이는 명령어 = 기존 이벤트
+    events.length = 0
+    assert.equal((await run(audited, ["run", "posts", "approve", "--id", "p1", "--json"])).code, 0)
+    assert.deepEqual(events.map((e) => [e.command, e.outcome]), [["posts.approve", "success"]])
   })
 
   test("로컬 bin = 실행 시 표면 cli 로 판정 (manifest 는 전체): help · 실행 · localPrincipal 의 표면", async () => {

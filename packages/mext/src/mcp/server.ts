@@ -149,6 +149,8 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
     // 이 주체에게 보이는 task 명령어가 있을 때만 (숨긴 task 명령어는 선언 · 응답 형식에 드러나지 않는다)
     const viewTasks = view.tasks ? tasks : undefined
     const waitUntil = waitUntilFromAuthInfo(requestContext.authInfo)
+    // 숨긴 명령어 호출 시도의 감사 전달 (§11.1): 응답은 기다리지 않는다. handler.js = waitUntil 로 실행 유지
+    const background = (work: Promise<void>): void => waitUntil?.(work)
     // 생성 가능 = runtime + (process 실행 또는 요청의 waitUntil)
     const taskCreation = viewTasks && (options.taskExecution !== "waitUntil" || waitUntil) ? { runtime: viewTasks, waitUntil, meta } : undefined
     const server = new McpServer(serverInfo, {
@@ -205,7 +207,7 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
         async (args, ctx) => {
           // 자가 신고 clientInfo: 2026-07-28 = 요청 _meta, 2025 stdio = initialize (HTTP 2025 = 요청별 인스턴스라 없음)
           const client = reportedClient(requestEnvelope(ctx)?.[CLIENT_INFO_META_KEY]) ?? reportedClient(server.server.getClientVersion())
-          return withMeta(await runTool(options, view.registry, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation), meta)
+          return withMeta(await runTool(options, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation, background), meta)
         },
       )
     }
@@ -273,8 +275,6 @@ function withDiscoverMeta(server: McpServer, meta: Record<string, unknown>): voi
 
 async function runTool(
   options: McpCoreOptions,
-  /** 요청 주체의 표면에서 보이는 Registry (§4 expose) */
-  registry: Registry,
   tools: readonly DispatcherTool[],
   tool: DispatcherTool,
   args: unknown,
@@ -287,6 +287,7 @@ async function runTool(
   taskCreation:
     | { runtime: TaskRuntime; waitUntil: ((promise: Promise<unknown>) => void) | undefined; meta: Record<string, unknown> }
     | undefined,
+  background: (work: Promise<void>) => void,
 ): Promise<CallToolResult | InputRequiredResult> {
   const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
   try {
@@ -302,8 +303,10 @@ async function runTool(
             ...(taskCreation.waitUntil ? { waitUntil: taskCreation.waitUntil } : {}),
           })
         : undefined
-    const result = await callDispatcher(registry, tool, args, {
+    // registry = 전체. 주체의 표면 판정 (help · 실행 · 숨긴 명령어 기록) 은 callDispatcher · invoke 가 한다 (§4 expose)
+    const result = await callDispatcher(options.registry, tool, args, {
       principal,
+      background,
       ...(client ? { client } : {}),
       signal: ctx.mcpReq.signal,
       ...(progress ? { progress: progress.report } : {}),

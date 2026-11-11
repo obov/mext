@@ -606,6 +606,7 @@ describe("감사 설정 형식", () => {
       const cases: [string, RegExp][] = [
         ["{}", /audit\.sink must be a function/],
         ["{ sink: () => {}, includeReadOnly: 'yes' }", /audit\.includeReadOnly must be a boolean/],
+        ["{ sink: () => {}, includeHidden: 'yes' }", /audit\.includeHidden must be a boolean/],
         ["{ sink: () => {}, input: () => {} }", /audit\.input must be a boolean/],
         ["{ sink: () => {}, onerror: 1 }", /audit\.onerror must be a function/],
         ["{ sink: () => {}, redact: true }", /unknown audit key: redact/],
@@ -619,7 +620,7 @@ describe("감사 설정 형식", () => {
       }
       const ok = join(dir, "ok")
       mkdirSync(ok)
-      writeFileSync(join(ok, "mext.config.ts"), "export default { audit: { sink: () => {}, includeReadOnly: true, input: false, onerror: () => {} } }\n")
+      writeFileSync(join(ok, "mext.config.ts"), "export default { audit: { sink: () => {}, includeReadOnly: true, includeHidden: true, input: false, onerror: () => {} } }\n")
       assert.equal(typeof (await loadConfig(ok)).audit?.sink, "function")
     } finally {
       rmSync(dir, { recursive: true, force: true })

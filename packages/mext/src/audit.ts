@@ -17,13 +17,19 @@ export interface AuditConfig {
   sink: (event: AuditEvent) => unknown
   /** readOnly 명령어도 기록. 기본 false = 변경 명령어만 */
   includeReadOnly?: boolean
+  /**
+   * expose (§4) 로 숨긴 명령어를 그 표면에서 호출하려 한 시도도 기록 (outcome "hidden", 입력 없음). 기본 false.
+   * 호출자가 받는 응답은 기록 여부와 무관하게 없는 명령어와 같다. 실제로 없는 ID 는 기록하지 않는다
+   */
+  includeHidden?: boolean
   /** false = 입력을 기록하지 않는다. 기본 true (명령어 audit.input 으로 가림) */
   input?: boolean
   /** sink · 명령어 audit 함수 (target · summary · input) 의 예외 보고. 기본 stderr 1줄 */
   onerror?: (error: unknown) => void
 }
 
-export type AuditOutcome = "success" | "error" | "denied"
+/** hidden = expose 로 숨긴 명령어의 호출 시도 (includeHidden). 실행 · 권한 판정 전이라 denied 와 구분한다 */
+export type AuditOutcome = "success" | "error" | "denied" | "hidden"
 
 /** 대상. type · id 외 값 (버전 해시 등) 을 자유롭게 싣는다 */
 export interface AuditTarget {
@@ -38,7 +44,7 @@ export interface AuditEvent {
   readOnly: boolean
   /** 시작 시각 (ISO 8601) */
   at: string
-  /** 종료까지 (ms). task = 분리 실행 종료까지 */
+  /** 종료까지 (ms). task = 분리 실행 종료까지. hidden = 0 */
   durationMs: number
   /** ctx.caller.surface 와 같은 값: 서버가 정한 논리 표면 */
   surface: Surface
@@ -53,7 +59,7 @@ export interface AuditEvent {
   outcome: AuditOutcome
   /** error · denied 의 code (MextError · CommandError code · EXECUTION_ERROR · INTERRUPTED) · message */
   error?: { code: string; message: string }
-  /** 검증된 입력 (명령어 audit.input 으로 가린 값). 입력 검증 전 거부 · 기록을 끈 경우 = 없음 */
+  /** 검증된 입력 (명령어 audit.input 으로 가린 값). 입력 검증 전 거부 · hidden · 기록을 끈 경우 = 없음 */
   input?: unknown
   target?: AuditTarget
   summary?: string
@@ -129,18 +135,13 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
     async finish(result, aborted) {
       if (done) return
       done = true
-      const caller = callerOf(context.principal, context.transport ?? "local", context.client)
       const value = "value" in result ? result.value : undefined
       const event: AuditEvent = {
         command: entry.id,
         readOnly,
         at,
         durationMs: Math.max(0, Math.round(performance.now() - started)),
-        surface: caller.surface,
-        transport: caller.transport,
-        ...(caller.actor !== undefined ? { actor: caller.actor } : {}),
-        ...(caller.client !== undefined ? { client: caller.client } : {}),
-        principal: { id: context.principal.id, kind: context.principal.kind },
+        ...callerFields(context),
         ..."error" in result ? failure(result.error, aborted) : { outcome: "success" as const },
         ...(input ? { input: input.value } : {}),
       }
@@ -166,9 +167,44 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
   }
 }
 
+/** 이벤트의 호출자 필드 (ctx.caller 와 같은 계산) */
+function callerFields(context: AuditContext): Pick<AuditEvent, "surface" | "transport" | "actor" | "client" | "principal"> {
+  const caller = callerOf(context.principal, context.transport ?? "local", context.client)
+  return {
+    surface: caller.surface,
+    transport: caller.transport,
+    ...(caller.actor !== undefined ? { actor: caller.actor } : {}),
+    ...(caller.client !== undefined ? { client: caller.client } : {}),
+    principal: { id: context.principal.id, kind: context.principal.kind },
+  }
+}
+
 /**
- * sink 전달. sink 예외 정책은 이 함수 한 곳: 지금 = onerror 보고 후 삼킨다 (응답 불변, onCommandError 와 같은 원칙).
- * 응답을 실패로 바꾸는 정책 (spec §11.1 미결) 으로 바꾸려면 여기서 다시 던진다
+ * expose 로 숨긴 명령어의 호출 시도 1건 (config.audit.includeHidden, spec §11.1). entry = 숨긴 명령어 (호출자가 판정해서 넘긴다).
+ * 입력 · 오류 · target · summary 없음 (검증 전 입력에는 가림 규칙을 적용할 수 없다). readOnly 명령어도 기록한다.
+ * sink 호출 = 다음 macrotask (응답 처리가 먼저 진행된다). 반환 = 전달 완료 (거부하지 않는다):
+ * 응답 시간으로 숨긴 명령어가 드러나지 않게 MCP 어댑터는 기다리지 않고, 로컬 CLI 는 종료 전에 await 한다.
+ * includeHidden 이 아니면 undefined (이벤트를 만들지 않는다)
+ */
+export function auditHidden(entry: RegisteredCommand, context: AuditContext): Promise<void> | undefined {
+  const config = context.audit
+  if (config?.includeHidden !== true) return undefined
+  const event: AuditEvent = {
+    command: entry.id,
+    readOnly: entry.command.readOnly,
+    at: new Date().toISOString(),
+    durationMs: 0,
+    ...callerFields(context),
+    outcome: "hidden",
+  }
+  const ids = traceparentIds(context.traceContext)
+  if (ids?.traceId !== undefined) event.traceId = ids.traceId
+  return new Promise<void>((resolve) => setTimeout(() => resolve(deliver(config, event)), 0))
+}
+
+/**
+ * sink 전달. sink 예외 정책 (spec §11.1 sink 실패, 결정): onerror 보고 후 삼킨다 = 응답 불변 (onCommandError 와 같은 원칙).
+ * 감사는 실행 후 기록이라 여기서 실패해도 실행은 이미 끝났다. 정책은 이 함수 한 곳에 있다
  */
 async function deliver(config: AuditConfig, event: AuditEvent): Promise<void> {
   try {
@@ -244,10 +280,11 @@ export function commandAuditProblem(value: unknown): string | undefined {
 export function auditConfigProblem(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return "audit must be an object ({ sink })"
   const a = value as Record<string, unknown>
-  const unknown = Object.keys(a).filter((k) => !["sink", "includeReadOnly", "input", "onerror"].includes(k))
+  const unknown = Object.keys(a).filter((k) => !["sink", "includeReadOnly", "includeHidden", "input", "onerror"].includes(k))
   if (unknown.length > 0) return `unknown audit key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`
   if (typeof a.sink !== "function") return "audit.sink must be a function"
   if (a.includeReadOnly !== undefined && typeof a.includeReadOnly !== "boolean") return "audit.includeReadOnly must be a boolean"
+  if (a.includeHidden !== undefined && typeof a.includeHidden !== "boolean") return "audit.includeHidden must be a boolean"
   if (a.input !== undefined && typeof a.input !== "boolean") return "audit.input must be a boolean"
   if (a.onerror !== undefined && typeof a.onerror !== "function") return "audit.onerror must be a function"
   return undefined

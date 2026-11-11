@@ -2,12 +2,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net"
 import { Readable } from "node:stream"
 import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
+import { auditHidden } from "../audit.ts"
 import type { MextApp } from "../command.ts"
 import { isMextError, type MextError } from "../errors.ts"
 import { defaultSurface, reportedClient, surfaceOf, type BuiltinSurface, type ReportedClient } from "../caller.ts"
 import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
-import type { Registry } from "../registry.ts"
+import type { RegisteredCommand, Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry } from "../route.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
 import type { Instrumentation } from "../instrumentation.ts"
@@ -223,6 +224,21 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
       listenBodies.add(done)
       void done.then(() => listenBodies.delete(done))
       return response
+    }
+    // tools: "command" 의 숨긴 명령어 호출 = SDK 가 등록되지 않은 도구로 거부해 mext 콜백이 없다 → 본문을 넘기기 전에 기록
+    // (§11.1 includeHidden). 응답은 그대로 SDK 가 만들고, 전달은 기다리지 않는다
+    if (options.audit?.includeHidden === true && options.tools === "command") {
+      const hidden = hiddenToolCall(options.registry, principal, parsedBody)
+      const work =
+        hidden &&
+        auditHidden(hidden, {
+          audit: options.audit,
+          principal,
+          transport: "http",
+          ...optional("client", reportedClientOf(parsedBody)),
+          ...optional("traceContext", metaOf(parsedBody)),
+        })
+      if (work) context?.waitUntil?.(work)
     }
     // task 가 될 수 있는 tools/call = application/json (CreateTaskResult, §12.6)
     // 대상 판정 = 주체의 표면에서 보이는 명령어 (숨긴 task 명령어는 없는 명령어와 같은 응답 형식, §4 expose)
@@ -543,6 +559,30 @@ function reportedClientOf(body: unknown): ReportedClient | undefined {
   const meta = (body as { params?: { _meta?: unknown } }).params?._meta
   if (meta === null || typeof meta !== "object") return undefined
   return reportedClient((meta as Record<string, unknown>)[CLIENT_INFO_META_KEY])
+}
+
+/** tools/call 의 params._meta (traceparent 등) */
+function metaOf(body: unknown): Record<string, unknown> | undefined {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined
+  const meta = (body as { params?: { _meta?: unknown } }).params?._meta
+  return meta !== null && typeof meta === "object" && !Array.isArray(meta) ? (meta as Record<string, unknown>) : undefined
+}
+
+function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
+  return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V }
+}
+
+/**
+ * tools: "command" 의 tools/call 이 가리키는 명령어가 주체의 표면에서 숨긴 명령어면 그 항목. 도구 이름 = 정식 ID 만 (별칭은 도구가 아니다).
+ * 보이는 명령어 · 없는 이름 = undefined
+ */
+function hiddenToolCall(registry: Registry, principal: Principal, body: unknown): RegisteredCommand | undefined {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined
+  const { method, params } = body as { method?: unknown; params?: { name?: unknown } | null }
+  if (method !== "tools/call" || typeof params?.name !== "string") return undefined
+  const entry = registry.commands.get(params.name)
+  if (!entry) return undefined
+  return exposedRegistry(registry, surfaceOf(principal, "http")).commands.has(entry.id) ? undefined : entry
 }
 
 function hasProgressToken(body: unknown): boolean {

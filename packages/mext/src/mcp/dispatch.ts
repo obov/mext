@@ -1,3 +1,5 @@
+import { surfaceOf } from "../caller.ts"
+import { exposedRegistry } from "../expose.ts"
 import { isDeclaredError, MextError } from "../errors.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
@@ -158,7 +160,7 @@ export interface DispatchOptions extends Omit<InvokeOptions, "readOnly"> {
 export type DispatchResult = ToolCallResult | InputRequiredResult | CreateTaskResult
 
 /**
- * dispatcher 도구 호출: { command, args } → help 또는 invoke.
+ * dispatcher 도구 호출: { command, args } → help 또는 invoke. registry = 전체 (expose 판정은 여기와 invoke 가 주체의 표면으로 한다).
  * MextError · 핸들러 예외는 isError 결과로 (throw 하지 않음). 인증 (UNAUTHENTICATED → 401) 은 transport 몫.
  * options.input 이 있으면 ctx.ask 가 InputRequiredResult 를 돌려준다 (mrtr.ts).
  */
@@ -182,7 +184,9 @@ export async function callDispatcher(
         })
       }
       const toolFor = splitToolFor(options.tools)
-      const value = help(registry, target, toolFor ? { toolFor } : {})
+      // help = 주체의 표면에서 보이는 명령어만 (§4 expose). 실행은 invoke 가 같은 판정을 한다
+      const view = exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local"))
+      const value = help(view, target, toolFor ? { toolFor } : {})
       return { content: [{ type: "text", text: formatHelp(value, tool.name) }], structuredContent: value }
     }
     const { input, tools: _tools, ...invokeOptions } = options

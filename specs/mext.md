@@ -762,7 +762,7 @@ target · summary
 task          분리 실행 (§12.6) = 실제 종료 시점에 1건 + taskId. tasks/cancel 로 끝난 실행 = error INTERRUPTED
 trace         span 이 있으면 그 traceId · spanId (§11). 없으면 요청 traceparent 의 traceId
 시점          응답 전에 sink 를 await. task = 결과 기록 (completed) 전. hidden = 아래 숨긴 명령어
-숨긴 명령어   미구현: includeHidden: true = expose 로 숨긴 명령어를 그 표면에서 호출하려 한 시도 1건. outcome hidden (denied 와 구분)
+숨긴 명령어   includeHidden: true = expose 로 숨긴 명령어를 그 표면에서 호출하려 한 시도 1건. outcome hidden (denied 와 구분)
               필드 = command (정식 ID. 별칭으로 불러도) · readOnly · at · durationMs 0 · surface · transport · actor · client · principal ·
               traceId (요청 traceparent). input · error · target · summary 없음 (검증 전 입력에는 가림 규칙을 적용할 수 없다)
               readOnly 명령어도 기록 (includeReadOnly 와 무관). 실제로 없는 ID · help 의 대상 조회 = 기록 없음
