@@ -68,5 +68,17 @@ test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
     [],
   )
   assert.ok(paths.every((p) => p === "package.json" || p.startsWith("dist/")), paths.join("\n"))
-  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js"]) assert.ok(paths.includes(p), p)
+  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts"]) assert.ok(paths.includes(p), p)
+})
+
+test("dist: @obov/mext/client = dist/client/index.js (타입 client, specs/client.md §1)", async () => {
+  await built
+  const script = [
+    "const m = await import(\"@obov/mext/client\")",
+    "console.log(JSON.stringify({ url: import.meta.resolve(\"@obov/mext/client\"), exports: Object.keys(m).sort() }))",
+  ].join("\n")
+  const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", script], { cwd: example, env: distEnv })
+  const loaded = JSON.parse(stdout) as { url: string; exports: string[] }
+  assert.match(loaded.url, /\/packages\/mext\/dist\/client\/index\.js$/)
+  assert.deepEqual(loaded.exports, ["APPROVAL_META_KEY", "CallError", "createClient", "isCallError"])
 })

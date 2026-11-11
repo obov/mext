@@ -1,0 +1,224 @@
+import type * as z from "zod"
+import type { Command, InputSchema } from "../command.ts"
+import type { ToolExposure } from "../mcp/dispatch.ts"
+import type { InputRequestObject } from "../remote/client.ts"
+
+/**
+ * 타입 client (@obov/mext/client, specs/client.md) 의 타입. 런타임 코드 없음.
+ * 이 파일의 import 는 전부 타입 import: 브라우저 번들에 Zod · 명령어 코드가 들어가지 않는다
+ */
+
+export type JsonSchema = Record<string, unknown>
+
+/* 명령어 ID → 입력 · 출력 타입 */
+
+/** 명령어 하나의 입력 · 출력 타입 */
+export interface CommandShape {
+  input: unknown
+  output: unknown
+}
+
+/** 타입 인자 없는 createClient() 의 명령어 표: ID = string, 입력 = 객체, 반환 = unknown */
+export type AnyCommands = Record<string, { input: Record<string, unknown>; output: unknown }>
+
+/** 명령어 표 제약. interface (생성 파일의 Commands) 도 통과한다 (index signature 를 요구하지 않는다) */
+export type CommandMap<C> = { [K in keyof C]: CommandShape }
+
+/**
+ * defineCommand 결과의 타입 → { input, output } (specs/client.md §3).
+ * input = z.input<input 스키마>. output = output 스키마가 있으면 z.output, 없으면 execute 반환 타입. 둘 다 JSON 으로 전송된 모양
+ */
+export type CommandTypes<T> =
+  T extends Command<infer I extends InputSchema, infer R, infer O extends z.ZodType>
+    ? { input: z.input<I>; output: Jsonify<z.ZodType extends O ? Awaited<R> : z.output<O>> }
+    : never
+
+export type InputOf<C extends CommandMap<C>, K extends keyof C> = C[K]["input"]
+export type OutputOf<C extends CommandMap<C>, K extends keyof C> = C[K]["output"]
+
+type IsAny<T> = 0 extends 1 & T ? true : false
+type JsonPrimitive = string | number | boolean | null
+/** JSON.stringify 가 속성을 빼는 값 (함수 · symbol) */
+type Dropped = ((...args: never[]) => unknown) | symbol
+
+/**
+ * JSON 으로 전송된 값의 타입: Date (toJSON) → string · undefined · void 반환 → null · undefined 속성 → 선택 ·
+ * 함수 · symbol 속성 제거 · Map · Set → 빈 객체 · bigint → never (직렬화할 수 없다). any · unknown 은 그대로
+ */
+export type Jsonify<T> =
+  IsAny<T> extends true
+    ? T
+    : unknown extends T
+      ? unknown
+      : T extends JsonPrimitive
+        ? T
+        : T extends undefined | void
+          ? null
+          : T extends bigint
+            ? never
+            : T extends { toJSON(): infer J }
+              ? Jsonify<J>
+              : T extends Dropped
+                ? never
+                : T extends ReadonlyMap<unknown, unknown> | ReadonlySet<unknown>
+                  ? Record<string, never>
+                : T extends readonly unknown[]
+                  ? { -readonly [K in keyof T]: Jsonify<T[K]> }
+                  : T extends object
+                    ? JsonifyObject<T>
+                    : never
+
+type JsonKey<T, K extends keyof T> = K extends string | number ? (Exclude<T[K], undefined> extends Dropped ? never : K) : never
+
+type JsonifyObject<T> = Simplify<
+  { [K in keyof T as undefined extends T[K] ? never : JsonKey<T, K>]: Jsonify<T[K]> } & {
+    [K in keyof T as undefined extends T[K] ? JsonKey<T, K> : never]?: Jsonify<Exclude<T[K], undefined>>
+  }
+>
+
+type Simplify<T> = { [K in keyof T]: T[K] } & {}
+
+/* 옵션 */
+
+export interface ClientOptions {
+  /** MCP 엔드포인트 (http(s)://host/mcp). 브라우저 = 상대 경로 ("/mcp") 가능 */
+  url: string
+  /** Authorization: Bearer <값>. 요청마다 호출 (함수). client 는 저장 · 갱신하지 않는다 */
+  token?: string | (() => string | undefined | Promise<string | undefined>)
+  /** 추가 요청 헤더. 요청마다 호출 */
+  headers?: Record<string, string> | (() => Record<string, string> | undefined | Promise<Record<string, string> | undefined>)
+  /** 자가 신고 clientInfo (ctx.caller.client). 기본 { name: "mext-client", version: mext 버전 상수 } */
+  clientInfo?: { name: string; version: string }
+  /** 서버 도구 노출 방식. 지정하면 server/discover 왕복을 생략한다 */
+  tools?: ToolExposure
+  /** 기본 = 전역 fetch */
+  fetch?: typeof fetch
+}
+
+export interface RequestOptions {
+  signal?: AbortSignal
+}
+
+export interface ProgressUpdate {
+  progress?: number
+  total?: number
+  message?: string
+}
+
+/** 서버의 입력 요청 하나 (ctx.ask · requiresConfirmation, MRTR · task input_required) */
+export interface InputRequestInfo {
+  /** 요청 키 (응답을 묶는 값) */
+  key: string
+  /** confirm = 예 · 아니오, form = schema 에 맞는 값, url = URL 열기 동의 */
+  kind: "confirm" | "form" | "url"
+  message: string
+  /** confirm · form: 요청한 값의 JSON Schema */
+  schema?: JsonSchema
+  /** url: 사용자가 열 URL */
+  url?: string
+  /** 호출한 명령어 ID (client.task(...).wait = "") */
+  command: string
+  /** 서버가 보낸 요청 그대로 */
+  raw: InputRequestObject
+}
+
+/**
+ * 입력 요청의 답. true = 승인 (confirm) · URL 열기 동의 (url) · 빈 값으로 수락 (form). false = 거절.
+ * 값을 보낼 때 = { action: "accept", content }
+ */
+export type InputAnswer = boolean | { action: "accept"; content?: Record<string, unknown> } | { action: "decline" | "cancel" }
+
+export interface TaskStatus {
+  taskId: string
+  /** working · input_required · completed · failed · cancelled */
+  status: string
+  statusMessage?: string
+}
+
+export interface CallOptions extends RequestOptions {
+  /** ctx.progress (SSE) · task statusMessage. 있으면 progressToken 을 싣는다 */
+  onProgress?: (update: ProgressUpdate) => void
+  /** 입력 요청 처리. 없으면 입력 요청 = CallError INPUT_UNAVAILABLE */
+  onInput?: (request: InputRequestInfo) => InputAnswer | Promise<InputAnswer>
+  /**
+   * 사람이 이 호출을 확인했다는 호출 코드의 선언 (specs/client.md §2.2 확인). 기본 false.
+   * 요청 _meta["dev.mext/approval"] = { confirmed: true } + confirm 입력 요청에 묻지 않고 승인
+   */
+  confirmed?: boolean
+  /** task 로 실행될 때 (mext.md §12.6): 생성 · 상태 변화마다 */
+  onTask?: (task: TaskStatus) => void
+}
+
+/* 목록 · 스키마 */
+
+export interface NamespaceSummary {
+  id: string
+  /** _index.md 첫 줄 */
+  description?: string
+}
+
+export interface CommandSummary {
+  id: string
+  description: string
+  readOnly: boolean
+  destructive: boolean
+  requiresConfirmation: boolean
+  /** 승인 필요 (mext.md §4 승인). 서버가 주면 그대로 */
+  needsApproval?: true | "conditional"
+  /** split 노출에서 이 명령어를 호출할 도구 (query · mutate) */
+  tool?: string
+  /** 서버가 준 그 밖의 필드 (client 보다 새 서버) */
+  [key: string]: unknown
+}
+
+export interface CommandInfo extends CommandSummary {
+  aliases: string[]
+  scopes: string[]
+  positional: string[]
+  examples: unknown[]
+  /** JSON Schema 2020-12 */
+  inputSchema: JsonSchema
+  outputSchema?: JsonSchema
+  task?: { ttlMs: number }
+  /** 이 명령어 호출이 돌려줄 수 있는 구조화 오류 code */
+  errors: string[]
+}
+
+export interface CommandList {
+  /** commands/_index.md */
+  description?: string
+  /** 루트 제외, ID 순 */
+  namespaces: NamespaceSummary[]
+  /** ID 순 */
+  commands: CommandSummary[]
+}
+
+export interface ServerInfo {
+  /** 도구 노출 방식 */
+  tools: ToolExposure
+  /** 이 호출자에게 보이는 명령어 기준 manifestHash (mext.md §5) */
+  manifestHash?: string
+  /** serverInfo.name · version */
+  name?: string
+  version?: string
+  instructions?: string
+  /** tasks 확장 선언 여부 (이 호출자 기준) */
+  tasks: boolean
+}
+
+/* client */
+
+export interface TaskHandle {
+  readonly taskId: string
+  /** tasks/get 1회 */
+  get(options?: RequestOptions): Promise<TaskStatus>
+  /** 종료까지 폴링. 반환 · 오류 = call 과 같다 (입력 요청 · 진행률 · 취소 포함) */
+  wait(options?: CallOptions): Promise<unknown>
+  /** tasks/cancel */
+  cancel(options?: RequestOptions): Promise<void>
+}
+
+/** 입력이 전부 선택 필드면 입력 인자 생략 가능 */
+export type CallArgs<I> = {} extends I ? [input?: I, options?: CallOptions] : [input: I, options?: CallOptions]
+
+export type SafeResult<T, E> = { ok: true; value: T } | { ok: false; error: E }

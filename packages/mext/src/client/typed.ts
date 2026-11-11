@@ -1,0 +1,558 @@
+import { MextError } from "../errors.ts"
+import { COMMAND_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
+import type { ToolExposure } from "../mcp/dispatch.ts"
+import type { Help } from "../mcp/help.ts"
+import {
+  createRemoteClient,
+  isRecord,
+  RemoteInputRequiredError,
+  RemoteRpcError,
+  RemoteTransportError,
+  RemoteUnauthorizedError,
+  TASKS_EXTENSION_ID,
+  type CallToolOptions,
+  type CallToolResult,
+  type InputRequired,
+  type InputRequestObject,
+  type InputResponses,
+  type RemoteClient,
+  type RemoteTool,
+} from "../remote/client.ts"
+import { VERSION } from "../version-constant.ts"
+import { manifestFromTools, manifestHelp } from "./manifest.ts"
+import { awaitTask, isTaskResult, RemoteTaskError } from "./task.ts"
+import type {
+  AnyCommands,
+  CallArgs,
+  CallOptions,
+  ClientOptions,
+  CommandInfo,
+  CommandList,
+  CommandMap,
+  CommandSummary,
+  InputAnswer,
+  InputRequestInfo,
+  NamespaceSummary,
+  RequestOptions,
+  SafeResult,
+  ServerInfo,
+  TaskHandle,
+  TaskStatus,
+} from "./types.ts"
+
+/**
+ * 타입 client (specs/client.md). 고객 CLI (client/runner.ts) 와 같은 원격 호출 코드 위의 얇은 계층:
+ * 전송 · MRTR 재시도 = remote/client.ts, task 폴링 = client/task.ts, command 노출의 목록 = client/manifest.ts.
+ * 이 모듈 (와 import 대상) 은 브라우저 번들에 들어간다: Node 내장 모듈 · Zod · MCP 서버 SDK import 금지.
+ * 자격 증명 (token · headers) 은 요청마다 호출자 함수에서 받고 저장하지 않는다
+ */
+
+/** tools/call 요청 params._meta 의 확인 표시 키 (mext.md §4 승인). 값 = { confirmed: true } */
+export const APPROVAL_META_KEY = "dev.mext/approval"
+
+/** 결과 _meta 의 serverInfo 키 (MCP 2026-07-28) */
+const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo"
+
+/** 진행률을 받을 때 싣는 progressToken */
+const PROGRESS_TOKEN = "mext-client"
+
+/** dispatcher 도구 (execute · query · mutate) 의 command 인자 = Mcp-Param-Command 헤더 (mext.md §6) */
+const DISPATCHER_INPUT_SCHEMA = { type: "object", properties: { command: { type: "string", "x-mcp-header": "Command" } } }
+
+/**
+ * 호출 실패. code = 서버 구조화 오류 code (UNKNOWN_COMMAND · INVALID_ARGUMENT · PERMISSION_DENIED · APPROVAL_REQUIRED ·
+ * CommandError code …) 또는 client code (UNAUTHENTICATED · REMOTE_ERROR · INPUT_UNAVAILABLE). 모르는 code 도 그대로 전달
+ */
+export class CallError<Code extends string = string> extends Error {
+  readonly code: Code
+  /** 본문의 code · message 외 필드 */
+  readonly details: Record<string, unknown>
+  /** 서버 본문 그대로 { code, message, ...details } */
+  readonly body: Record<string, unknown>
+  /** 호출한 명령어 ID */
+  readonly command: string
+  /** HTTP status (401 · JSON-RPC 오류) */
+  readonly status: number | undefined
+
+  constructor(body: Record<string, unknown> & { code: Code; message: string }, command: string, options: { status?: number; cause?: unknown } = {}) {
+    super(body.message, options.cause === undefined ? undefined : { cause: options.cause })
+    this.name = "CallError"
+    this.code = body.code
+    const { code: _code, message: _message, ...details } = body
+    this.details = details
+    this.body = body
+    this.command = command
+    this.status = options.status
+  }
+}
+
+export function isCallError<Code extends string = string>(error: unknown, code?: Code): error is CallError<Code> {
+  return error instanceof CallError && (code === undefined || error.code === code)
+}
+
+export interface MextClient<C extends CommandMap<C> = AnyCommands> {
+  /** MCP 엔드포인트 */
+  readonly url: string
+  /** 명령어 호출. 성공 = 핸들러 반환값. 실패 = CallError (취소 = signal.reason) */
+  call<K extends keyof C & string>(id: K, ...args: CallArgs<C[K]["input"]>): Promise<C[K]["output"]>
+  /** call 과 같고 CallError 를 던지지 않는다 (취소 · 호출 코드 콜백의 예외는 던진다) */
+  safeCall<K extends keyof C & string>(id: K, ...args: CallArgs<C[K]["input"]>): Promise<SafeResult<C[K]["output"], CallError>>
+  /** 이 호출자에게 보이는 네임스페이스 · 명령어 요약 */
+  commands(options?: RequestOptions): Promise<CommandList>
+  /** 명령어 하나 (ID · 별칭) 의 스키마 · 메타데이터. 없음 = CallError UNKNOWN_COMMAND */
+  describe(id: string, options?: RequestOptions): Promise<CommandInfo>
+  /** 서버 help 그대로 (target 없음 = 루트). command 노출 = tools/list 로 만든 같은 모양 */
+  help(target?: string, options?: RequestOptions): Promise<Help>
+  /** 노출 방식 · manifestHash · serverInfo */
+  server(options?: RequestOptions): Promise<ServerInfo>
+  /** 이미 만든 task 의 조회 · 대기 · 취소 */
+  task(taskId: string): TaskHandle
+  /** 목록 · 스키마 · 노출 방식 캐시 비움 */
+  refresh(): void
+}
+
+export function createClient<C extends CommandMap<C> = AnyCommands>(options: ClientOptions): MextClient<C> {
+  const baseFetch: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init))
+  const headersOf = options.headers
+  const tokenOf = options.token
+  const remote = createRemoteClient({
+    url: options.url,
+    clientInfo: options.clientInfo ?? { name: "mext-client", version: VERSION },
+    ...(tokenOf !== undefined ? { token: typeof tokenOf === "function" ? tokenOf : () => tokenOf } : {}),
+    fetch: (async (input, init) => {
+      const extra = typeof headersOf === "function" ? await headersOf() : headersOf
+      if (!extra) return baseFetch(input, init)
+      const headers = new Headers(init?.headers)
+      for (const [name, value] of Object.entries(extra)) headers.set(name, value)
+      return baseFetch(input, { ...init, headers })
+    }) as typeof fetch,
+  })
+
+  /* 캐시 (메모리). manifestHash 가 바뀐 것을 보면 비운다 */
+  let server: Promise<ServerInfo> | undefined
+  let listing: Promise<RemoteTool[]> | undefined
+  let helps = new Map<string, Promise<Help>>()
+  let knownHash: string | undefined
+  const refresh = (): void => {
+    server = undefined
+    listing = undefined
+    helps = new Map()
+    knownHash = undefined
+  }
+  const observe = (hash: string | undefined): void => {
+    if (hash === undefined) return
+    if (knownHash !== undefined && knownHash !== hash) refresh()
+    knownHash = hash
+  }
+  /** 실패한 조회는 캐시에 남기지 않는다 */
+  const cached = <T>(get: () => Promise<T> | undefined, set: (p: Promise<T> | undefined) => void, load: () => Promise<T>): Promise<T> => {
+    const existing = get()
+    if (existing) return existing
+    const p = load()
+    set(p)
+    p.catch(() => {
+      if (get() === p) set(undefined)
+    })
+    return p
+  }
+
+  const tools = (o: RequestOptions): Promise<RemoteTool[]> =>
+    cached(
+      () => listing,
+      (p) => (listing = p),
+      () => remote.listTools(sig(o)),
+    )
+
+  const loadServer = async (o: RequestOptions): Promise<ServerInfo> => {
+    let discover: Record<string, unknown> | undefined
+    try {
+      discover = await remote.request("server/discover", {}, sig(o))
+    } catch (error) {
+      // discover 없는 서버 = 도구 이름으로 추정
+      if (!(error instanceof RemoteRpcError)) throw error
+    }
+    const meta = isRecord(discover?._meta) ? discover._meta : {}
+    const declared = options.tools ?? meta[TOOLS_META_KEY]
+    const exposure: ToolExposure = isExposure(declared) ? declared : exposureOfTools(await tools(o))
+    const info: ServerInfo = { tools: exposure, tasks: false }
+    if (typeof meta[MANIFEST_HASH_META_KEY] === "string") {
+      info.manifestHash = meta[MANIFEST_HASH_META_KEY]
+      observe(info.manifestHash)
+    }
+    // 2026-07-28 = 결과 _meta 의 serverInfo (2025 initialize 결과는 최상위)
+    const reported = meta[SERVER_INFO_META_KEY] ?? discover?.serverInfo
+    const serverInfo = isRecord(reported) ? reported : {}
+    if (typeof serverInfo.name === "string") info.name = serverInfo.name
+    if (typeof serverInfo.version === "string") info.version = serverInfo.version
+    if (typeof discover?.instructions === "string") info.instructions = discover.instructions
+    const capabilities = isRecord(discover?.capabilities) ? discover.capabilities : {}
+    info.tasks = isRecord(capabilities.extensions) && isRecord(capabilities.extensions[TASKS_EXTENSION_ID])
+    return info
+  }
+  const serverInfo = (o: RequestOptions): Promise<ServerInfo> =>
+    cached(
+      () => server,
+      (p) => (server = p),
+      () => loadServer(o),
+    )
+  const exposureOf = async (o: RequestOptions): Promise<ToolExposure> => options.tools ?? (await serverInfo(o)).tools
+
+  /** help 1회 (캐시). command 노출 = tools/list 로 만든 manifest 의 help (help 도구 없음) */
+  const help = (target: string, o: RequestOptions): Promise<Help> =>
+    cached(
+      () => helps.get(target),
+      (p) => (p ? helps.set(target, p) : helps.delete(target)),
+      async () => {
+        const exposure = await exposureOf(o)
+        if (exposure === "command") return withToolMeta(manifestHelp(manifestFromTools(await tools(o)), target), await tools(o))
+        const args = target === "" ? { command: "help" } : { command: "help", args: { target } }
+        const result = await remote.callTool(dispatcherTool(exposure === "split" ? "query" : "execute"), args, sig(o))
+        observe(metaHash(result))
+        if (result.isError === true) throw toolError(result, target)
+        const value = result.structuredContent
+        if (!isRecord(value) || (value.kind !== "root" && value.kind !== "namespace" && value.kind !== "command")) {
+          throw new RemoteTransportError(`${options.url} returned an unexpected help result.`)
+        }
+        return value as unknown as Help
+      },
+    )
+
+  const describe = async (id: string, o: RequestOptions): Promise<CommandInfo> => {
+    const value = await help(id, o)
+    const command = value.kind === "command" ? value : value.kind === "namespace" ? value.command : undefined
+    if (!command) {
+      throw new CallError(
+        { code: "UNKNOWN_COMMAND", message: id === "" ? "No command given." : `"${id}" is a namespace, not a command.`, command: id, suggested: [], usage: id === "" ? "help" : `help ${id}` },
+        id,
+      )
+    }
+    const { kind: _kind, ...info } = command
+    return info as unknown as CommandInfo
+  }
+
+  const commands = async (o: RequestOptions): Promise<CommandList> => {
+    const root = await help("", o)
+    if (root.kind !== "root") throw new RemoteTransportError(`${options.url} returned an unexpected help result.`)
+    const namespaces: NamespaceSummary[] = []
+    const list: CommandSummary[] = [...(root.commands as unknown as CommandSummary[])]
+    // 네임스페이스마다 help 1회 (너비 우선). command 노출 = 캐시된 tools/list 에서 계산 (요청 없음)
+    for (let queue = [...root.namespaces]; queue.length > 0; ) {
+      const next: typeof queue = []
+      for (const ns of queue) namespaces.push(ns)
+      for (const value of await Promise.all(queue.map((ns) => help(ns.id, o)))) {
+        if (value.kind !== "namespace") continue
+        list.push(...(value.commands as unknown as CommandSummary[]))
+        next.push(...value.namespaces)
+      }
+      queue = next
+    }
+    const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    const out: CommandList = { namespaces: namespaces.sort(byId), commands: list.sort(byId) }
+    if (root.description !== undefined) out.description = root.description
+    return out
+  }
+
+  /** 명령어를 호출할 도구 · 인자 (노출 방식별, specs/client.md §2.2) */
+  const target = async (id: string, input: Record<string, unknown>, o: RequestOptions): Promise<{ tool: RemoteTool; args: Record<string, unknown> }> => {
+    const exposure = await exposureOf(o)
+    if (exposure === "command") return { tool: { name: id }, args: input }
+    if (exposure === "execute") return { tool: dispatcherTool("execute"), args: { command: id, args: input } }
+    const info = await describe(id, o)
+    return { tool: dispatcherTool(info.tool ?? (info.readOnly ? "query" : "mutate")), args: { command: id, args: input } }
+  }
+
+  const finish = (result: CallToolResult, command: string): unknown => {
+    observe(metaHash(result))
+    if (result.isError === true) throw toolError(result, command)
+    return result.structuredContent === undefined ? (textValue(result) ?? null) : result.structuredContent
+  }
+
+  /** task 폴링 (client/task.ts awaitTask). tasks/get 을 감싸 상태 변화마다 onTask */
+  const waitTask = (created: CallToolResult & { taskId: string }, command: string, o: CallOptions): Promise<CallToolResult> => {
+    let last = ""
+    const notify = (view: Record<string, unknown>): void => {
+      const status: TaskStatus = { taskId: created.taskId, status: typeof view.status === "string" ? view.status : "working" }
+      if (typeof view.statusMessage === "string") status.statusMessage = view.statusMessage
+      const key = `${status.status}\n${status.statusMessage ?? ""}`
+      if (key === last) return
+      last = key
+      o.onTask?.(status)
+    }
+    notify(created)
+    const watched: RemoteClient = {
+      ...remote,
+      getTask: async (taskId, opts) => {
+        const view = await remote.getTask(taskId, opts)
+        notify(view)
+        return view
+      },
+    }
+    return awaitTask(created, {
+      client: watched,
+      call: (fn) => fn({ signal: o.signal ?? NEVER }),
+      signal: o.signal ?? NEVER,
+      onInputRequired: inputHandler(command, o),
+      onStatus: (message) => o.onProgress?.({ message }),
+    })
+  }
+
+  const run = async (id: string, input: Record<string, unknown>, o: CallOptions): Promise<unknown> => {
+    try {
+      const { tool, args } = await target(id, input, o)
+      const callOptions: CallToolOptions = { ...sig(o), onInputRequired: inputHandler(id, o) }
+      if (o.confirmed === true) callOptions.meta = { [APPROVAL_META_KEY]: { confirmed: true } }
+      if (o.onProgress) {
+        const onProgress = o.onProgress
+        callOptions.progressToken = PROGRESS_TOKEN
+        callOptions.onNotification = (method, params) => {
+          if (method !== "notifications/progress" || typeof params.progress !== "number") return
+          onProgress({
+            progress: params.progress,
+            ...(typeof params.total === "number" ? { total: params.total } : {}),
+            ...(typeof params.message === "string" ? { message: params.message } : {}),
+          })
+        }
+      }
+      let result: CallToolResult
+      try {
+        result = await remote.callTool(tool, args, callOptions)
+      } catch (error) {
+        // command 노출: 없는 도구 = JSON-RPC 오류. 별칭이면 정식 ID 로 다시, 없는 ID 면 UNKNOWN_COMMAND (dispatcher 와 같은 본문)
+        const canonical = error instanceof RemoteRpcError && tool.name === id ? await canonicalId(id, o) : undefined
+        if (canonical === undefined) throw error
+        result = await remote.callTool({ name: canonical }, args, callOptions)
+      }
+      if (isTaskResult(result)) result = await waitTask(result, id, o)
+      return finish(result, id)
+    } catch (error) {
+      throw normalize(error, id, o.signal)
+    }
+  }
+
+  /** command 노출에서 실패한 도구 이름: 별칭 → 정식 ID, 정식 ID 그대로 = undefined (원래 오류), 없는 ID = MextError UNKNOWN_COMMAND */
+  const canonicalId = async (id: string, o: RequestOptions): Promise<string | undefined> => {
+    if ((await exposureOf(o)) !== "command") return undefined
+    listing = undefined
+    helps = new Map()
+    const found = manifestHelp(manifestFromTools(await tools(o)), id)
+    const command = found.kind === "command" ? found : undefined
+    return command !== undefined && command.id !== id ? command.id : undefined
+  }
+
+  const taskHandle = (taskId: string): TaskHandle => ({
+    taskId,
+    async get(o = {}) {
+      try {
+        return taskStatus(taskId, await remote.getTask(taskId, sig(o)))
+      } catch (error) {
+        throw normalize(error, "", o.signal)
+      }
+    },
+    async wait(o = {}) {
+      try {
+        const view = await remote.getTask(taskId, sig(o))
+        return finish(await waitTask({ ...view, taskId }, "", o), "")
+      } catch (error) {
+        throw normalize(error, "", o.signal)
+      }
+    },
+    async cancel(o = {}) {
+      try {
+        await remote.cancelTask(taskId, sig(o))
+      } catch (error) {
+        throw normalize(error, "", o.signal)
+      }
+    },
+  })
+
+  const guarded = async <T>(command: string, o: RequestOptions, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn()
+    } catch (error) {
+      throw normalize(error, command, o.signal)
+    }
+  }
+
+  const call = (id: string, input?: unknown, o?: CallOptions): Promise<unknown> =>
+    run(id, (input ?? {}) as Record<string, unknown>, o ?? {})
+
+  return {
+    url: options.url,
+    call: call as MextClient<C>["call"],
+    safeCall: (async (id: string, input?: unknown, o?: CallOptions) => {
+      try {
+        return { ok: true, value: await call(id, input, o) }
+      } catch (error) {
+        if (error instanceof CallError) return { ok: false, error }
+        throw error
+      }
+    }) as MextClient<C>["safeCall"],
+    commands: (o = {}) => guarded("", o, () => commands(o)),
+    describe: (id, o = {}) => guarded(id, o, () => describe(id, o)),
+    help: (t = "", o = {}) => guarded(t, o, () => help(t.trim(), o)),
+    server: (o = {}) => guarded("", o, () => serverInfo(o)),
+    task: taskHandle,
+    refresh,
+  }
+}
+
+/* 입력 요청 (MRTR · task input_required) */
+
+/**
+ * InputRequiredResult → inputResponses. confirmed = confirm 요청에 묻지 않고 승인. 그 외 = onInput.
+ * onInput 없음 · 모르는 요청 = CallError INPUT_UNAVAILABLE (호출은 실행되지 않았다)
+ */
+function inputHandler(command: string, o: CallOptions): NonNullable<CallToolOptions["onInputRequired"]> {
+  return async (required: InputRequired): Promise<InputResponses> => {
+    const out: InputResponses = {}
+    for (const [key, raw] of Object.entries(required.inputRequests ?? {})) {
+      const info = describeInput(key, raw, command)
+      if (info === undefined) throw inputUnavailable(command, required, `unsupported input request ${raw.method}`)
+      const confirmKey = info.kind === "confirm" ? confirmField(info.schema ?? {}) : undefined
+      if (confirmKey !== undefined && o.confirmed === true) {
+        out[key] = { action: "accept", content: { [confirmKey]: true } }
+        continue
+      }
+      if (!o.onInput) throw inputUnavailable(command, required, `asked "${info.message}"`)
+      const answer: InputAnswer = await o.onInput(info)
+      if (answer === true) out[key] = confirmKey !== undefined ? { action: "accept", content: { [confirmKey]: true } } : { action: "accept" }
+      else if (answer === false) out[key] = { action: "decline" }
+      else out[key] = answer
+    }
+    return out
+  }
+}
+
+function describeInput(key: string, raw: InputRequestObject, command: string): InputRequestInfo | undefined {
+  if (raw.method !== "elicitation/create") return undefined
+  const params = isRecord(raw.params) ? raw.params : {}
+  const message = typeof params.message === "string" ? params.message : "Input required"
+  if (params.mode === "url") {
+    if (typeof params.url !== "string") return undefined
+    return { key, kind: "url", message, url: params.url, command, raw }
+  }
+  const schema = isRecord(params.requestedSchema) ? params.requestedSchema : { type: "object", properties: {} }
+  return { key, kind: confirmField(schema) !== undefined ? "confirm" : "form", message, schema, command, raw }
+}
+
+/** requestedSchema 의 속성이 boolean 하나면 그 키 (확인 요청. 고객 CLI 와 같은 판정) */
+function confirmField(schema: Record<string, unknown>): string | undefined {
+  const props = schema.properties
+  if (!isRecord(props)) return undefined
+  const keys = Object.keys(props)
+  if (keys.length !== 1) return undefined
+  const p = props[keys[0]!]
+  return isRecord(p) && p.type === "boolean" ? keys[0] : undefined
+}
+
+function inputUnavailable(command: string, required: InputRequired, why: string): CallError {
+  return new CallError(
+    {
+      code: "INPUT_UNAVAILABLE",
+      message: `${command || "The task"} ${why}, but this call has no handler for it. Pass onInput (or confirmed: true for confirmations).`,
+      command,
+      requests: required.inputRequests ?? {},
+    },
+    command,
+  )
+}
+
+/* 결과 · 오류 */
+
+/** isError 결과 → CallError. 본문 = structuredContent.error (없으면 text 로 EXECUTION_FAILED) */
+function toolError(result: CallToolResult, command: string): CallError {
+  const sc = result.structuredContent
+  const body = isRecord(sc) && isRecord(sc.error) ? sc.error : undefined
+  if (body && typeof body.code === "string") {
+    return new CallError({ ...body, code: body.code, message: typeof body.message === "string" ? body.message : body.code }, command)
+  }
+  return new CallError({ code: "EXECUTION_FAILED", message: textValue(result) ?? "Remote command failed." }, command)
+}
+
+/** 원격 호출 계층의 오류 → CallError. 취소 = signal.reason. 그 외 (호출 코드 콜백의 예외 등) = 그대로 */
+function normalize(error: unknown, command: string, signal: AbortSignal | undefined): unknown {
+  if (signal?.aborted) return signal.reason
+  if (error instanceof CallError) return error
+  if (error instanceof MextError) return new CallError(error.toJSON(), command)
+  if (error instanceof RemoteUnauthorizedError) {
+    const data = isRecord(error.data) ? error.data : {}
+    const reason = data.reason === "invalid_token" || error.challenge.error === "invalid_token" ? "invalid_token" : "missing_token"
+    return new CallError({ ...data, code: "UNAUTHENTICATED", message: error.message, reason }, command, { status: 401, cause: error })
+  }
+  if (error instanceof RemoteInputRequiredError) {
+    return new CallError({ code: "INPUT_UNAVAILABLE", message: error.message, command, requests: error.request.inputRequests ?? {} }, command, { cause: error })
+  }
+  if (error instanceof RemoteRpcError) {
+    const rpc = { code: error.code, status: error.status, data: error.data }
+    return new CallError({ code: "REMOTE_ERROR", message: error.message, rpc }, command, { status: error.status, cause: error })
+  }
+  if (error instanceof RemoteTaskError) {
+    const task = { taskId: error.taskId, status: error.status, ...(error.error ? { error: error.error } : {}) }
+    return new CallError({ code: "REMOTE_ERROR", message: error.message, task }, command, { cause: error })
+  }
+  if (error instanceof RemoteTransportError) return new CallError({ code: "REMOTE_ERROR", message: error.message }, command, { cause: error })
+  return error
+}
+
+function textValue(result: CallToolResult): string | undefined {
+  const texts = (result.content ?? []).flatMap((c) => (isRecord(c) && c.type === "text" && typeof c.text === "string" ? [c.text] : []))
+  return texts.length > 0 ? texts.join("\n") : undefined
+}
+
+function metaHash(result: CallToolResult): string | undefined {
+  const value = isRecord(result._meta) ? result._meta[MANIFEST_HASH_META_KEY] : undefined
+  return typeof value === "string" ? value : undefined
+}
+
+function taskStatus(taskId: string, view: Record<string, unknown>): TaskStatus {
+  const status: TaskStatus = { taskId, status: typeof view.status === "string" ? view.status : "working" }
+  if (typeof view.statusMessage === "string") status.statusMessage = view.statusMessage
+  return status
+}
+
+/* 노출 방식 */
+
+function isExposure(value: unknown): value is ToolExposure {
+  return value === "execute" || value === "split" || value === "command"
+}
+
+/** server/discover 가 없는 서버: 도구 이름으로 추정 */
+function exposureOfTools(tools: readonly RemoteTool[]): ToolExposure {
+  const names = new Set(tools.map((t) => t.name))
+  if (names.has("execute")) return "execute"
+  if (names.has("query") && names.has("mutate")) return "split"
+  return "command"
+}
+
+function dispatcherTool(name: string): RemoteTool {
+  return { name, inputSchema: DISPATCHER_INPUT_SCHEMA }
+}
+
+/**
+ * command 노출의 help 에 도구 _meta["dev.mext/command"] 의 모르는 필드를 더한다 (manifestFromTools 는 아는 필드만 옮긴다).
+ * 서버가 client 보다 새 버전일 때 메타데이터 (예: needsApproval) 가 사라지지 않게
+ */
+function withToolMeta(value: Help, tools: readonly RemoteTool[]): Help {
+  const extra = (id: string): Record<string, unknown> => {
+    const meta = tools.find((t) => t.name === id)?._meta
+    return isRecord(meta) && isRecord(meta[COMMAND_META_KEY]) ? meta[COMMAND_META_KEY] : {}
+  }
+  const merge = <T extends { id: string }>(item: T, keys?: readonly string[]): T => {
+    const meta = extra(item.id)
+    const picked = keys ? Object.fromEntries(Object.entries(meta).filter(([k]) => keys.includes(k))) : meta
+    return { ...picked, ...item }
+  }
+  if (value.kind === "command") return merge(value)
+  const commands = value.commands.map((c) => merge(c, SUMMARY_EXTRA_KEYS))
+  if (value.kind === "namespace" && value.command) return { ...value, commands, command: merge(value.command) }
+  return { ...value, commands }
+}
+
+/** 요약 (목록) 에 싣는 추가 메타데이터 */
+const SUMMARY_EXTRA_KEYS: readonly string[] = ["needsApproval"]
+
+const NEVER: AbortSignal = new AbortController().signal
+
+function sig(o: RequestOptions): { signal?: AbortSignal } {
+  return o.signal ? { signal: o.signal } : {}
+}

@@ -12,7 +12,7 @@ inspector (inspector.md) ─┘
 ## 1. 위치 · 실행 환경
 
 ```text
-import        `@obov/mext/client` (packages/mext 의 subpath export). 미구현:
+import        `@obov/mext/client` (packages/mext 의 subpath export)
 환경          브라우저 · Node.js >= 22.18 · Bun >= 1.4. 전역 fetch · AbortController · TextDecoderStream 만 쓴다
 번들          이 entry 의 import 그래프 = Node 내장 모듈 · Zod · MCP 서버 SDK · 핸들러 · 스캔 · 빌드 코드 없음 (타입 import 는 지워진다)
               검증 = 브라우저 대상 번들에 node: import · zod · @modelcontextprotocol 이 없음 (tests/client.test.ts)
@@ -22,16 +22,14 @@ import        `@obov/mext/client` (packages/mext 의 subpath export). 미구현:
 
 ## 2. API
 
-미구현: 이 절 전체
-
 ```ts
 import { createClient, isCallError } from "@obov/mext/client"
 import type { Commands } from "@studio/actions/mext.gen.ts"   // §4 타입 생성
 
 const client = createClient<Commands>({
   url: "https://api.example.com/mcp",        // MCP 엔드포인트. 브라우저 = 상대 경로 ("/mcp") 가능
-  token: () => session.accessToken,          // 선택. Authorization: Bearer <값>. 요청마다 호출 (Promise 가능)
-  headers: () => ({ "X-Tenant": tenant }),   // 선택. 추가 요청 헤더. 요청마다 호출 (Promise 가능)
+  token: () => session.accessToken,          // 선택. Authorization: Bearer <값>. 함수 = 요청마다 호출 (Promise 가능). 문자열도 가능
+  headers: () => ({ "X-Tenant": tenant }),   // 선택. 추가 요청 헤더. 함수 = 요청마다 호출 (Promise 가능). 객체도 가능
   clientInfo: { name: "studio-web", version: "1.0.0" },   // 선택. 자가 신고 (ctx.caller.client). 기본 { name: "mext-client" }
   tools: "execute",                          // 선택. 서버 노출 방식을 알면 지정 (server/discover 왕복 생략)
   fetch,                                     // 선택. 기본 = 전역 fetch
@@ -53,6 +51,8 @@ interface MextClient<C> {
   commands(options?: RequestOptions): Promise<CommandList>
   /** 명령어 하나 (ID · 별칭). 없음 = CallError UNKNOWN_COMMAND */
   describe(id: string, options?: RequestOptions): Promise<CommandInfo>
+  /** 서버 help 그대로 (target 없음 = 루트, mext.md §6). command 노출 = tools/list 로 만든 같은 모양 */
+  help(target?: string, options?: RequestOptions): Promise<Help>
   /** 서버 정보: 노출 방식 · manifestHash · serverInfo · tasks 확장 선언 여부 */
   server(options?: RequestOptions): Promise<ServerInfo>
   /** 이미 만든 task (taskId) 의 조회 · 대기 · 답 · 취소. 페이지를 다시 열어도 이어서 기다릴 수 있다 */
@@ -122,9 +122,11 @@ command       tools/call <명령어 ID> (인자 = 입력 그대로)
               ProgressUpdate = { progress?, total?, message? }. task 실행 = statusMessage 가 바뀔 때 { message }
 취소          signal abort = 요청 스트림 종료 (서버 ctx.signal abort). task 실행 중 = tasks/cancel 1회 후 종료
               call 은 signal.reason 으로 거부한다 (fetch 와 같은 관례. CallError 아님)
+              task 생성 응답 (taskId) 을 받기 전의 abort = 요청 취소뿐이다. 서버가 이미 task 를 만들었으면 그 task 는 계속 실행된다
 task          서버가 CreateTaskResult 를 돌려주면 (mext.md §12.6) 종료까지 tasks/get 폴링 (서버 pollIntervalMs). 반환 = 동기 실행과 같은 값
               onTask({ taskId, status, statusMessage? }) = 생성 · 상태 변화마다. taskId 를 저장해 두면 client.task(taskId).wait() 로 이어 간다
               task 의 input_required = onInput (동기 MRTR 과 같은 처리) → tasks/update
+              폴링 중 연결 오류 · 입력 처리 실패 = tasks/cancel 1회 시도 후 그 오류 (고객 CLI 와 같은 규칙, mext.md §12.6)
 입력 요청     서버의 InputRequiredResult (ctx.ask · requiresConfirmation, mext.md §12.4) → onInput 을 요청마다 호출 → 재시도 (상한 8 라운드)
               InputRequestInfo = { key, kind: "confirm" | "form" | "url", message, schema?, url?, command }
               InputAnswer = true (승인 · URL 열기 동의) · false (거절) · { action: "accept", content } · { action: "decline" | "cancel" }

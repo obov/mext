@@ -79,13 +79,13 @@ export interface CommandAudit<I extends InputSchema = InputSchema> {
   input?: boolean | ((input: z.output<I>) => unknown)
 }
 
-export interface CommandDefinition<I extends InputSchema, R> {
+export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType = z.ZodType> {
   /** 필수. help · MCP 설명의 원본 */
   description: string
   /** 필수. 최상위 z.object */
   input: I
   /** 선택. MCP outputSchema 의 원본 (tools: "command"). 있으면 모든 어댑터가 반환값을 검증 (실패 = EXECUTION_ERROR) */
-  output?: z.ZodType
+  output?: O
   readOnly?: boolean
   destructive?: boolean
   requiresConfirmation?: boolean
@@ -129,11 +129,11 @@ export interface TaskOptions {
 
 export const COMMAND: unique symbol = Symbol.for("@obov/mext/command") as never
 
-export interface Command<I extends InputSchema = InputSchema, R = unknown> {
+export interface Command<I extends InputSchema = InputSchema, R = unknown, O extends z.ZodType = z.ZodType> {
   readonly [COMMAND]: true
   readonly description: string
   readonly input: I
-  readonly output: z.ZodType | undefined
+  readonly output: O | undefined
   readonly readOnly: boolean
   readonly destructive: boolean
   readonly requiresConfirmation: boolean
@@ -152,8 +152,10 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown> {
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
-export function defineCommand<I extends InputSchema, R>(definition: CommandDefinition<I, R>): Command<I, R> {
-  const d = definition as Partial<CommandDefinition<I, R>>
+export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.ZodType>(
+  definition: CommandDefinition<I, R, O>,
+): Command<I, R, O> {
+  const d = definition as Partial<CommandDefinition<I, R, O>>
   if (typeof d.description !== "string" || d.description.trim() === "") {
     throw new TypeError("defineCommand: description must be a non-empty string")
   }

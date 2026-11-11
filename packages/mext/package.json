@@ -14,6 +14,11 @@
       "src": "./src/start.ts",
       "types": "./dist/start.d.ts",
       "default": "./dist/start.js"
+    },
+    "./client": {
+      "src": "./src/client/index.ts",
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
     }
   },
   "bin": {
