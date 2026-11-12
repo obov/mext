@@ -10,7 +10,10 @@
       "release-type": "node",
       "package-name": "@obov/mext",
       "changelog-path": "CHANGELOG.md",
-      "extra-files": ["src/version-constant.ts"]
+      "extra-files": [
+        "src/version-constant.ts",
+        { "type": "json", "path": "/package-lock.json", "jsonpath": "$.packages['packages/mext'].version" }
+      ]
     }
   }
 }

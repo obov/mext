@@ -71,6 +71,16 @@ test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
   for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/action/index.js", "dist/action/index.d.ts", "dist/react/index.js", "dist/react/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html"]) assert.ok(paths.includes(p), p)
 })
 
+// Release PR (release-please-config.json) 이 함께 올리는 파일. 하나라도 빠지면 다음 Release PR 병합 후 검증에서 실패
+test("버전: package.json = package-lock.json packages/mext = .release-please-manifest.json = VERSION 상수", () => {
+  const version = (JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")) as { version: string }).version
+  const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")) as { packages: Record<string, { version?: string }> }
+  const manifest = JSON.parse(readFileSync(join(root, ".release-please-manifest.json"), "utf8")) as Record<string, string>
+  assert.equal(lock.packages["packages/mext"]?.version, version, "package-lock.json")
+  assert.equal(manifest["packages/mext"], version, ".release-please-manifest.json")
+  assert.match(readFileSync(join(pkg, "src/version-constant.ts"), "utf8"), new RegExp(`VERSION = "${version.replaceAll(".", "\\.")}"`))
+})
+
 test("dist: @obov/mext/client = dist/client/index.js (타입 client, specs/client.md §1)", async () => {
   await built
   const script = [
