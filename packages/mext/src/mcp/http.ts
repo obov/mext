@@ -11,6 +11,7 @@ import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod } from "../route.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, MCP_PATH } from "./constants.ts"
+import { hostAllowed, LOOPBACK_ENTRY, LOOPBACK_HOSTNAMES } from "./host.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "./server.ts"
@@ -52,6 +53,11 @@ export interface McpHttpOptions {
      * 미지정 = loopback (localhost · 127.0.0.1 · [::1], 포트 무관) 만. Origin 헤더 없는 요청은 항상 통과
      */
     allowedOrigins?: string[]
+    /**
+     * Host 허용 목록 (api.example.com = 모든 포트 · api.example.com:8443 = 그 포트만, "loopback" = loopback, "*" = 전체).
+     * 미지정 = 검사 없음. 지정 = 목록 밖 Host 의 모든 요청 (/mcp · routes · well-known) = 403 (DNS rebinding 방어)
+     */
+    allowedHosts?: string[]
     /** POST /mcp 본문 상한 (바이트). 기본 MAX_BODY_BYTES (4 MiB). 넘으면 413. route 의 export maxBodyBytes = true 도 이 값 */
     maxBodyBytes?: number
   }
@@ -129,7 +135,7 @@ export interface McpFetchHandler {
 
 /**
  * Streamable HTTP (2026-07-28) 의 transport 무관 처리 (Web Request → Response).
- * 순서: 경로 (routes · 404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
+ * 순서: Host (allowedHosts, 모든 경로 403) → 경로 (routes · 404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
  * SDK 가 요청별 버전 · 헤더 검증 (-32020) · server/discover · Mcp-Param-Command · 2025 레거시 stateless 를 처리.
  * progressToken 있는 2026-07-28 요청 = SSE 응답 (진행률 알림), 그 외 = JSON.
  */
@@ -180,8 +186,19 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const jsonHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "auto" })
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
 
+  const allowedHosts = options.server?.allowedHosts
+
   const handle = async (request: Request, context: McpFetchContext | undefined): Promise<Response> => {
     const url = new URL(request.url)
+    if (allowedHosts !== undefined) {
+      const host = request.headers.get("host") ?? url.host
+      if (!hostAllowed(host, allowedHosts)) {
+        await request.body?.cancel().catch(() => {})
+        const message = `Forbidden: host ${host} is not allowed.`
+        if (url.pathname === MCP_PATH) return jsonResponse(403, rpcError(-32_000, message))
+        return jsonResponse(403, { error: { code: "REQUEST_REJECTED", message, reason: "host" } })
+      }
+    }
     const oauth = options.oauth
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
       if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" })
@@ -434,10 +451,6 @@ export async function startMcpHttpServer(options: McpHttpOptions): Promise<McpHt
 
 /* Origin */
 
-const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"])
-
-/** allowedOrigins 의 loopback 항목 (미지정일 때의 기본 허용을 목록에 포함) */
-const LOOPBACK_ENTRY = "loopback"
 
 /**
  * Origin 허용 여부. allowed 미지정 = loopback 만, 지정 = 목록의 origin 과 정확히 일치 ("*" = 전체, "loopback" = loopback).

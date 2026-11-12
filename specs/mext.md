@@ -613,7 +613,6 @@ Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 �
                프록시 뒤 = 프록시가 mext 로 넘기는 Host 를 적는다 (X-Forwarded-Host 는 보지 않는다)
                형식 검사 = 문자열 배열 · 항목마다 위 형식. 그 외 = 설정 오류
                권장 = 배포 서버는 공개 호스트 이름, 로컬 개발은 ["loopback"]
-               미구현: server.allowedHosts 전체
 바인딩         기본 127.0.0.1
 본문 상한      POST /mcp 본문 = server.maxBodyBytes (양의 정수, 기본 4_194_304 = 4 MiB). 넘으면 413 + JSON-RPC 오류 (Content-Length · 스트림 모두)
                stdio = 해당 없음 (줄 단위). routes/ = route 의 export maxBodyBytes (§12.4)
