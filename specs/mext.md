@@ -1138,6 +1138,13 @@ Origin           기본 = 검사 없음. export const origin = true = /mcp 와 �
                  413 본문 = { "error": { code: "REQUEST_REJECTED", message, reason: "too_large", limit } }
 순서             Host (server.allowedHosts, §6 보안. 모든 route) → 경로 일치 → 405 (manifest 의 메서드) → 모듈 import → Origin → 본문 상한 → auth → 핸들러
 export 검사      auth = true · false · "optional", origin = boolean, maxBodyBytes = 양의 정수 · boolean. 그 외 값 = 빌드 오류 INVALID_ROUTE (mext dev = 로드 오류)
+설정 기본값      mext.config.ts routes: { auth?, origin?, maxBodyBytes? } = 모든 route 의 기본값. 값 형식 = 위 export 와 같음 (그 외 = 설정 오류)
+                 route 모듈의 export 가 있으면 그 값 (false 포함) 이 이긴다. 예: routes: { auth: true, origin: true } + 웹훅 route 만 export const auth = false
+                 설정 없음 = 지금 동작 (export 를 빠뜨린 route = 인증 · Origin 검사 · 본문 상한 없음)
+                 위 인증 · Origin · 본문 상한의 "기본" = 이 설정이 없을 때
+표시             mext build: 출력 Route 표에 Auth · Origin · Body 열, manifest routes[] 에 적용 값 auth (true · "optional" · false) · origin (boolean) ·
+                 maxBodyBytes (바이트 수 · false. true = server.maxBodyBytes 값). 참고용 (실행은 모듈 export + 설정으로 판정, manifestHash 무관)
+                 미구현: routes 설정 기본값 · 표시 전체
 충돌             MCP 엔드포인트 경로 · /.well-known/oauth-protected-resource* · 같은 경로 = 빌드 오류
 적용             HTTP (dev · start · server.js · handler.js). stdio · CLI 없음
 폴더 설정         routesDir. 기본 "routes"
