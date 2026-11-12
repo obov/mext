@@ -3,6 +3,7 @@
 웹 앱 · 서버 · 스크립트가 mext 서버의 명령어를 함수처럼 호출하는 client. 별도 HTTP 경로가 아니라 기존 `POST /mcp` (mext.md §6) 를 쓴다.
 고객 CLI (mext.md §5) 와 같은 원격 호출 코드 (`remote/client.ts` · `client/task.ts` · `client/manifest.ts`) 위에 얇은 계층을 둔다.
 버전을 고정한 HTTP API 호출 (HTTP 모드) · 런타임 입력 · 출력 검사 = specs/http.md §11. 이 문서의 MCP 모드는 그대로다.
+호출 상태 기계 (`@obov/mext/action`) · React 어댑터 (`@obov/mext/react`) = specs/http.md §12. 입력 = 이 문서의 MextClient (두 모드 공통).
 
 ```text
 웹 앱 (브라우저) ─┐
@@ -34,6 +35,9 @@ const client = createClient<Commands>({
   clientInfo: { name: "studio-web", version: "1.0.0" },   // 선택. 자가 신고 (ctx.caller.client). 기본 { name: "mext-client" }
   tools: "execute",                          // 선택. 서버 노출 방식을 알면 지정 (server/discover 왕복 생략)
   fetch,                                     // 선택. 기본 = 전역 fetch
+  version: "v2",                             // 선택. 있으면 HTTP 모드 (url = HTTP API 기준, http.md §11). 없음 = MCP 모드 (이 문서)
+  schemas,                                   // 선택. 런타임 검사용 JSON Schema (mext.schemas.gen.ts, http.md §10)
+  validate: "both",                          // 선택. "input" | "output" | "both" | false. 기본 = 개발 both · 운영 input (schemas 있을 때만)
 })
 
 const user = await client.call("users.get", { id: "usr_1" })        // 입력 · 반환 타입 = Commands["users.get"]
@@ -160,6 +164,8 @@ isCallError(error, "PERMISSION_DENIED")   // code 로 좁히는 타입 가드
 UNAUTHENTICATED   HTTP 401. details.reason = missing_token · invalid_token. client 는 토큰을 갱신하지 않는다 (호출 코드가 token 함수에서)
 REMOTE_ERROR   연결 실패 · JSON-RPC 오류 (details.rpc = { code, status, data }) · task failed · cancelled (details.task) · 형식이 다른 응답
 INPUT_UNAVAILABLE   client 생성: onInput 없이 입력 요청을 받음 · 라운드 상한 초과. details.requests = 받은 요청
+INVALID_ARGUMENT    schemas 입력 검사 실패 (보내기 전). 서버와 같은 details + details.source "client" (http.md §11)
+RESPONSE_MISMATCH   schemas 출력 검사 실패 (받은 뒤). details.issues. 원인 = 서버 · 생성 파일 불일치 (http.md §11)
 취소           signal.reason (CallError 아님)
 ```
 
@@ -230,6 +236,7 @@ export interface Commands {
 위치          도입 프로젝트 루트의 mext.gen.ts. mext.config.ts 의 types 로 바꾼다
               types: true           = ./mext.gen.ts
               types: "./src/x.ts"   = 그 경로 (프로젝트 루트 기준. .ts 파일)
+              types: { file, schemas } = 타입 파일 + 런타임 검사용 JSON Schema 파일 (http.md §10). api 설정이 있으면 Commands<"v1"> 버전별 타입
               types 없음 · false    = mext dev · mext build 가 만들지 않는다 (기본. 기존 프로젝트에 새 파일이 생기지 않는다)
 시점          types 설정이 있을 때 mext dev (HTTP. 시작 · 재시작마다) · mext build. 내용이 같으면 쓰지 않는다 (mtime 유지)
 mext types    지금 생성. 위치 = --out <path> > types 설정 > ./mext.gen.ts. types 설정이 없어도 동작한다

@@ -715,6 +715,8 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 07-stateful        state (memoryState) · tasks · subscriptions/listen · URL 모드 elicitation · routes
 08-actions         호출자 맥락 (ctx.caller) · expose · authorize · needsApproval (client 방식 표면) · 감사 · task · 입력 요청을 한 도메인 (posts) 에서
                    호출자별 데모 토큰 · inspector 프로필 · 시나리오 (specs/inspector.md) · 타입 client (mext.gen.ts) · 데모 실행 (mext dev + mext inspect ui)
+09-http-api        HTTP API (specs/http.md): 쿠키 세션 (api.auth · routes/ login) · 버전 2개 (v1 deprecated · v2) · 변환 파일 (versions/v1/) ·
+                   OpenAPI · docs · 루트 메타 · 타입 client HTTP 모드 (Commands<"v1"> · schemas 검사) · @obov/mext/action 웹 앱 한 장 (routes/)
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
@@ -723,6 +725,7 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
 05 의 로컬 bin (`.mext/bin.js`) `--json` 결과 · 오류 출력 · exit code = `mext run` 결과.
 08 의 `inspect/scenarios/` = `mext inspect run` 통과 (agent 단계 = 가짜 Happy 데몬). `npm run demo` = mext dev (포트 3210) + mext inspect ui 를 띄우고 종료 시 자식 프로세스 · `.mext/dev/lock` 을 정리한다
 (신호는 스크립트가 띄운 자식의 pid 에만 보낸다. 프로세스 그룹 신호를 쓰지 않는다).
+09 의 HTTP API 결과 (v2) = 같은 입력의 MCP `structuredContent` (오류 본문 포함), v1 = 변환 파일을 거친 v1 모양, `mext build` → `mext start` 결과 = `mext dev`.
 
 ## 9. 비목표
 

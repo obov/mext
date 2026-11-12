@@ -7,11 +7,12 @@ import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
 import { Readable } from "node:stream"
 import { runCli, type CliIo } from "@obov/mext"
-import { createClient } from "@obov/mext/client"
+import { createClient, isCallError } from "@obov/mext/client"
 import { startDevAuthServer, type DevAuthServer } from "../examples/03-auth-confirm/auth/dev-server.ts"
 import { issueToken } from "../examples/03-auth-confirm/auth/token.ts"
 import { findArticle } from "../examples/06-resources/data.ts"
 import { DEMO_ENV, DEMO_TOKENS } from "../examples/08-actions/demo-tokens.ts"
+import { schemas as httpApiSchemas } from "../examples/09-http-api/mext.schemas.gen.ts"
 import { MODE, startFakeDaemon } from "./fixtures/happy/daemon.ts"
 
 // examples/ e2e: 같은 입력에 CLI --json (mext run · mext run --url) = MCP structuredContent (HTTP · stdio).
@@ -20,6 +21,7 @@ import { MODE, startFakeDaemon } from "./fixtures/happy/daemon.ts"
 // 05 = 로컬 bin (.mext/bin.js) 결과 · 오류 출력 · exit code = mext run, mcp serve structuredContent = --json
 // 06 = resources · prompts · completion · tools: "command" (MCP 요청 수준). 07 = tasks · subscriptions/listen · URL 모드 · routes
 // 08 = 호출자별 결과 (expose · authorize · 승인) · 감사 · mext inspect 시나리오 (agent 단계 = 가짜 Happy 데몬) · 데모 실행 스크립트
+// 09 = HTTP API (쿠키 세션 · 버전 2개 · 변환 파일) 결과 = MCP structuredContent · 타입 client HTTP 모드 · 웹 앱 route
 
 const VERSION = "2026-07-28"
 const root = join(import.meta.dirname, "..")
@@ -33,6 +35,7 @@ const LOCAL = example("05-local-bin")
 const RESOURCES = example("06-resources")
 const STATEFUL = example("07-stateful")
 const ACTIONS = example("08-actions")
+const HTTP_API = example("09-http-api")
 
 let tmp: string
 let credentials: string
@@ -1642,6 +1645,134 @@ describe("08-actions: npm run demo (scripts/demo.ts) = mext dev + mext inspect u
         running.proc.kill("SIGINT")
         await running.exited
       }
+    }
+  })
+})
+
+/* ================================================================ 09-http-api */
+
+describe("09-http-api: 쿠키 세션 · 버전 2개 (변환 파일) · 타입 client HTTP 모드 · 웹 앱 route", () => {
+  // examples/09-http-api/mext.config.ts 의 AGENT_TOKEN (설정 · mext.gen.ts 를 import 하면 예제의 MextApp 확장이 테스트 타입 검사에 섞인다)
+  const AGENT_TOKEN = "demo-agent-token"
+  let http: { child: Child; url: string }
+  let base: string
+  before(async () => {
+    http = await startHttp(HTTP_API)
+    base = http.url.replace(/\/mcp$/, "")
+  })
+  after(() => http.child.kill())
+
+  /** POST /login → 세션 쿠키 (sid=…) */
+  async function login(server: string, user: string): Promise<string> {
+    const res = await fetch(`${server}/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user }) })
+    assert.equal(res.status, 200, await res.clone().text())
+    const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0]!
+    assert.match(cookie, /^sid=/)
+    return cookie
+  }
+  const clientOf = (server: string, version: "v1" | "v2", cookie: string) =>
+    createClient({ url: `${server}/api`, version, schemas: httpApiSchemas, headers: { Cookie: cookie }, validate: "both" })
+
+  test("같은 입력: HTTP API v2 결과 = MCP structuredContent (notes.get · notes.list · 오류 본문)", async () => {
+    const cookie = await login(base, "rin")
+    const v2 = clientOf(base, "v2", cookie)
+    for (const [command, args] of [
+      ["notes.get", { id: "n1" }],
+      ["notes.list", { tag: "intro" }],
+    ] as const) {
+      const viaMcp = await call(http.url, command, args)
+      assert.deepEqual(await v2.call(command, args), viaMcp.structuredContent)
+    }
+    // GET 경로 (http.path) = 같은 값
+    const viaPath = await fetch(`${base}/api/v2/notes/n1`, { headers: { Cookie: cookie } })
+    assert.deepEqual(await viaPath.json(), (await call(http.url, "notes.get", { id: "n1" })).structuredContent)
+    // CommandError = HTTP 404 (http.errors) · MCP 같은 error 본문
+    const missing = await v2.safeCall("notes.get", { id: "nope" })
+    assert.ok(!missing.ok)
+    assert.equal(missing.error.status, 404)
+    assert.deepEqual(missing.error.body, errorOf(await call(http.url, "notes.get", { id: "nope" })))
+  })
+
+  test("쿠키 세션 = api.auth (표면 web). 쿠키 POST + Mext-Request 없음 = 403, reader 쓰기 = 403, 로그아웃 = anonymous", async () => {
+    const cookie = await login(base, "ada")
+    const v2 = clientOf(base, "v2", cookie)
+    assert.deepEqual(await v2.call("whoami", {}), { id: "ada", surface: "web", role: "editor" })
+    const csrf = await fetch(`${base}/api/v2/notes`, { method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" }, body: JSON.stringify({ title: "x", content: "y" }) })
+    assert.equal(csrf.status, 403)
+    assert.equal((await csrf.json()).error.code, "REQUEST_REJECTED")
+    const reader = await clientOf(base, "v2", await login(base, "rin")).safeCall("notes.create", { title: "t", content: "c" })
+    assert.ok(!reader.ok && isCallError(reader.error, "PERMISSION_DENIED"))
+    assert.equal((await fetch(`${base}/logout`, { method: "POST", headers: { Cookie: cookie } })).status, 204)
+    assert.deepEqual(await v2.call("whoami", {}), { id: "anonymous", surface: "http", role: null })
+    // /mcp 는 쿠키를 읽지 않는다 (Bearer 만)
+    const agent = await call(http.url, "whoami", {}, { token: AGENT_TOKEN })
+    assert.deepEqual(agent.structuredContent, { id: "notes-bot", surface: "mcp", role: null })
+  })
+
+  test("v1 = 변환 파일 (up · down) 로 v2 를 거쳐 실행. Deprecation · Sunset 헤더, v1 응답 모양", async () => {
+    const cookie = await login(base, "ada")
+    const v1 = clientOf(base, "v1", cookie)
+    const v2 = clientOf(base, "v2", cookie)
+    const old = (await v1.call("notes.create", { title: "From v1", body: "old field" })) as { id: string }
+    assert.deepEqual(old, { id: old.id, title: "From v1", body: "old field", status: "draft" })
+    assert.deepEqual(await v2.call("notes.get", { id: old.id }), { id: old.id, title: "From v1", content: "old field", tags: [], status: "draft", author: "ada" })
+    assert.deepEqual(await v1.call("notes.get", { id: "n1" }), { id: "n1", title: "Welcome", body: "Notes from the HTTP API example.", status: "published" })
+    const res = await fetch(`${base}/api/v1/notes/n1`, { headers: { Cookie: cookie } })
+    assert.equal(res.headers.get("sunset"), "Wed, 30 Jun 2027 00:00:00 GMT")
+    assert.ok(res.headers.get("deprecation"))
+    assert.equal((await fetch(`${base}/api/v2/notes/n1`)).headers.get("deprecation"), null)
+  })
+
+  test("승인: 웹 = client 방식 (unconfirmed → confirmed), 에이전트 (MCP) = human_required. 입력 검사 = 요청 전", async () => {
+    const v2 = clientOf(base, "v2", await login(base, "ada"))
+    const draft = (await v2.call("notes.create", { title: "Approve me", content: "c" })) as { id: string }
+    const unconfirmed = await v2.safeCall("notes.publish", { id: draft.id })
+    assert.ok(!unconfirmed.ok && isCallError(unconfirmed.error, "APPROVAL_REQUIRED"))
+    assert.equal(unconfirmed.error.details.reason, "unconfirmed")
+    const agent = errorOf(await call(http.url, "notes.publish", { id: draft.id }, { token: AGENT_TOKEN, confirmed: true }))
+    assert.deepEqual([agent.code, agent.reason], ["APPROVAL_REQUIRED", "human_required"])
+    assert.equal(((await v2.call("notes.publish", { id: draft.id }, { confirmed: true })) as { status: string }).status, "published")
+    const invalid = await v2.safeCall("notes.create", { title: "", content: "c" })
+    assert.ok(!invalid.ok && isCallError(invalid.error, "INVALID_ARGUMENT"))
+    assert.equal(invalid.error.details.source, "client")
+  })
+
+  test("OpenAPI · docs · 루트 메타 · 웹 앱 (GET / · GET /app 번들)", async () => {
+    const doc = await (await fetch(`${base}/api/v2/openapi.json`)).json()
+    assert.equal(doc.info.title, "Notes API")
+    assert.ok(doc.paths["/api/v2/notes/{id}"]?.get)
+    assert.ok(doc.components.securitySchemes.cookie)
+    assert.equal((await fetch(`${base}/api/docs`)).status, 200)
+    const meta = await (await fetch(`${base}/.well-known/mext`)).json()
+    assert.deepEqual(meta.api.versions.map((v: { version: string; status: string }) => `${v.version}:${v.status}`), ["v1:deprecated", "v2:current"])
+    const page = await fetch(`${base}/`)
+    assert.match(page.headers.get("content-type") ?? "", /^text\/html/)
+    assert.match(await page.text(), /<script type="module" src="\/app">/)
+    const app = await fetch(`${base}/app`)
+    assert.equal(app.status, 200)
+    const code = await app.text()
+    assert.ok(code.includes("createAction") && code.includes("notes.publish"))
+    assert.doesNotMatch(code, /^import\s|from\s*["'](?:node:|zod|@modelcontextprotocol)/m)
+  })
+
+  test("커밋한 계약 (versions/_snapshot) = 현재 (mext api check) · 생성 파일 최신 (mext types --check)", async () => {
+    const check = await mext(HTTP_API, ["api", "check"])
+    assert.equal(check.code, 0, check.stdout + check.stderr)
+    const types = await mext(HTTP_API, ["types", "--check"])
+    assert.equal(types.code, 0, types.stdout + types.stderr)
+  })
+
+  test("mext build → mext start: v1 · v2 결과 = mext dev", async () => {
+    const built = await buildCopy(HTTP_API)
+    const start = await startHttp(built, {}, "start")
+    try {
+      const server = start.url.replace(/\/mcp$/, "")
+      const cookie = await login(server, "ada")
+      const dev = clientOf(base, "v1", await login(base, "ada"))
+      assert.deepEqual(await clientOf(server, "v1", cookie).call("notes.get", { id: "n1" }), await dev.call("notes.get", { id: "n1" }))
+      assert.deepEqual(await clientOf(server, "v2", cookie).call("notes.list", {}), (await call(start.url, "notes.list", {})).structuredContent)
+    } finally {
+      await start.child.kill()
     }
   })
 })

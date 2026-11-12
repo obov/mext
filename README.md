@@ -8,6 +8,7 @@ commands/**/*.ts ─► Registry ─┬─► CLI   mext run users get usr_123 �
                               └─► MCP   POST /mcp (execute 도구 1개 + help 탐색) · stdio
 resources/ · prompts/ ─────────────► MCP   resources · prompts · completion (CLI 노출 없음)
 routes/ ───────────────────────────► HTTP  MCP 엔드포인트 밖 경로 (URL 모드 연결 페이지 · OAuth callback · 웹훅)
+api 설정 (선택) ───────────────────► HTTP  /api/v2/… 버전 있는 HTTP API · OpenAPI · 웹 앱용 타입 client (아래 HTTP API)
 ```
 
 ## 설치
@@ -182,6 +183,46 @@ Origin 검사     mext 는 Origin 헤더를 server.allowedOrigins 와 비교한�
                 브라우저 확장은 출처를 그대로 적는다: ["loopback", "chrome-extension://<id>"]
 ```
 
+## HTTP API (`api` 설정, 선택)
+
+사람이 쓰는 웹 앱 · 모바일 앱용. 같은 명령어 파일을 버전 접두가 붙은 HTTP 경로로 노출한다. `/mcp` · stdio · CLI 는 그대로 (버전 없음, 항상 최신). 사양: [specs/http.md](specs/http.md). 예제: [examples/09-http-api](examples/09-http-api/README.md).
+
+```ts
+// mext.config.ts
+api: {
+  versions: { v1: { status: "deprecated", sunset: "2027-06-30" }, v2: { status: "current" } },
+  basePath: "/api",
+  auth: ({ headers }) => sessionPrincipal(headers),   // 선택. HTTP API 만 (쿠키 세션). 없으면 최상위 auth
+},
+meta: "public",                                       // 선택. GET /.well-known/mext · /health
+types: { file: "./mext.gen.ts", schemas: "./mext.schemas.gen.ts" },   // 버전별 타입 + 클라이언트 검사용 JSON Schema
+
+// commands/users/get.ts: http = 선택 (없으면 POST /api/v2/actions/users.get 만)
+http: { method: "GET", path: "/users/{id}", errors: { USER_NOT_FOUND: 404 } },
+```
+
+```text
+경로            POST {basePath}/<ver>/actions/<id> (모든 명령어) · http.path (선택). 오류 = 상태 코드 + { error: { code, message, … } }
+보안            Origin · CSRF (쿠키 요청 = Mext-Request: 1) · Content-Type · 본문 상한. 승인 = 428 (Mext-Approval: confirmed) · 입력 요청 = 428 inputRequired
+버전            versions/<ver>/<명령어>.ts (defineVersion: input · up · output · down) = 이전 버전 모양 ↔ 다음 버전. deprecated = Deprecation · Sunset 헤더, retired = 410
+문서            {basePath}/<ver>/openapi.json (OpenAPI 3.1) · {basePath}/docs (Scalar) · mext openapi
+호환 검사       mext api snapshot · diff · check (CI) · bump (새 버전 + 변환 파일 뼈대). MCP 도구의 깨지는 변경도 검사
+```
+
+```ts
+import { createClient } from "@obov/mext/client"
+import { createAction } from "@obov/mext/action"              // 프레임워크 무의존 호출 상태 (idle · running · needsApproval · needsInput · error · done)
+import { useAction } from "@obov/mext/react"                  // React (선택 peer >= 18)
+import type { Commands } from "./mext.gen.ts"
+import { schemas } from "./mext.schemas.gen.ts"
+
+const client = createClient<Commands<"v2">>({ url: "/api", version: "v2", schemas })   // HTTP 모드. 쿠키 = 같은 출처 fetch 기본값
+const note = await client.call("notes.get", { id: "n1" })     // 입력 검사 (요청 전) · 출력 검사 (개발 모드) · v2 타입
+const [state, publish] = useAction(client, "notes.publish")   // state.status === "needsApproval" → 확인 창 → publish.confirm()
+```
+
+MCP Apps (`defineCommand` 의 `ui` 필드, [specs/apps.md](specs/apps.md)) 는 미완성: 지금은 빌드 검사 · manifest 기록만 하고 화면 · 도구 연결 동작은 아직 없다.
+
 ## 검증 (`mext inspect`)
 
 서버의 명령어를 호출자를 바꿔 가며 확인한다: 누가 (호출자 프로필) 어떤 명령어를 불러 무엇이 나왔나. `expose` · `scopes` · `authorize` · 승인의 결과 차이를 본다. 사양: [specs/inspector.md](specs/inspector.md).
@@ -268,10 +309,11 @@ examples/05-local-bin      로컬 bin (cli.local) · CommandError · cli.errors 
 examples/06-resources      resources · prompts · completion · tools: "command" (outputSchema)
 examples/07-stateful       state (memoryState) · tasks · subscriptions/listen · URL 모드 ctx.ask · routes
 examples/08-actions        호출자 (ctx.caller) · expose · authorize · 승인 · 감사 · 타입 client · mext inspect 데모 (npm run demo)
+examples/09-http-api       HTTP API: 쿠키 세션 · 버전 2개 · 변환 파일 · OpenAPI · 타입 client HTTP 모드 · @obov/mext/action 웹 앱 한 장
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.
-`tests/examples.test.ts` 가 예제마다 CLI `--json` = MCP `structuredContent`, `mext dev` 결과 = `mext build` → `mext start` 결과, 03 고객 CLI = `mext run --url`, 05 로컬 bin = `mext run`, 06 자원 · 프롬프트 · completion, 07 task · 구독 · URL 모드 · route 를 검사한다.
+`tests/examples.test.ts` 가 예제마다 CLI `--json` = MCP `structuredContent`, `mext dev` 결과 = `mext build` → `mext start` 결과, 03 고객 CLI = `mext run --url`, 05 로컬 bin = `mext run`, 06 자원 · 프롬프트 · completion, 07 task · 구독 · URL 모드 · route, 09 HTTP API 결과 = MCP `structuredContent` · v1 변환 파일을 검사한다.
 
 ## 개발
 

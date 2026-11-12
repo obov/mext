@@ -1,0 +1,26 @@
+{
+  "name": "mext-example-09-http-api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "client": "node --conditions=src scripts/client.ts",
+    "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
+    "dev": "node --conditions=src ../../packages/mext/src/cli/bin.ts dev --port 3290",
+    "build": "node --conditions=src ../../packages/mext/src/cli/bin.ts build",
+    "start": "node --conditions=src ../../packages/mext/src/cli/bin.ts start --port 3290",
+    "types": "node --conditions=src ../../packages/mext/src/cli/bin.ts types",
+    "api": "node --conditions=src ../../packages/mext/src/cli/bin.ts api",
+    "openapi": "node --conditions=src ../../packages/mext/src/cli/bin.ts openapi",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "rolldown": "^1.2.16",
+    "typescript": "^7.0.2"
+  }
+}
