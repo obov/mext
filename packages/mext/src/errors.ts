@@ -21,6 +21,7 @@ export type BuildIssueCode =
   | "INVALID_HTTP"
   | "HTTP_CONFLICT"
   | "INVALID_DEPRECATION"
+  | "INVALID_VERSION_FILE"
 
 export interface BuildIssue {
   code: BuildIssueCode

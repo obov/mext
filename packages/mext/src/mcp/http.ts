@@ -21,6 +21,7 @@ import { createHttpApi, type HttpApiHandler } from "../http/adapter.ts"
 import type { ApiConfig } from "../http/config.ts"
 import { docsPage, openApiDocuments, type OpenApiDocuments } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
+import type { VersionFileEntry } from "../http/version.ts"
 
 export { MAX_BODY_BYTES }
 
@@ -112,6 +113,8 @@ export interface McpHttpOptions {
   apiTitle?: string
   /** 미리 만든 OpenAPI 문서 (mext start = .mext/openapi/). 없음 = 생성 시 메모리에 만든다 */
   apiDocuments?: OpenApiDocuments
+  /** 변환 파일 (specs/http.md §7. loadVersionFiles · manifest). 없음 = 모든 버전이 commands/ 모양 */
+  apiVersionFiles?: readonly VersionFileEntry[]
 }
 
 /** fetch 의 두 번째 인자. waitUntil = 응답 후 실행 유지 (handler.js 플랫폼, tasks §10) */
@@ -450,7 +453,7 @@ function httpApiHandler(
   report: (error: unknown) => void,
   maxBodyBytes: number,
 ): HttpApiHandler {
-  const { api, table } = assertHttpPaths(options.registry, options.api, options.routes ?? [])
+  const { api, table } = assertHttpPaths(options.registry, options.api, options.routes ?? [], options.apiVersionFiles ?? [])
   const title = options.apiTitle ?? options.name ?? "mext"
   const context = { title, auth: api!.auth !== undefined || options.auth !== undefined, ...(options.oauth ? { oauth: options.oauth } : {}) }
   return createHttpApi({

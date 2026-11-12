@@ -14,6 +14,7 @@ import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.
 import type { RouteEntry, RouteModule } from "./route.ts"
 import { mextVersion } from "./version.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
+import { isVersionDefinition, type VersionDefinition, type VersionFileEntry } from "./http/version.ts"
 
 /**
  * @obov/mext/start: .mext/ (mext build 산출) 실행 런타임. 소스 스캔 · TypeScript 없음.
@@ -57,6 +58,8 @@ export interface LoadedBuild {
   routes: RouteEntry[]
   /** .mext/openapi/<ver>.json (manifest.api 가 있을 때, specs/http.md §5) */
   apiDocuments?: OpenApiDocuments
+  /** manifest.versions → 변환 파일 (모듈은 처음 부를 때 import, §7) */
+  apiVersionFiles?: VersionFileEntry[]
 }
 
 export interface LoadBuildOptions {
@@ -207,7 +210,42 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
       : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
   const registry = registryFromManifest(manifest, base, options)
   const apiDocuments = manifest.api ? readOpenApiDocuments(manifest, base) : undefined
-  return { manifest, config, registry, instrumentation, routes: routesFromManifest(manifest, base, options), ...(apiDocuments ? { apiDocuments } : {}) }
+  const apiVersionFiles = versionFilesFromManifest(manifest, base, options)
+  return {
+    manifest,
+    config,
+    registry,
+    instrumentation,
+    routes: routesFromManifest(manifest, base, options),
+    ...(apiDocuments ? { apiDocuments } : {}),
+    ...(apiVersionFiles.length > 0 ? { apiVersionFiles } : {}),
+  }
+}
+
+/** manifest.versions → 변환 파일. 모듈 = load() 에서 1회 import (실패는 다음 호출에서 재시도) */
+function versionFilesFromManifest(manifest: BuildManifest, base: URL, options: LoadBuildOptions): VersionFileEntry[] {
+  const importModule = options.importModule ?? ((href: string) => import(href))
+  return (manifest.versions ?? []).map((f) => {
+    let pending: Promise<VersionDefinition> | undefined
+    const load = (): Promise<VersionDefinition> =>
+      (pending ??= (async () => {
+        const mod = (await importModule(new URL(f.module, base).href)) as { default?: unknown }
+        if (!isVersionDefinition(mod.default)) throw new Error(`${f.module}: default export is not a defineVersion result`)
+        return mod.default
+      })().catch((error: unknown) => {
+        pending = undefined
+        throw error
+      }))
+    return {
+      version: f.version,
+      command: f.command,
+      file: f.file,
+      ...(f.http ? { http: Object.freeze({ ...f.http }) as VersionFileEntry["http"] } : {}),
+      ...(f.inputSchema ? { inputSchema: f.inputSchema } : {}),
+      ...(f.outputSchema ? { outputSchema: f.outputSchema } : {}),
+      load,
+    }
+  })
 }
 
 /** 빌드한 OpenAPI 문서 (활성 버전). 계약 해시 = 문서의 x-mext.contract */
@@ -359,6 +397,7 @@ function httpOptions(
     ...(build.routes.length > 0 ? { routes: build.routes } : {}),
     ...(config.api !== undefined ? { api: config.api } : {}),
     ...(build.apiDocuments ? { apiDocuments: build.apiDocuments, apiTitle: openApiDocTitle(build.apiDocuments, build.manifest) } : {}),
+    ...(build.apiVersionFiles ? { apiVersionFiles: build.apiVersionFiles } : {}),
     ...mcpDeclarations(config, env),
     server: httpServerOptions(config),
     onerror,

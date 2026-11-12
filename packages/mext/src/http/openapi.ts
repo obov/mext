@@ -157,8 +157,8 @@ const STATUS_TEXT: Readonly<Record<number, string>> = {
 function operation(entry: RegisteredCommand, row: HttpPathEntry, prefix: string, schemes: readonly string[]): Record<string, unknown> {
   const c = entry.command
   const http = c.http === false ? undefined : c.http
-  const properties = propertiesOf(entry.inputSchema)
-  const required = new Set(Array.isArray(entry.inputSchema.required) ? (entry.inputSchema.required as string[]) : [])
+  const properties = propertiesOf(row.inputSchema)
+  const required = new Set(Array.isArray(row.inputSchema.required) ? (row.inputSchema.required as string[]) : [])
   const params = new Set(row.params)
   const parameters: Record<string, unknown>[] = row.params.map((name) => ({ name, in: "path", required: true, schema: properties[name] ?? {} }))
   const op: Record<string, unknown> = { operationId: entry.id, summary: c.description }
@@ -175,15 +175,15 @@ function operation(entry: RegisteredCommand, row: HttpPathEntry, prefix: string,
   }
   if (parameters.length > 0) op.parameters = parameters
   if (row.method !== "GET" && row.method !== "DELETE") {
-    const body = bodySchema(entry.inputSchema, params)
+    const body = bodySchema(row.inputSchema, params)
     const bodyRequired = Array.isArray(body.required) && body.required.length > 0
     op.requestBody = { required: bodyRequired, content: { "application/json": { schema: body } } }
   }
   const responses: Record<string, unknown> = {
-    "200": { description: "Success", content: { "application/json": { schema: withoutDialect(entry.outputSchema ?? {}) } } },
+    "200": { description: "Success", content: { "application/json": { schema: withoutDialect(row.outputSchema ?? {}) } } },
   }
   const declared = new Map<number, string[]>()
-  for (const [code, status] of Object.entries(http?.errors ?? {})) declared.set(status, [...(declared.get(status) ?? []), code])
+  for (const [code, status] of Object.entries(row.errors ?? {})) declared.set(status, [...(declared.get(status) ?? []), code])
   const statuses = [...new Set([...COMMON_STATUSES, 428, ...declared.keys()])].sort((a, b) => a - b)
   for (const status of statuses) {
     const codes = declared.get(status)
