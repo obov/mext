@@ -525,7 +525,8 @@ describe("defineCommand task · manifest · span", () => {
   test("span = task 실행 전체 (CreateTaskResult 응답 후 종료)", async () => {
     const exporter = new InMemorySpanExporter()
     const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
-    trace.setGlobalTracerProvider(provider)
+    // false = 다른 테스트 파일이 전역 provider 를 남김 (Bun = 같은 프로세스). span 이 이 exporter 로 오지 않는다
+    assert.equal(trace.setGlobalTracerProvider(provider), true, "global TracerProvider already registered by another test file")
     try {
       const instrumentation = await loadInstrumentation()
       const runtime = createTaskRuntime({ state: memoryState(), timing: TIMING })

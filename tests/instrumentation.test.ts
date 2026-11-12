@@ -50,6 +50,9 @@ before(async () => {
 after(async () => {
   await server.close()
   await provider.shutdown()
+  // 전역 등록 해제: Bun 은 모든 테스트 파일을 한 프로세스에서 실행한다. 남기면 뒤 파일의 setGlobal* 이 실패한다
+  trace.disable()
+  propagation.disable()
 })
 beforeEach(() => {
   record.errors.length = 0
