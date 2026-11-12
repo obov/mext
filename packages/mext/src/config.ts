@@ -7,6 +7,7 @@ import type { CliErrorFormatter } from "./cli/output.ts"
 import type { MextApp } from "./command.ts"
 import { apiConfigProblem, metaProblem, type ApiConfig, type MetaAccess } from "./http/config.ts"
 import { isSegment } from "./ids.ts"
+import type { TypesConfig } from "./typegen.ts"
 import { allowedHostProblem } from "./mcp/host.ts"
 import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
@@ -23,9 +24,10 @@ export interface MextConfig {
   promptsDir?: string
   /**
    * 명령어 타입 생성 파일 (specs/client.md §4). true = ./mext.gen.ts, 문자열 = 그 경로 (프로젝트 루트 기준).
-   * 있으면 mext dev · mext build 가 생성한다. 없음 · false = 만들지 않는다 (mext types 는 설정 없이도 동작)
+   * 있으면 mext dev · mext build 가 생성한다. 없음 · false = 만들지 않는다 (mext types 는 설정 없이도 동작).
+   * 객체 = { file, schemas }: schemas = 클라이언트 검사용 JSON Schema 파일 (specs/http.md §10)
    */
-  types?: boolean | string
+  types?: TypesConfig
   /** ctx.app 팩토리. 실행 프로세스당 1회 */
   app?: () => MextApp | Promise<MextApp>
   /**
@@ -312,9 +314,7 @@ function validateConfig(value: unknown): MextConfig {
     if (problem !== undefined) fail(problem.replace(/^export /, "routes."))
   }
   if (c.promptsDir !== undefined && typeof c.promptsDir !== "string") fail("promptsDir must be a string")
-  if (c.types !== undefined && typeof c.types !== "boolean" && (typeof c.types !== "string" || !c.types.endsWith(".ts"))) {
-    fail('types must be true or a .ts file path (e.g. "./mext.gen.ts")')
-  }
+  if (c.types !== undefined && typesProblem(c.types) !== undefined) fail(typesProblem(c.types)!)
   if (c.app !== undefined && typeof c.app !== "function") fail("app must be a function")
   if (c.auth !== undefined && typeof c.auth !== "function") fail("auth must be a function")
   if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split" && c.tools !== "command") {
@@ -447,4 +447,20 @@ function isPrincipal(value: unknown): value is Principal {
     Array.isArray(p.scopes) &&
     callerFieldsProblem(p) === undefined
   )
+}
+
+/** types 형식 문제. 없으면 undefined */
+function typesProblem(value: unknown): string | undefined {
+  const message = 'types must be true, a .ts file path (e.g. "./mext.gen.ts") or { file, schemas }'
+  if (typeof value === "boolean") return undefined
+  if (typeof value === "string") return value.endsWith(".ts") ? undefined : message
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return message
+  const t = value as Record<string, unknown>
+  const extra = Object.keys(t).filter((k) => k !== "file" && k !== "schemas")
+  if (extra.length > 0) return `types: unknown key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")} (file · schemas)`
+  for (const key of ["file", "schemas"]) {
+    if (t[key] !== undefined && (typeof t[key] !== "string" || !(t[key] as string).endsWith(".ts"))) return `types.${key} must be a .ts file path`
+  }
+  if (t.file !== undefined && t.file === t.schemas) return "types.file and types.schemas must differ"
+  return undefined
 }

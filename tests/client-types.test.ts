@@ -202,7 +202,7 @@ describe("명령어 타입 생성", () => {
     const dir = project("bad-config", 'export default { types: "./commands.json" }\n')
     const result = await mext(dir, ["types"])
     assert.equal(result.code, 1)
-    assert.match(result.stderr, /types must be true or a \.ts file path/)
+    assert.match(result.stderr, /types must be true, a \.ts file path/)
   })
 
   test("mext dev: 시작 · 명령어 파일 추가 시 다시 생성, types 설정 없으면 생성 안 함", async () => {

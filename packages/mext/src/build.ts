@@ -19,7 +19,7 @@ import { collectResources, collectResourceSet, describeResource, resourceEntries
 import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
-import { resolveTypesPath, writeTypes } from "./typegen.ts"
+import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
 import { mextVersion } from "./version.ts"
 
 /** mext build 산출 폴더 (도입 프로젝트 루트 기준) */
@@ -362,7 +362,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
 
   // 명령어 타입 (specs/client.md §4): config.types 가 있을 때만. 산출 폴더 밖 (프로젝트 소스 옆) 에 쓴다
   const typesPath = resolveTypesPath(cwd, config.types)
-  if (typesPath !== undefined) writeTypes(commandsDir, typesPath)
+  if (typesPath !== undefined) {
+    const sources = projectTypeSources({ cwd, config, registry, routes: routes.routes, versionFiles: versionScan?.entries ?? [], manifestHash: hash })
+    generateTypeFiles(cwd, config.types, commandsDir, sources)
+  }
 
   const files = [
     ...emitted,

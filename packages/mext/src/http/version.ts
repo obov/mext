@@ -35,10 +35,11 @@ export interface VersionDefinitionInput<I extends z.ZodObject = z.ZodObject, O e
 
 export const VERSION_FILE: unique symbol = Symbol.for("@obov/mext/version") as never
 
-export interface VersionDefinition {
+/** I · O = 변환 파일의 input · output 스키마 타입 (생략 = 제약 그대로, VersionTypes 가 다음 버전 타입으로 판정) */
+export interface VersionDefinition<I extends z.ZodObject = z.ZodObject, O extends z.ZodType = z.ZodType> {
   readonly [VERSION_FILE]: true
-  readonly input?: z.ZodObject
-  readonly output?: z.ZodType
+  readonly input?: I
+  readonly output?: O
   readonly up?: (input: unknown) => unknown
   readonly down?: (output: unknown) => unknown
   readonly http?: Readonly<VersionHttp>
@@ -48,7 +49,7 @@ export interface VersionDefinition {
 const KEYS = ["input", "output", "up", "down", "http", "downError"]
 
 /** 변환 파일 정의. 형식 오류 = TypeError (모듈 로드 시) */
-export function defineVersion<I extends z.ZodObject, O extends z.ZodType>(definition: VersionDefinitionInput<I, O>): VersionDefinition {
+export function defineVersion<I extends z.ZodObject, O extends z.ZodType>(definition: VersionDefinitionInput<I, O>): VersionDefinition<I, O> {
   const d = definition as Record<string, unknown>
   if (typeof d !== "object" || d === null) throw new TypeError("defineVersion: definition must be an object")
   const unknown = Object.keys(d).filter((k) => !KEYS.includes(k))
@@ -76,7 +77,7 @@ export function defineVersion<I extends z.ZodObject, O extends z.ZodType>(defini
     ...(d.down !== undefined ? { down: d.down as (output: unknown) => unknown } : {}),
     ...(d.http !== undefined ? { http: normalizeHttp(d.http as CommandHttp) as Readonly<VersionHttp> } : {}),
     ...(d.downError !== undefined ? { downError: d.downError as (error: ErrorBody) => ErrorBody } : {}),
-  })
+  }) as VersionDefinition<I, O>
 }
 
 export function isVersionDefinition(value: unknown): value is VersionDefinition {

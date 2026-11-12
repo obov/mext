@@ -1,6 +1,13 @@
-import { relative } from "node:path"
-import { loadConfig, resolveCommandsDir } from "../config.ts"
-import { resolveTypesPath, TYPES_FILE, writeTypes } from "../typegen.ts"
+import { relative, resolve } from "node:path"
+import { loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir, type MextConfig } from "../config.ts"
+import { resolveApi } from "../http/config.ts"
+import { assertHttpPaths } from "../http/paths.ts"
+import { loadVersionFiles } from "../http/version.ts"
+import { loadPromptSet, withPrompts } from "../prompt.ts"
+import { loadResourceSet, withResources } from "../resource.ts"
+import { loadRoutes } from "../route.ts"
+import { loadRegistry } from "../scan.ts"
+import { generateTypeFiles, projectTypeSources, TYPES_FILE, typesNeedRegistry } from "../typegen.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
@@ -35,20 +42,42 @@ export async function typesCommand(argv: readonly string[], io: CliIo): Promise<
   }
   try {
     const config = await loadConfig(io.cwd)
-    const path = resolveTypesPath(io.cwd, config.types, out, TYPES_FILE)!
-    const result = writeTypes(resolveCommandsDir(io.cwd, config), path, { check })
-    const shown = relative(io.cwd, result.path) || result.path
-    const n = `${result.commands} command${result.commands === 1 ? "" : "s"}`
-    if (check && result.changed) {
-      io.stderr.write(`error: ${shown} is out of date. Run "${TYPES_PROG}" and commit the result.\n`)
+    const commandsDir = resolveCommandsDir(io.cwd, config)
+    // api · schemas = 명령어 모듈 import (버전별 표 · 스키마), 그 외 = 파일 트리만
+    const sources = typesNeedRegistry(config) ? await loadSources(io.cwd, config, commandsDir) : {}
+    const results = generateTypeFiles(io.cwd, config.types, commandsDir, sources, { ...(out !== undefined ? { out } : {}), fallback: TYPES_FILE, check })
+    const stale: string[] = []
+    for (const result of results) {
+      const shown = relative(io.cwd, result.path) || result.path
+      const n = `${result.commands} command${result.commands === 1 ? "" : "s"}`
+      if (check && result.changed) stale.push(shown)
+      else io.stdout.write(check ? `${shown} is up to date (${n})
+` : `${result.changed ? "Wrote" : "Unchanged"} ${shown} (${n})
+`)
+    }
+    if (stale.length > 0) {
+      io.stderr.write(`error: ${stale.join(", ")} ${stale.length === 1 ? "is" : "are"} out of date. Run "${TYPES_PROG}" and commit the result.
+`)
       return EXIT.error
     }
-    io.stdout.write(check ? `${shown} is up to date (${n})\n` : `${result.changed ? "Wrote" : "Unchanged"} ${shown} (${n})\n`)
     return EXIT.ok
   } catch (error) {
     io.stderr.write(formatError(error, TYPES_PROG))
     return exitCodeOf(error)
   }
+}
+
+/** 서버와 같은 Registry (자원 · 프롬프트 포함 = 같은 manifestHash) · 경로 표 */
+async function loadSources(cwd: string, config: MextConfig, commandsDir: string): Promise<Parameters<typeof generateTypeFiles>[3]> {
+  const registry = withPrompts(
+    withResources(await loadRegistry(commandsDir), await loadResourceSet(resolveResourcesDir(cwd, config))),
+    await loadPromptSet(resolvePromptsDir(cwd, config)),
+  )
+  const routes = await loadRoutes(resolveRoutesDir(cwd, config))
+  const api = resolveApi(config.api)
+  const versionFiles = await loadVersionFiles(resolve(cwd, api?.versionsDir ?? "versions"), registry, api)
+  assertHttpPaths(registry, config.api, routes, versionFiles)
+  return projectTypeSources({ cwd, config, registry, routes, versionFiles })
 }
 
 function usage(io: CliIo, message: string): number {
@@ -73,7 +102,8 @@ export function typesHelp(): string {
       ["-h, --help", "Show help"],
     ]).map((l) => `  ${l}`),
     "",
-    'mext dev and mext build regenerate the file when mext.config.ts sets types (true or a path).',
+    'mext dev and mext build regenerate the files when mext.config.ts sets types (true, a path or { file, schemas }).',
+    "With api (HTTP API versions) the file maps each version to its commands; types.schemas adds JSON Schemas for client runtime checks.",
   ]
   return `${lines.join("\n")}\n`
 }

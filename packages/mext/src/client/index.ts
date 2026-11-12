@@ -16,6 +16,7 @@ export type {
   CommandShape,
   CommandSummary,
   CommandTypes,
+  VersionTypes,
   InputAnswer,
   InputOf,
   InputRequestInfo,

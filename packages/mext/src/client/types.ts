@@ -1,6 +1,7 @@
 import type * as z from "zod"
 import type { Command, InputSchema } from "../command.ts"
 import type { ContentBlock, ResultValue } from "../content.ts"
+import type { VersionDefinition } from "../http/version.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import type { InputRequestObject } from "../remote/client.ts"
 import type { CallError } from "./typed.ts"
@@ -34,6 +35,14 @@ export type CommandMap<C> = { [K in keyof C]: CommandShape }
 export type CommandTypes<T> =
   T extends Command<infer I extends InputSchema, infer R, infer O extends z.ZodType>
     ? { input: z.input<I>; output: Jsonify<z.ZodType extends O ? ResultValue<Awaited<R>> : z.output<O>> }
+    : never
+
+/**
+ * 이전 API 버전의 명령어 타입 (specs/http.md §10): 변환 파일 (defineVersion) 의 input · output 이 있으면 그 타입, 없으면 다음 버전 타입 (Next)
+ */
+export type VersionTypes<D, Next extends { input: unknown; output: unknown }> =
+  D extends VersionDefinition<infer I, infer O>
+    ? { input: z.ZodObject extends I ? Next["input"] : z.input<I>; output: z.ZodType extends O ? Next["output"] : Jsonify<z.output<O>> }
     : never
 
 export type InputOf<C extends CommandMap<C>, K extends keyof C> = C[K]["input"]
