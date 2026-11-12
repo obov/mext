@@ -36,6 +36,8 @@ jobs:
           bun-version: latest
 
       - run: npm ci
+      # 예제 테스트의 로컬 bin (.mext/bin.js) 이 node_modules/@obov/mext/dist 를 import 한다. 새 checkout 에는 dist 가 없다
+      - run: npm run build
       - run: npx gnam verify
       - run: npm run check
       - run: npm run test:bun
