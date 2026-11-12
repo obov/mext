@@ -1,3 +1,4 @@
+import { withDeprecation } from "../http/definition.ts"
 import { findCommand } from "../lookup.ts"
 import type { NamespaceInfo, RegisteredCommand, Registry } from "../registry.ts"
 import { cliSpec, type CliField, type FieldKind, type ScalarKind } from "./args.ts"
@@ -56,7 +57,7 @@ export function renderNamespaceHelp(registry: Registry, ns: NamespaceInfo, optio
       ...table(
         ns.commands.map((id) => {
           const c = registry.commands.get(id)!.command
-          return [lastSegment(id), c.description]
+          return [lastSegment(id), withDeprecation(c.description, c.deprecated)]
         }),
       ).map((l) => `  ${l}`),
       "",
@@ -70,7 +71,7 @@ export function renderCommandHelp(entry: RegisteredCommand, options: HelpOptions
   const c = entry.command
   const spec = cliSpec(entry)
   const path = cliPath(entry.id)
-  const out: string[] = [c.description, ""]
+  const out: string[] = [withDeprecation(c.description, c.deprecated), ""]
 
   const positional = spec.positional.map((k) => spec.fields.find((f) => f.key === k)!).filter(Boolean)
   const usageArgs = positional.map((f) => {

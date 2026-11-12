@@ -127,6 +127,21 @@ export function normalizeHttp(value: CommandHttp | false): Readonly<CommandHttp>
 }
 
 /** 정규형. true = {}, false · undefined = 없음 */
+/** MCP 도구 설명 · help 앞에 붙이는 표시 (§6.2): "Deprecated: use <replacement>." + message */
+export function deprecationNotice(d: Readonly<CommandDeprecation>): string {
+  return `Deprecated${d.replacement !== undefined ? `: use ${d.replacement}` : ""}.${d.message !== undefined ? ` ${d.message}` : ""}`
+}
+
+/** 설명 앞에 deprecated 표시. deprecated 아님 = 그대로 */
+export function withDeprecation(description: string, d: Readonly<CommandDeprecation> | undefined): string {
+  return d === undefined ? description : `${deprecationNotice(d)} ${description}`
+}
+
+/** CLI 실행 시 stderr 경고 1줄 (§6.2) */
+export function deprecationWarning(id: string, d: Readonly<CommandDeprecation>): string {
+  return `warning: ${id} is deprecated${d.replacement !== undefined ? `; use ${d.replacement}` : ""}.${d.message !== undefined ? ` ${d.message}` : ""}\n`
+}
+
 export function normalizeDeprecation(value: boolean | CommandDeprecation | undefined): Readonly<CommandDeprecation> | undefined {
   if (value === undefined || value === false) return undefined
   if (value === true) return Object.freeze({})

@@ -38,6 +38,11 @@ export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "start", summary: "Production MCP server from .mext/ (mext start, mext start --stdio)", run: startCommand },
   { name: "types", summary: "Generate command types for the typed client (mext types --help)", run: typesCommand },
   { name: "openapi", summary: "Generate the OpenAPI documents of the HTTP API (mext openapi --help)", run: openApiCommand },
+  {
+    name: "api",
+    summary: "Check API · MCP contracts against snapshots: diff, check, bump, snapshot (mext api --help)",
+    run: async (argv, io) => (await import("./api.ts")).apiCommand(argv, io),
+  },
   // inspect 는 실행할 때만 읽는다 (mext start · run 이 inspector 코드를 import 하지 않게)
   {
     name: "inspect",

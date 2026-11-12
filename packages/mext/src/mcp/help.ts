@@ -1,6 +1,7 @@
 import { findCommand } from "../invoke.ts"
 import { describeCommand, type ManifestCommand } from "../manifest.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
+import { withDeprecation, type CommandDeprecation } from "../http/definition.ts"
 
 /** help 의 예약 명령어 이름. 루트 세그먼트 help 는 Registry 에서 금지 */
 export const HELP_COMMAND = "help"
@@ -19,6 +20,8 @@ export interface HelpCommandSummary {
   requiresConfirmation: boolean
   /** 승인이 조건식일 때만 (§4 승인) */
   needsApproval?: "conditional"
+  /** deprecated 명령어만 (specs/http.md §6.2) */
+  deprecated?: CommandDeprecation
   /** split 노출에서 이 명령어를 호출할 도구 (query · mutate). execute 노출에서는 없음 */
   tool?: string
 }
@@ -108,6 +111,7 @@ function commandSummary(entry: RegisteredCommand, options: HelpOptions): HelpCom
     requiresConfirmation: c.requiresConfirmation,
   }
   if (c.needsApproval !== undefined) out.needsApproval = "conditional"
+  if (c.deprecated !== undefined) out.deprecated = { ...c.deprecated }
   const tool = options.toolFor?.(entry)
   if (tool !== undefined) out.tool = tool
   return out
@@ -137,7 +141,7 @@ export function formatHelp(value: Help, call = "execute"): string {
     for (const c of commands) {
       const flags = safetyFlags(c)
       const via = c.tool !== undefined ? ` (via ${c.tool})` : ""
-      lines.push(`  ${c.id.padEnd(width)}  ${c.description}${flags ? ` [${flags}]` : ""}${via}`)
+      lines.push(`  ${c.id.padEnd(width)}  ${withDeprecation(c.description, c.deprecated)}${flags ? ` [${flags}]` : ""}${via}`)
     }
   }
   const listNamespaces = (namespaces: HelpNamespaceSummary[]) => {
@@ -148,7 +152,7 @@ export function formatHelp(value: Help, call = "execute"): string {
   }
 
   if (value.kind === "command") {
-    lines.push(`${value.id}: ${value.description}`)
+    lines.push(`${value.id}: ${withDeprecation(value.description, value.deprecated)}`)
     if (value.aliases.length > 0) lines.push(`Aliases: ${value.aliases.join(", ")}`)
     const flags = safetyFlags(value)
     lines.push(`Safety: ${flags || "none"}`)

@@ -1,3 +1,4 @@
+import { deprecationNotice } from "../http/definition.ts"
 import { parentNamespace } from "../ids.ts"
 import { COMMAND_META_KEY } from "../mcp/constants.ts"
 import { isRecord, type RemoteTool } from "../remote/client.ts"
@@ -68,6 +69,17 @@ export function manifestFromTools(tools: readonly RemoteTool[]): ClientManifest 
       inputSchema: tool.inputSchema ?? { type: "object" },
     }
     if (meta.needsApproval === "conditional") command.needsApproval = "conditional"
+    if (isRecord(meta.deprecated)) {
+      const d = meta.deprecated
+      command.deprecated = {
+        ...(typeof d.replacement === "string" ? { replacement: d.replacement } : {}),
+        ...(typeof d.at === "string" ? { at: d.at } : {}),
+        ...(typeof d.message === "string" ? { message: d.message } : {}),
+      }
+      // 도구 설명의 표시 (서버가 붙임) = help 가 다시 붙인다
+      const notice = `${deprecationNotice(command.deprecated)} `
+      if (command.description.startsWith(notice)) command.description = command.description.slice(notice.length)
+    }
     if (isRecord(tool.outputSchema)) command.outputSchema = tool.outputSchema
     if (isRecord(meta.task) && typeof meta.task.ttlMs === "number") command.task = { ttlMs: meta.task.ttlMs }
     commands.push(command)
@@ -125,6 +137,7 @@ function commandSummary(c: ClientManifestCommand): HelpCommandSummary {
     destructive: c.destructive,
     requiresConfirmation: c.requiresConfirmation,
     ...(c.needsApproval !== undefined ? { needsApproval: c.needsApproval } : {}),
+    ...(c.deprecated !== undefined ? { deprecated: { ...c.deprecated } } : {}),
   }
 }
 

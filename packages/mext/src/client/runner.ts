@@ -1,5 +1,6 @@
 import { COMMAND, type Command } from "../command.ts"
 import { inputDeclined, MextError, type MextErrorCode, type MextErrorDetails } from "../errors.ts"
+import { deprecationWarning, type CommandDeprecation } from "../http/definition.ts"
 import { isSegment } from "../ids.ts"
 import type { CommandHelp, Help } from "../mcp/help.ts"
 import type { NamespaceInfo, RegisteredCommand, Registry } from "../registry.ts"
@@ -177,6 +178,7 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
     }
 
     const { command, entry } = planned
+    if (command.deprecated !== undefined) io.stderr.write(deprecationWarning(entry.id, command.deprecated))
     const yes = lead.yes || planned.yes
     // command 노출 (§12.2) = 도구 이름 = 정식 ID, 인자 = input. 그 외 = dispatcher { command, args }
     const exposed = (await exposureOf(options, schema)) === "command"
@@ -505,6 +507,7 @@ function commandOf(meta: {
   examples?: readonly unknown[]
   positional?: readonly string[]
   needsApproval?: unknown
+  deprecated?: CommandDeprecation
 }): Command {
   return {
     [COMMAND]: true,
@@ -520,6 +523,7 @@ function commandOf(meta: {
     aliases: [],
     // 조건부 승인 (help 의 needsApproval: "conditional") = help 렌더러용 자리 표시 (호출하지 않는다)
     ...(meta.needsApproval === "conditional" ? { needsApproval: remoteOnly } : {}),
+    ...(meta.deprecated !== undefined ? { deprecated: { ...meta.deprecated } } : {}),
     execute() {
       throw new Error("remote command")
     },

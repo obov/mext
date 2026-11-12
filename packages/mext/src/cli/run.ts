@@ -3,6 +3,7 @@ import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resol
 import { surfaceOf } from "../caller.ts"
 import { MextError } from "../errors.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
+import { deprecationWarning } from "../http/definition.ts"
 import { isSegment } from "../ids.ts"
 import { loadProjectInstrumentation, type Instrumentation } from "../instrumentation.ts"
 import { authorize, findCommand, invoke, type AskHandler } from "../invoke.ts"
@@ -160,6 +161,8 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
       throw error
     }
     const parsed = await parseArgs(entry, rest.slice(consumed), { readStdin: () => readAll(io.stdin) })
+    // deprecated (specs/http.md §6.2) = stderr 1줄. 출력 · exit code 불변
+    if (entry.command.deprecated !== undefined) io.stderr.write(deprecationWarning(entry.id, entry.command.deprecated))
     const yes = lead.yes || parsed.yes
     const app = await createApp(config)
 
