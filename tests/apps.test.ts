@@ -27,10 +27,11 @@ import {
   type UiViews,
 } from "@obov/mext"
 import { loadBuild } from "@obov/mext/start"
-import { legacyRpc, readRpc, result, rpc, StdioClient, withHttp, type RpcOptions } from "./support/boundary.ts"
+import { CLIENT_CAPABILITIES_KEY, errorOf, exec, legacyRpc, readRpc, result, rpc, StdioClient, withHttp, type RpcOptions } from "./support/boundary.ts"
 
 // MCP Apps 화면 (specs/apps.md) 단계 1: defineCommand ui 형식 검사 (INVALID_UI) · 프로젝트 검사 (entry · 예약 접두 · dispatcher 이름) ·
-// 승인 빌드 경고 · manifest commands[].ui · build 표 UI 열. 단계 3: UI 자원 (resources/list · read · expose · 캐시 힌트 · capability)
+// 승인 빌드 경고 · manifest commands[].ui · build 표 UI 열. 단계 3: UI 자원 (resources/list · read · expose · 캐시 힌트 · capability).
+// 단계 4: 도구 연결 (execute · split 의 ui 명령어 도구 · _meta.ui · help 제외) · 확장 협상 (선언 · 클라이언트 판정 3경우)
 
 const root = join(import.meta.dirname, "..")
 let tmp: string
@@ -405,6 +406,133 @@ describe("UI 자원 (resources/list · read)", () => {
     await withHttp({ registry, name: "shop" }, async (server) => {
       const discover = await result<{ capabilities: Record<string, unknown> }>(await rpc(server.url, "server/discover"))
       assert.equal(discover.capabilities.resources, undefined)
+    })
+  })
+})
+
+/* ---------------------------------------------------------------- 단계 4: 도구 연결 · 확장 협상 */
+
+describe("도구 연결 · 확장 협상", () => {
+  const UI_CLIENT = { [CLIENT_CAPABILITIES_KEY]: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } } }
+  const ran: string[] = []
+  const registryOf = (extra: { expose?: boolean } = {}): Registry =>
+    withViews(
+      createRegistry({
+        commands: [
+          { id: "ping", file: "ping.ts", command: cmd({ description: "Ping", readOnly: true, execute: () => (ran.push("ping"), "pong") }) },
+          {
+            id: "sales.report",
+            file: "sales/report.ts",
+            command: cmd({ description: "Sales report", readOnly: true, ui: "./_report.html", execute: () => (ran.push("report"), { total: 3 }), ...(extra.expose ? { expose: { mcp: false } } : {}) }),
+          },
+          {
+            id: "sales.refresh",
+            file: "sales/refresh.ts",
+            command: defineCommand({
+              description: "Refresh (view only)",
+              input: z.object({ ok: z.boolean() }),
+              readOnly: true,
+              ui: { visibility: ["app"] },
+              ...(extra.expose ? { expose: { mcp: false } } : {}),
+              // 화면 전용도 모델이 부를 수 있다고 보고 지킨다 (§6)
+              authorize: (input) => input.ok,
+              execute: () => (ran.push("refresh"), { refreshed: true }),
+            }),
+          },
+        ],
+      }),
+      { html: async (id) => `<p>${id}</p>` },
+    )
+  const list = async (url: string, options: RpcOptions = {}) =>
+    (await result<{ tools: { name: string; description: string; _meta?: Record<string, any> }[] }>(await rpc(url, "tools/list", {}, options))).tools
+  const names = (tools: { name: string }[]) => tools.map((t) => t.name)
+
+  test("execute · split · command 의 tools/list (지원 클라이언트): ui 명령어 도구 · _meta.ui · dispatcher 설명에 화면 전용 없음", async () => {
+    for (const [mode, expected] of [
+      ["execute", ["execute", "sales.refresh", "sales.report"]],
+      ["split", ["query", "mutate", "sales.refresh", "sales.report"]],
+      ["command", ["ping", "sales.refresh", "sales.report"]],
+    ] as const) {
+      await withHttp({ registry: registryOf(), name: "shop", tools: mode }, async (server) => {
+        const tools = await list(server.url, { meta: UI_CLIENT })
+        assert.deepEqual(names(tools), expected, mode)
+        const byName = Object.fromEntries(tools.map((t) => [t.name, t]))
+        assert.deepEqual(byName["sales.report"]!._meta!.ui, { resourceUri: "ui://shop/sales.report" }, mode)
+        assert.deepEqual(byName["sales.refresh"]!._meta!.ui, { visibility: ["app"] }, mode)
+        assert.ok(byName["sales.report"]!._meta!["dev.mext/command"], mode)
+        for (const d of tools.filter((t) => ["execute", "query", "mutate"].includes(t.name))) {
+          assert.equal(d._meta?.ui, undefined, d.name)
+          assert.ok(!d.description.includes("sales.refresh"), d.name)
+        }
+        if (mode === "execute") assert.match(byName.execute!.description, /- sales\.report: Sales report/)
+        if (mode === "command") assert.equal(byName.ping!._meta!.ui, undefined)
+        const discover = await result<{ capabilities: { extensions?: Record<string, unknown> } }>(await rpc(server.url, "server/discover", {}, { meta: UI_CLIENT }))
+        assert.deepEqual(discover.capabilities.extensions?.["io.modelcontextprotocol/ui"], {}, mode)
+      })
+    }
+  })
+
+  test("미지원 (선언 없음) = _meta.ui · 화면 전용 도구 · 더한 도구 없음, 이름으로 부르면 실행. 판정 불가 (2025 HTTP) = 지원과 같다", async () => {
+    await withHttp({ registry: registryOf(), name: "shop", tools: "execute" }, async (server) => {
+      assert.deepEqual(names(await list(server.url)), ["execute"])
+      ran.length = 0
+      const called = await result<{ structuredContent: unknown }>(
+        await rpc(server.url, "tools/call", { name: "sales.report", arguments: {} }, { headers: { "Mcp-Name": "sales.report" } }),
+      )
+      assert.deepEqual([called.structuredContent, ran], [{ total: 3 }, ["report"]])
+      const legacy = await readRpc(await legacyRpc(server.url, "tools/list", {}))
+      assert.deepEqual(names(legacy.result.tools), ["execute", "sales.refresh", "sales.report"])
+      assert.deepEqual(legacy.result.tools.find((t: { name: string }) => t.name === "sales.report")._meta.ui, { resourceUri: "ui://shop/sales.report" })
+    })
+    await withHttp({ registry: registryOf(), name: "shop", tools: "command" }, async (server) => {
+      const tools = await list(server.url)
+      assert.deepEqual(names(tools), ["ping", "sales.report"])
+      assert.ok(tools.every((t) => t._meta?.ui === undefined && t._meta?.["dev.mext/command"] !== undefined))
+    })
+  })
+
+  test("2025 stdio = initialize capabilities 로 판정", async () => {
+    for (const [capabilities, expected] of [
+      [UI_CLIENT[CLIENT_CAPABILITIES_KEY], ["execute", "sales.refresh", "sales.report"]],
+      [{}, ["execute"]],
+    ] as const) {
+      const client = new StdioClient()
+      const server = serveMcpStdio({ registry: registryOf(), name: "shop", principal: localPrincipal("tester"), stdin: client.stdin, stdout: client.stdout })
+      try {
+        const init = await client.legacy("initialize", { protocolVersion: "2025-11-25", capabilities, clientInfo: { name: "host", version: "1" } })
+        assert.deepEqual(init.capabilities.extensions?.["io.modelcontextprotocol/ui"], {})
+        client.send({ method: "notifications/initialized" })
+        assert.deepEqual(names((await client.legacy("tools/list")).tools), expected)
+      } finally {
+        client.stdin.end()
+        await server.closed
+      }
+    }
+  })
+
+  test("화면 전용 명령어: help 목록 · 대상에 없음, dispatcher 호출 = 실행, authorize 거부 = PERMISSION_DENIED", async () => {
+    await withHttp({ registry: registryOf(), name: "shop" }, async (server) => {
+      const root = await exec(server.url, "help", {}, { meta: UI_CLIENT })
+      assert.ok(!JSON.stringify(root.structuredContent).includes("sales.refresh"))
+      const sales = await exec(server.url, "help", { target: "sales" }, { meta: UI_CLIENT })
+      assert.deepEqual((sales.structuredContent as { commands: { id: string }[] }).commands.map((c) => c.id), ["sales.report"])
+      assert.equal(errorOf(await exec(server.url, "help", { target: "sales.refresh" })).code, "UNKNOWN_COMMAND")
+      ran.length = 0
+      assert.deepEqual((await exec(server.url, "sales.refresh", { ok: true })).structuredContent, { refreshed: true })
+      assert.deepEqual(ran, ["refresh"])
+      assert.equal(errorOf(await exec(server.url, "sales.refresh", { ok: false })).code, "PERMISSION_DENIED")
+      const direct = await result<{ isError?: boolean; structuredContent: { error: { code: string } } }>(
+        await rpc(server.url, "tools/call", { name: "sales.refresh", arguments: { ok: false } }, { meta: UI_CLIENT, headers: { "Mcp-Name": "sales.refresh" } }),
+      )
+      assert.equal(direct.structuredContent.error.code, "PERMISSION_DENIED")
+    })
+  })
+
+  test("expose 로 ui 명령어가 모두 숨겨진 호출자 = 확장 선언 없음 · 더한 도구 없음", async () => {
+    await withHttp({ registry: registryOf({ expose: true }), name: "shop" }, async (server) => {
+      const discover = await result<{ capabilities: { extensions?: Record<string, unknown> } }>(await rpc(server.url, "server/discover", {}, { meta: UI_CLIENT }))
+      assert.equal(discover.capabilities.extensions?.["io.modelcontextprotocol/ui"], undefined)
+      assert.deepEqual(names(await list(server.url, { meta: UI_CLIENT })), ["execute"])
     })
   })
 })

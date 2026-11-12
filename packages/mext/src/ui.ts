@@ -1,7 +1,7 @@
 import { statSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
-import type { RegisteredCommand, Registry } from "./registry.ts"
+import { filterRegistry, type RegisteredCommand, type Registry } from "./registry.ts"
 import { resourceEntries } from "./resource.ts"
 
 /**
@@ -221,6 +221,32 @@ export function withViews<R extends object>(registry: R, views: UiViews | undefi
 /** ui 를 쓰는 명령어 (ID 순) */
 export function uiCommands(registry: Registry): RegisteredCommand[] {
   return [...registry.commands.values()].filter((c) => c.ui !== undefined)
+}
+
+/** 도구 _meta.ui (specs/apps.md §5): resourceUri = entry 가 있을 때, visibility = 적었을 때 */
+export function uiToolMeta(ui: Readonly<CommandUi>, serverName: string | undefined, id: string): Record<string, unknown> {
+  return {
+    ...(ui.entry !== undefined ? { resourceUri: uiUri(serverName, id) } : {}),
+    ...(ui.visibility !== undefined ? { visibility: [...ui.visibility] } : {}),
+  }
+}
+
+/** 화면 전용 명령어를 뺀 보기 (MCP help · dispatcher 설명, specs/apps.md §5). 없으면 registry 그대로 */
+export function withoutAppOnly(registry: Registry): Registry {
+  if (![...registry.commands.values()].some((c) => isAppOnly(c.ui))) return registry
+  return filterRegistry(registry, (c) => !isAppOnly(c.ui))
+}
+
+/**
+ * 클라이언트 MCP Apps 지원 (specs/apps.md §7): capabilities.extensions["io.modelcontextprotocol/ui"].mimeTypes 에 UI_MIME_TYPE.
+ * capabilities 없음 (2025 HTTP = 판정 불가) = 지원으로 간주
+ */
+export function supportsUi(capabilities: unknown): boolean {
+  if (capabilities === undefined) return true
+  const extensions = (capabilities as { extensions?: unknown } | null)?.extensions
+  if (typeof extensions !== "object" || extensions === null) return false
+  const mimeTypes = (extensions as Record<string, { mimeTypes?: unknown } | undefined>)[UI_EXTENSION]?.mimeTypes
+  return Array.isArray(mimeTypes) && mimeTypes.includes(UI_MIME_TYPE)
 }
 
 /** 노출 방식별 dispatcher 도구 이름 (ui 명령어 도구와 겹치면 안 된다, specs/apps.md §5) */

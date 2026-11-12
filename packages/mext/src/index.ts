@@ -155,10 +155,13 @@ export {
   uiProblems,
   uiProjectIssues,
   uiUri,
+  supportsUi,
   UI_READ_TTL_MS,
   uiResourceEntries,
   uiResourceMeta,
+  uiToolMeta,
   uiViewFile,
+  withoutAppOnly,
   withViews,
 } from "./ui.ts"
 export type { CommandUi, UiCsp, UiPermission, UiProjectOptions, UiResourceEntry, UiViews, UiVisibility } from "./ui.ts"

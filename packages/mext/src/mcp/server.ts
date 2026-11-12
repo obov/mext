@@ -25,7 +25,7 @@ import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
 import { resourceEntries } from "../resource.ts"
-import { UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
+import { supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
 import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
@@ -131,7 +131,7 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
     if (!cached) {
       const hash = registry === options.registry && options.manifestHash !== undefined ? options.manifestHash : registryManifestHash(registry)
       cached = {
-        tools: dispatcherTools(registry, exposure),
+        tools: dispatcherTools(registry, exposure, { serverName: options.name }),
         meta: { [MANIFEST_HASH_META_KEY]: hash },
         tasks: hasTaskCommands(registry),
         ui: views ? new Map(uiResourceEntries(registry, options.name).map((e) => [e.uri, e])) : undefined,
@@ -213,6 +213,9 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
       ...(options.onerror ? { onerror: options.onerror } : {}),
     })
     if (viewTasks) installTaskHandlers(server, viewTasks, principal, taskCreation !== undefined)
+    // MCP Apps (specs/apps.md §7): 이 호출자에게 보이는 ui 명령어가 있을 때만 확장 선언 · 미지원 클라이언트의 목록 처리
+    const appsTools = tools.some((t) => t._meta?.ui !== undefined)
+    if (appsTools) server.server.registerCapabilities({ extensions: { [UI_EXTENSION]: {} } })
     for (const tool of tools) {
       server.registerTool(
         tool.name,
@@ -232,6 +235,7 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
         },
       )
     }
+    if (appsTools) filterAppsToolList(server, tools)
     return server
   }
   return Object.assign(factory, { close: async () => tasks?.close() })
@@ -274,6 +278,33 @@ function skipTaskOutputValidation(server: McpServer): void {
     if ((result as { resultType?: unknown } | undefined)?.resultType === "task") return Promise.resolve()
     return original.call(server, tool, result, name)
   }
+}
+
+/**
+ * MCP Apps 미지원 클라이언트 (specs/apps.md §7) 의 tools/list: 도구 _meta.ui · 화면 전용 도구 · execute · split 에 더한 도구를 뺀다.
+ * 등록은 그대로라 이름으로 부르면 실행한다. 판정 = 요청 _meta clientCapabilities (2026-07-28) · initialize capabilities (2025 stdio),
+ * 둘 다 없음 (2025 HTTP) = 판정 불가 = 지원. SDK 의 tools/list 처리기 (보호 접근자) 를 감싼다 (공개 API 에 목록 필터 없음)
+ */
+function filterAppsToolList(server: McpServer, tools: readonly DispatcherTool[]): void {
+  type ListHandler = (request: unknown, ctx: ServerContext) => Promise<{ tools: { name: string; _meta?: Record<string, unknown> }[] }>
+  const inner = server.server as unknown as { _getRequestHandler?: (method: string) => ListHandler | undefined }
+  const original = inner._getRequestHandler?.("tools/list")
+  if (typeof original !== "function") return
+  const hidden = new Set(tools.filter((t) => t.appOnly || t.added).map((t) => t.name))
+  server.server.setRequestHandler("tools/list", async (request, ctx) => {
+    const result = await original(request, ctx)
+    if (supportsUi(clientCapabilities(ctx) ?? server.server.getClientCapabilities())) return result as never
+    return {
+      ...result,
+      tools: result.tools
+        .filter((t) => !hidden.has(t.name))
+        .map((t) => {
+          if (t._meta?.ui === undefined) return t
+          const { ui: _ui, ...meta } = t._meta
+          return { ...t, _meta: meta }
+        }),
+    } as never
+  })
 }
 
 /** 결과 _meta 에 mext 키 추가 (SDK 의 serverInfo 등 기존 _meta 유지) */
