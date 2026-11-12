@@ -185,12 +185,21 @@ mext dev · mext start (stdio) 모두 같은 출력. `tools/call todos.list --ap
   allowedOrigins    TODO_ALLOWED_ORIGINS=<출처>  요청에 Origin 이 있고 loopback 이 아닐 때만 필요 (서버 간 요청은 보통 Origin 없음, 미확인).
                     403 "Forbidden: origin <값> is not allowed." 의 값을 넣는다
   기록              TODO_LOG_DIR 의 requests.ndjson (capabilities · _meta · 프로토콜 판) · audit.ndjson (client · approval)
+  익명 쓰기 모드    TODO_DEMO_ANON=1 (서버를 띄우는 셸) = 토큰 없는 요청도 host 주체 (todos:write, 행위자 미지정). 없음 = anonymous (목록만)
+```
+
+> 경고: `TODO_DEMO_ANON=1` 은 시험 전용이다. 공개 주소에서 켜면 주소를 아는 누구나 목록을 추가 · 체크 · 삭제할 수 있다 (메모리 저장소 · 프로세스 한정).
+> 시험이 끝나면 터널과 서버를 바로 끈다. 배포 · 상시 공개 서버에는 켜지 않는다.
+
+```bash
+TODO_DEMO_ANON=1 TODO_ALLOWED_HOSTS=<터널 호스트> TODO_LOG_DIR=./logs npm run start   # npm run build 후. dev 도 같다
+TODO_TARGET=http://127.0.0.1:3310 npm run request-log                                   # 3311
+cloudflared tunnel --url http://127.0.0.1:3311                                          # https://<…>.trycloudflare.com
 ```
 
 ```text
 R1  인증 없는 공개 주소   데모 토큰은 공개 주소용이 아니다. 토큰 없이 등록하면 anonymous = todos.list 만 (추가 · 체크 · 승인 시나리오 불가).
-                          쓰기 시나리오에는 인증이 필요하다 (ChatGPT 의 인증 방식 = OAuth 등, 이 예제에 없음). 터널 주소를 아는 누구나 호출 가능 →
-                          실측이 끝나면 터널을 닫는다
+                          시험 동안만 TODO_DEMO_ANON=1 (위 경고). 터널 주소를 아는 누구나 호출 가능 → 실측이 끝나면 터널 · 서버를 닫는다
 R2  프로토콜 판 미확인     ChatGPT 가 2026-07-28 (요청 _meta 의 clientCapabilities · MRTR) 인지 2025-11-25 (stateless HTTP) 인지 모른다.
                           2025 HTTP = mext 가 MCP Apps 선언을 볼 수 없어 지원으로 간주 (§7), clear-done = INPUT_UNAVAILABLE.
                           requests.ndjson 의 headers.mcp-protocol-version · meta 키로 확인

@@ -31,7 +31,8 @@ export default defineConfig({
   },
 
   auth({ authorization }) {
-    if (authorization === undefined) return ANONYMOUS
+    // 시험 전용 (README L4): TODO_DEMO_ANON=1 = 토큰 없는 요청도 host 주체 (쓰기 가능). 공개 주소에 켜면 누구나 목록을 바꾼다
+    if (authorization === undefined) return process.env.TODO_DEMO_ANON === "1" ? PRINCIPALS[DEMO_TOKENS.host]! : ANONYMOUS
     const principal = PRINCIPALS[authorization.replace(/^Bearer\s+/i, "")]
     if (principal === undefined) throw unauthenticated("invalid_token")
     return principal
