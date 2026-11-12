@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §10.4 ~ 10.6 (inspector 웹 UI 의 화면발 호출 · CSP 위반 · 프로필별). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 ~ 10.3 (Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교) · §10.7 (mext inspect app).
+미구현: §10.5 ~ 10.6 (inspector 웹 UI 의 CSP 위반 · 프로필별). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 ~ 10.4 (Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교 · 화면발 호출) · §10.7 (mext inspect app).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -344,7 +344,7 @@ CSP               proxy 문서의 응답 헤더 = 화면 csp 로 만든 값 (src
 호출              "Open view" = 가운데 호출과 같은 경로 (POST /api/call: 결과 카드 · 승인 확인 · 입력 요청 · 호출 기록)
                   tool-result = 그 기록의 tools/call 응답 (CallToolResult). 응답이 없으면 (task 등) 결과 값으로 만든다
 hostContext       theme (브라우저 설정) · displayMode inline · platform web · locale · timeZone · containerDimensions (패널 폭). 전환 = §10.3
-화면발 요청       tools/call · resources/read 중계 = §10.4 (그 전까지 serverTools · serverResources 를 선언하지 않는다)
+화면발 요청       tools/call 중계 = §10.4 (hostCapabilities.serverTools 선언). resources/read 중계 없음 (serverResources 를 선언하지 않는다)
 ```
 
 ### 10.3 호스트 환경 전환
@@ -377,11 +377,27 @@ styles            theme 를 따르는 기본 변수 세트 (색 · 글꼴 · 모
 기록              화면의 tools/call = 호출 기록 (inspector.md §5) 에 via "view" + 부모 호출 (화면을 띄운 호출) 로 남긴다. 모델 쪽 호출과 구분은 inspector 만 안다
                   (서버는 구분하지 못한다, §8)
 trace             화면 호출마다 새 trace ID (inspector.md §6 호출과 잇기). 감사 이벤트를 그 호출 옆에 표시
-visibility        inspector 가 호스트로서 강제: 화면이 visibility 에 app 이 없는 도구를 부름 = 서버로 보내지 않고 거부 (JSON-RPC 오류) + 기록 "visibility 거부"
+visibility        inspector 가 호스트로서 강제: 화면이 visibility 에 app 이 없는 도구를 부름 = 서버로 보내지 않고 거부 (isError CallToolResult) + 기록 "visibility 거부"
                   다른 서버의 도구 = 해당 없음 (대상 서버 하나)
                   dispatcher (execute · split) 경유 호출 = 도구 visibility 기준 (dispatcher = 기본 둘 다, §5). 화면 전용이 아닌 명령어를 이렇게 부르면 표시만
 결과              거부 · 오류 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) 는 화면에 CallToolResult (isError) 로 전달, 패널에 code · reason
 승인              화면 호출의 APPROVAL_REQUIRED · 입력 요청 = inspector 의 확인 창 · 입력 창 (inspector.md §5) 그대로. 화면에 나가는 결과는 최종 결과
+```
+
+```text
+API               POST /api/apps/call { tool, arguments?, parent?, as?, confirmed? } → NDJSON (POST /api/call 과 같은 이벤트 · 입력 답 = /api/call/input)
+                  마지막 두 줄 = { type: "record", record } · { type: "result", result } (화면에 줄 CallToolResult)
+                  parent = 화면을 띄운 호출의 기록 id. 패널은 그 호출이 끝난 뒤 보낸다
+판정              그 프로필의 tools/list (MCP Apps 선언) 에서 도구의 _meta.ui.visibility 가 배열이고 app 이 없음 = 거부. 목록에 없는 도구 = 판정 없이 보낸다 (서버가 답한다)
+거부 기록         ok false · error { code PERMISSION_DENIED, reason "visibility", source "host", command, visibility } · exchanges 없음 · traceId ""
+요청              MCP Apps 선언 + 새 trace ID. 화면이 부른 도구 · 인자 그대로 (command 노출로 부른다)
+                  dispatcher (execute · query · mutate + 인자 command) = 기록 command · input = 인자의 command · args, 요청 = 서버의 노출 방식대로
+                  (Mcp-Param-Command 헤더를 client 가 싣는다). via.note = 판정 기준이 dispatcher 도구임을 표시
+기록              CallRecord.via = { kind "view", tool, parent?, note? }. 호출 기록 · /api/events 에 다른 호출과 같이 나온다
+결과              기록의 tools/call 응답 그대로 (서버의 isError 결과 포함). 응답이 없으면 (거부 · JSON-RPC 오류 · task) 서버 오류 결과와 같은 모양으로 만든다
+                  (content text "<code>: <message>" + 본문, structuredContent.error, isError)
+패널              "Calls from the view" 탭 = 화면발 호출마다 결과 · 거부 이유 · 부모 호출 · trace ID 의 감사 이벤트 · 화면에 준 결과
+                  화면을 닫으면 진행 중 중계 = 취소
 ```
 
 ### 10.5 CSP 점검
