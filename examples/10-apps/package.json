@@ -1,0 +1,25 @@
+{
+  "name": "mext-example-10-apps",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
+    "dev": "node --conditions=src ../../packages/mext/src/cli/bin.ts dev --port 3300",
+    "build": "node --conditions=src ../../packages/mext/src/cli/bin.ts build",
+    "start": "node --conditions=src ../../packages/mext/src/cli/bin.ts start --port 3300",
+    "stdio": "node --conditions=src ../../packages/mext/src/cli/bin.ts dev --stdio",
+    "start:stdio": "node --conditions=src ../../packages/mext/src/cli/bin.ts start --stdio",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@types/node": "^24.3.0",
+    "rolldown": "^1.2.16",
+    "typescript": "^7.0.2"
+  }
+}

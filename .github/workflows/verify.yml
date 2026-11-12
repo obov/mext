@@ -46,6 +46,35 @@ jobs:
       - run: npm run build
       - run: npm run test:bun
 
+  # MCP Apps (specs/apps.md §10.8): 공식 MCP Inspector CLI 로 examples/10-apps 의 화면 도구를 확인. mext dev · mext start (stdio)
+  apps:
+    name: mcp apps (inspector)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: inspector --app-info (mext dev · mext start)
+        working-directory: examples/10-apps
+        run: |
+          set -euo pipefail
+          inspector() { npx -y @modelcontextprotocol/inspector@2.15.0 --cli "$@"; }
+          npm run build
+          for mode in dev start; do
+            server=(-- node --conditions=src ../../packages/mext/src/cli/bin.ts "$mode" --stdio)
+            # 화면 있는 도구 = exit 0
+            inspector --advertise-apps --method tools/call --tool-name sales.report --app-info "${server[@]}"
+            # 화면 도구 = sales.report 하나 (화면 전용 refunds.request = 화면 없음)
+            inspector --advertise-apps --method tools/list --app-info "${server[@]}" > "apps-$mode.ndjson"
+            jq -e -s 'map(select(.hasApp) | .toolName) == ["sales.report"]' "apps-$mode.ndjson"
+            # 확장을 선언하지 않은 클라이언트 = ui 명령어 도구가 목록에 없다 (specs/apps.md §7) = exit 5 (tool_not_found)
+            code=0
+            inspector --method tools/call --tool-name sales.report --app-info "${server[@]}" || code=$?
+            test "$code" -eq 5
+          done
+
   package:
     name: package smoke
     runs-on: ubuntu-latest

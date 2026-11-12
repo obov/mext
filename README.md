@@ -15,7 +15,7 @@ api 설정 (선택) ───────────────────►
 
 ```bash
 npm install @obov/mext zod        # Node >= 22.18 · Bun >= 1.4. dev · run 은 TypeScript 그대로 실행 (빌드 없음)
-npm install -D rolldown           # mext build 에만 필요 (선택 peer)
+npm install -D rolldown           # mext build · 화면 (ui) 번들에만 필요 (선택 peer)
 npm install @opentelemetry/api    # 선택. 있으면 명령어 실행마다 span (instrumentation.ts)
 ```
 
@@ -113,6 +113,32 @@ state: memoryState(),             // 단일 프로세스. 다중 인스턴스 = 
 task 명령어: tasks 확장을 선언한 MCP 클라이언트 = `CreateTaskResult` → `tasks/get` 폴링 (`ctx.ask` = input_required → `tasks/update`, 취소 = `tasks/cancel`). 그 외 = 동기 실행.
 `mext run --url` 은 task 를 끝날 때까지 폴링한다 (진행 = statusMessage, input_required = 같은 프롬프트, Ctrl-C = `tasks/cancel` 후 exit 130). 출력 · exit code = 동기 실행과 같다.
 자원 · 프롬프트 · route 는 CLI 에 노출하지 않는다. 사양: [specs/mext.md §12](specs/mext.md).
+
+## MCP Apps (도구 화면, 선택)
+
+명령어 파일의 `ui` 필드 하나로 그 도구에 화면이 붙는다 (`io.modelcontextprotocol/ui`). 사양: [specs/apps.md](specs/apps.md). 예제: [examples/10-apps](examples/10-apps/README.md).
+
+```ts
+// commands/sales/report.ts
+export default defineCommand({
+  description: "Monthly sales",
+  input: z.object({ region: z.string() }),
+  readOnly: true,
+  ui: "./_views/report.html",          // 화면 (명령어 파일 기준). → ui://<mcp.name>/sales.report
+  execute: ({ region }, ctx) => report(region),
+})
+
+// 화면에서만 부르는 명령어. 보안 경계가 아니다: authorize · scopes 로 지킨다
+ui: { visibility: ["app"] }
+```
+
+```text
+번들        화면 HTML 의 로컬 script · stylesheet · 이미지 = 단일 HTML (rolldown 필요). mext build = .mext/ui/, mext dev = 첫 요청에서 · 감시, mext serve = 시작 시
+도구        execute · split = ui 명령어마다 도구 1개 추가 (_meta.ui). tools: "command" = 기존 도구에 _meta.ui
+자원        ui://<mcp.name>/<ID> (resources/list · read). scopes 없음 · expose 따름 · 캐시 ttlMs 300000
+협상        확장을 선언한 클라이언트에만 _meta.ui · 화면 도구. 2025 HTTP (판정 불가) = 선언한 것으로 본다
+실행        화면의 호출도 같은 invoke (expose · scopes · authorize · 승인 · 감사). 승인은 도메인 상태로 (specs/apps.md §8)
+```
 
 ## 고객 CLI
 
@@ -310,6 +336,7 @@ examples/06-resources      resources · prompts · completion · tools: "command
 examples/07-stateful       state (memoryState) · tasks · subscriptions/listen · URL 모드 ctx.ask · routes
 examples/08-actions        호출자 (ctx.caller) · expose · authorize · 승인 · 감사 · 타입 client · mext inspect 데모 (npm run demo)
 examples/09-http-api       HTTP API: 쿠키 세션 · 버전 2개 · 변환 파일 · OpenAPI · 타입 client HTTP 모드 · @obov/mext/action 웹 앱 한 장
+examples/10-apps           MCP Apps: 화면 명령어 (ui) · 화면 전용 명령어 (authorize) · 도메인 상태 승인 · 공식 Inspector --app-info
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.

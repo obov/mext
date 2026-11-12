@@ -15,6 +15,7 @@ skills/                (선택. Registry 와 무관)
 
 기본은 stateless. 상태가 필요한 기능 (tasks · 자원 구독) 은 도입 프로젝트가 주입한 저장소로 켠다 (§12.1).
 사람이 쓰는 클라이언트용 버전 있는 HTTP API · OpenAPI · MCP 도구 호환 규칙 = specs/http.md (opt-in).
+MCP Apps (도구 화면, io.modelcontextprotocol/ui): defineCommand ui · 화면 번들 · UI 자원 · 확장 협상 = specs/apps.md (opt-in).
 
 ## 1. 용어
 
@@ -717,6 +718,8 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
                    호출자별 데모 토큰 · inspector 프로필 · 시나리오 (specs/inspector.md) · 타입 client (mext.gen.ts) · 데모 실행 (mext dev + mext inspect ui)
 09-http-api        HTTP API (specs/http.md): 쿠키 세션 (api.auth · routes/ login) · 버전 2개 (v1 deprecated · v2) · 변환 파일 (versions/v1/) ·
                    OpenAPI · docs · 루트 메타 · 타입 client HTTP 모드 (Commands<"v1"> · schemas 검사) · @obov/mext/action 웹 앱 한 장 (routes/)
+10-apps            MCP Apps (specs/apps.md): 화면 명령어 (ui · @modelcontextprotocol/ext-apps App) · 화면 전용 명령어 (authorize) ·
+                   도메인 상태 승인 (요청 → 사람 승인 → 실행) · 공식 MCP Inspector --app-info (CI)
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
@@ -822,7 +825,7 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 └── cli-errors.js        로컬 bin 의 cli.errors 번들
 ```
 
-도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고.
+도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 예외 = 화면 (ui.entry) 이 있는 프로젝트의 mext dev · mext serve (화면 번들, specs/apps.md §9). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고.
 고객 CLI 만 의존성 전부 번들.
 help · tools/list · UNKNOWN_COMMAND · 권한 거부는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import (입력 검증은 모듈의 Zod 스키마).
 handler.js 초기화 (manifest 검증 · instrumentation register · config) = 첫 요청에서 1회. 실패 = 500 + JSON-RPC 오류, 다음 요청에서 재시도.
@@ -961,6 +964,7 @@ outputSchema                tools: "command" + output                 미선언
 subscriptions/listen        없음                                      -
   resourceSubscriptions     state + subscribe: true 자원              ack 에서 제외
 tasks 확장                  state.store + task 명령어                 동기 실행 (progress keepalive)
+MCP Apps (ui 확장)          ui 명령어 (specs/apps.md)                 미선언 · UI 자원 없음
 ```
 
 resources · prompts · completion · routes = MCP · HTTP 전용. CLI 에는 노출하지 않는다.

@@ -3,6 +3,7 @@
 mext 서버를 명령어 단위로 확인하는 도구. JSON-RPC 메시지가 아니라 "누가 (호출자 프로필) 어떤 명령어를 불러 무엇이 나왔나" 를 다룬다.
 `ctx.caller` · `expose` · `authorize` · `scopes` · 감사 (mext.md §4 · §11.1) 의 결과를 호출자를 바꿔 가며 눈으로 · 파일로 검증한다.
 CLI · 웹 UI · 에이전트가 같은 프로필 · 시나리오 파일을 쓴다.
+MCP Apps 화면 (ui 명령어) 점검 = specs/apps.md §10 (CLI 점검 · 화면 미리보기. 먼저 공식 MCP Inspector --app-info 로 확인, examples/10-apps).
 
 ```text
 mext inspect (CLI · 웹 UI · 에이전트 plugin)
