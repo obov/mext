@@ -1,4 +1,5 @@
 import { surfaceOf } from "../caller.ts"
+import type { ContentBlock } from "../content.ts"
 import { exposedRegistry } from "../expose.ts"
 import { isDeclaredError, MextError } from "../errors.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
@@ -64,7 +65,8 @@ export interface TextContent {
 
 /** MCP CallToolResult 와 같은 형태 (SDK 타입 비의존) */
 export interface ToolCallResult {
-  content: TextContent[]
+  /** 값 text + 결과 콘텐츠 블록 (image · audio · resource_link, spec §4) */
+  content: (TextContent | ContentBlock)[]
   /** 성공 = 핸들러 반환값 (undefined 는 null), 오류 = { error: MextError.toJSON() } */
   structuredContent: unknown
   isError?: true
@@ -195,16 +197,21 @@ export async function callDispatcher(
       : await invoke(registry, command, args, { ...invokeOptions, readOnly: tool.readOnly })
     if ("resultType" in result) return result
     if (result.detached !== undefined) return result.detached as CreateTaskResult
-    return valueResult(result.value)
+    return valueResult(result.value, result.content)
   } catch (error) {
     return errorResult(error)
   }
 }
 
-/** 핸들러 반환값 → 성공 결과 (undefined = null). task 완료 결과도 같은 변환 */
-export function valueResult(value: unknown): ToolCallResult {
+/**
+ * 핸들러 반환값 → 성공 결과 (undefined = null). task 완료 결과도 같은 변환.
+ * 결과 콘텐츠 (spec §4) = 값 text 뒤에 블록. 콘텐츠만 (값 undefined) = 블록만 · structuredContent 없음
+ * (null 을 실으면 SDK 가 text "null" 블록을 덧붙인다. 받는 쪽 CLI · 타입 client = null)
+ */
+export function valueResult(value: unknown, content?: readonly ContentBlock[]): ToolCallResult {
+  if (content && value === undefined) return { content: [...content], structuredContent: undefined }
   const structured = value === undefined ? null : value
-  return { content: [{ type: "text", text: stringify(structured) }], structuredContent: structured }
+  return { content: [{ type: "text", text: stringify(structured) }, ...(content ?? [])], structuredContent: structured }
 }
 
 /**

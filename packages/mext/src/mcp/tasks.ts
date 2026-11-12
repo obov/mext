@@ -429,7 +429,7 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
           record.status = "cancelled"
         } else {
           record.status = "completed"
-          const result = "error" in outcome ? errorResult(outcome.error) : valueResult(outcome.value)
+          const result = "error" in outcome ? errorResult(outcome.error) : valueResult(outcome.value, outcome.content)
           record.result = { ...result, resultType: "complete", _meta: { ...(request.meta ?? meta) } }
         }
         await finish()

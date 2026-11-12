@@ -1,3 +1,4 @@
+import type { ContentBlock } from "../content.ts"
 import { MextError } from "../errors.ts"
 import { APPROVAL_META_KEY, COMMAND_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
@@ -260,9 +261,12 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
     return { tool: dispatcherTool(info.tool ?? (info.readOnly ? "query" : "mutate")), args: { command: id, args: input } }
   }
 
-  const finish = (result: CallToolResult, command: string): unknown => {
+  const finish = (result: CallToolResult, command: string, o: CallOptions = {}): unknown => {
     observe(metaHash(result))
     if (result.isError === true) throw toolError(result, command)
+    // 결과 콘텐츠 (mext.md §4): 값 text 외 블록 (image · audio · resource_link) = onContent
+    const blocks = (result.content ?? []).filter((c): c is ContentBlock => isRecord(c) && c.type !== "text")
+    if (blocks.length > 0) o.onContent?.(blocks)
     return result.structuredContent === undefined ? (textValue(result) ?? null) : result.structuredContent
   }
 
@@ -322,7 +326,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
         result = await remote.callTool({ name: canonical }, args, callOptions)
       }
       if (isTaskResult(result)) result = await waitTask(result, id, o)
-      return finish(result, id)
+      return finish(result, id, o)
     } catch (error) {
       throw normalize(error, id, o.signal)
     }
@@ -350,7 +354,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
     async wait(o = {}) {
       try {
         const view = await remote.getTask(taskId, sig(o))
-        return finish(await waitTask({ ...view, taskId }, "", o), "")
+        return finish(await waitTask({ ...view, taskId }, "", o), "", o)
       } catch (error) {
         throw normalize(error, "", o.signal)
       }

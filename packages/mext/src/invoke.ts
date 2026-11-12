@@ -1,5 +1,6 @@
 import * as z from "zod"
 import { approvalModeOf, type ApprovalConfig } from "./approval.ts"
+import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
 import { callerOf, surfaceOf, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
@@ -76,13 +77,15 @@ export interface DetachedExecution {
   ask: AskHandler
   progress: (update: ProgressUpdate) => void
   /** execute 종료. 값 = output 검증 후, 예외 = onCommandError 보고 후. 거부하지 않는다 */
-  settle(outcome: { value: unknown } | { error: unknown }): Promise<void>
+  settle(outcome: { value: unknown; content?: ContentBlock[] } | { error: unknown }): Promise<void>
 }
 
 export interface InvokeResult {
   /** 정식 ID (별칭으로 호출해도) */
   command: string
   value: unknown
+  /** 결과 콘텐츠 (image · audio · resource_link, spec §4). 없으면 생략 */
+  content?: ContentBlock[]
   /** detach 로 분리 실행됨: DetachedExecution.handle (value 는 undefined) */
   detached?: unknown
 }
@@ -149,10 +152,10 @@ export async function invoke(
       trail?.task(detached.taskId)
       // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전
       try {
-        const value = await parseOutput(entry.id, command, await command.execute(input, taskCtx))
+        const { value, content } = await settleOutput(entry.id, command, await command.execute(input, taskCtx))
         await trail?.finish({ value }, false)
-        await detached.settle({ value })
-        return { command: entry.id, value }
+        await detached.settle(content ? { value, content } : { value })
+        return { command: entry.id, value, ...(content ? { content } : {}) }
       } catch (error) {
         await reportCommandError(error, entry.id, options, taskCtx.signal)
         await trail?.finish({ error }, taskCtx.signal.aborted)
@@ -161,8 +164,8 @@ export async function invoke(
       }
     }
     try {
-      const value = await parseOutput(entry.id, command, await command.execute(input, ctx))
-      return { command: entry.id, value }
+      const { value, content } = await settleOutput(entry.id, command, await command.execute(input, ctx))
+      return { command: entry.id, value, ...(content ? { content } : {}) }
     } catch (error) {
       await reportCommandError(error, entry.id, options, ctx.signal)
       throw error
@@ -322,6 +325,13 @@ export async function parseInput(entry: RegisteredCommand, rawInput: unknown): P
  * output 이 있으면 반환값 safeParse (모든 어댑터 · 노출 방식, §12.2). 결과 = 파싱된 값 (outputSchema 와 같은 모양).
  * 실패 = OutputValidationError (핸들러 예외와 같이 EXECUTION_ERROR · onCommandError 보고). 던진 오류는 검증하지 않는다
  */
+/** execute 반환값 → 값 · 콘텐츠 (spec §4 결과 콘텐츠). output 검증 = 값만 */
+async function settleOutput(id: string, command: Command, raw: unknown): Promise<{ value: unknown; content?: ContentBlock[] }> {
+  const { value, content } = splitResult(raw)
+  const parsed = await parseOutput(id, command, value)
+  return content ? { value: parsed, content } : { value: parsed }
+}
+
 async function parseOutput(id: string, command: Command, value: unknown): Promise<unknown> {
   if (!command.output) return value
   const result = await command.output.safeParseAsync(value)

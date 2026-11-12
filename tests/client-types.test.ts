@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { z } from "zod"
-import { buildProject, defineCommand, loadRegistry, renderTypes, runCli, startMcpHttpServer, writeTypes, type CliIo } from "@obov/mext"
+import { buildProject, defineCommand, image, loadRegistry, renderTypes, runCli, startMcpHttpServer, withContent, writeTypes, type CliIo } from "@obov/mext"
 import { createClient, type CommandTypes, type Jsonify, type MextClient } from "@obov/mext/client"
 import type { Commands } from "./fixtures/client/mext.gen.ts"
 
@@ -52,6 +52,16 @@ const inline = defineCommand({
 })
 expectType<Equal<CommandTypes<typeof inline>["output"], { value: string }>>()
 expectType<Equal<CommandTypes<typeof inline>["input"], { n: unknown }>>()
+
+// 결과 콘텐츠 (mext.md §4): withContent = 값 타입, 콘텐츠만 = null
+const withChart = defineCommand({
+  description: "x",
+  input: z.object({}),
+  execute: async () => withContent({ id: "c1", at: new Date() }, [image(new Uint8Array([1]), "image/png")]),
+})
+expectType<Equal<CommandTypes<typeof withChart>["output"], { id: string; at: string }>>()
+const chartOnly = defineCommand({ description: "x", input: z.object({}), execute: () => image(new Uint8Array([1]), "image/png") })
+expectType<Equal<CommandTypes<typeof chartOnly>["output"], null>>()
 
 /** createClient<Commands> 의 call 타입. 호출하지 않는다 (타입 검사만) */
 export async function typedCalls(client: MextClient<Commands>): Promise<void> {

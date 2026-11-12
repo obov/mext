@@ -140,7 +140,7 @@ aliases                선택. 별칭
 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
 핸들러 반환값은 어댑터 공통. 표시 형식만 어댑터가 정한다.
 
-결과 콘텐츠 (이미지 · 오디오 · 자원 링크). 미구현: 이 블록 전체
+결과 콘텐츠 (이미지 · 오디오 · 자원 링크)
 
 ```ts
 import { image, resourceLink, withContent } from "@obov/mext"
@@ -158,7 +158,8 @@ execute: async ({ id }) => withContent({ id, width: 800 }, [                 // 
                 형식 오류 (빈 data · base64 아님 · mimeType · uri) = TypeError (핸들러 버그 = EXECUTION_ERROR)
 반환            콘텐츠 하나 = 값 없음 · withContent(value, [콘텐츠…]) = 값 + 콘텐츠 (빈 목록 = 값만). 그 외 반환값 = 지금과 같다
                 값 안에 넣은 콘텐츠 = 콘텐츠가 아니라 값의 일부 (JSON = MCP 블록 모양 { type, data, mimeType })
-MCP             content = 값 text (값이 있을 때) + 콘텐츠 블록 (image · audio · resource_link, 반환 순서). structuredContent = 값 (없으면 null)
+MCP             content = 값 text + 콘텐츠 블록 (image · audio · resource_link, 반환 순서). structuredContent = 값
+                콘텐츠만 = 블록만 · structuredContent 없음 (받는 쪽 CLI --json · 타입 client = null)
                 HTTP · stdio · task 완료 결과 (tasks/get) 같다
 output 스키마    값만 검증 (콘텐츠 제외). 콘텐츠만 반환 + output 선언 = undefined 를 검증 (실패 = EXECUTION_ERROR)
 감사            audit.target · summary 의 result = 값. 콘텐츠는 이벤트에 없다

@@ -1,5 +1,6 @@
 import type * as z from "zod"
 import type { Command, InputSchema } from "../command.ts"
+import type { ContentBlock, ResultValue } from "../content.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import type { InputRequestObject } from "../remote/client.ts"
 
@@ -26,11 +27,12 @@ export type CommandMap<C> = { [K in keyof C]: CommandShape }
 
 /**
  * defineCommand 결과의 타입 → { input, output } (specs/client.md §3).
- * input = z.input<input 스키마>. output = output 스키마가 있으면 z.output, 없으면 execute 반환 타입. 둘 다 JSON 으로 전송된 모양
+ * input = z.input<input 스키마>. output = output 스키마가 있으면 z.output, 없으면 execute 반환 타입. 둘 다 JSON 으로 전송된 모양.
+ * 결과 콘텐츠 (mext.md §4) = withContent 의 값 타입, 콘텐츠만 = null (콘텐츠는 CallOptions.onContent)
  */
 export type CommandTypes<T> =
   T extends Command<infer I extends InputSchema, infer R, infer O extends z.ZodType>
-    ? { input: z.input<I>; output: Jsonify<z.ZodType extends O ? Awaited<R> : z.output<O>> }
+    ? { input: z.input<I>; output: Jsonify<z.ZodType extends O ? ResultValue<Awaited<R>> : z.output<O>> }
     : never
 
 export type InputOf<C extends CommandMap<C>, K extends keyof C> = C[K]["input"]
@@ -147,6 +149,8 @@ export interface CallOptions extends RequestOptions {
   confirmed?: boolean
   /** task 로 실행될 때 (mext.md §12.6): 생성 · 상태 변화마다 */
   onTask?: (task: TaskStatus) => void
+  /** 결과 콘텐츠 (mext.md §4): 값 외 MCP 블록 (image · audio · resource_link). 있을 때 1회, call 이 값을 돌려주기 전 */
+  onContent?: (content: ContentBlock[]) => void
 }
 
 /* 목록 · 스키마 */

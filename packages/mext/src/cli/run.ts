@@ -27,6 +27,7 @@ import {
   type CliErrorFormatter,
 } from "./output.ts"
 import { remoteTarget, runRemoteCommand } from "./remote.ts"
+import { saveContent } from "./media.ts"
 
 export const RUN_PROG = "mext run"
 
@@ -180,6 +181,10 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
       })
       if (controller.signal.aborted) throw new CliInterrupted()
       io.stdout.write(json ? formatJson(result.value) : formatResult(result.value))
+      // 결과 콘텐츠 (spec §4) = 파일 저장 + stderr 줄. 폴더 = <BIN>_MEDIA_DIR (mext run = MEXT_MEDIA_DIR)
+      if (result.content) {
+        saveContent(result.content, { command: entry.id, bin: source.prog.split(" ")[0]!, env: io.env, cwd: io.cwd, stderr: io.stderr })
+      }
       return EXIT.ok
     } catch (error) {
       if (controller.signal.aborted) throw new CliInterrupted()

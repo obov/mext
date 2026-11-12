@@ -22,6 +22,7 @@ import { isExpired, OAuthFlowError, refreshCredentials } from "../remote/oauth.t
 import { cliSpecFromJsonSchema, coerceValue, defineCliSpec, parseArgs } from "../cli/args.ts"
 import { cliPath, renderHelp } from "../cli/help.ts"
 import { askUrl } from "../cli/ask-url.ts"
+import { saveContent } from "../cli/media.ts"
 import { createLineReader, readAll, type CliIo, type LineReader } from "../cli/io.ts"
 import {
   CliInterrupted,
@@ -223,6 +224,8 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
     if (result.isError === true) throw toolError(result, ctx)
     const value = result.structuredContent === undefined ? textValue(result) : result.structuredContent
     io.stdout.write(json ? formatJson(value) : formatResult(value))
+    // 결과 콘텐츠 (spec §4): image · audio · resource_link 블록 = 로컬 실행과 같은 저장 · stderr 줄
+    saveContent(result.content ?? [], { command: entry.id, bin: options.bin, env: io.env, cwd: io.cwd, stderr: io.stderr })
     return EXIT.ok
   } catch (error) {
     if (session) ctx.auth = session.auth

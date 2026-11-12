@@ -32,3 +32,4 @@ export type {
 } from "./types.ts"
 export type { ToolExposure } from "../mcp/dispatch.ts"
 export type { Help } from "../mcp/help.ts"
+export type { AudioContent, ContentBlock, ImageContent, ResourceLinkContent } from "../content.ts"

@@ -16,6 +16,17 @@ export type {
   TaskOptions,
   UrlRequest,
 } from "./command.ts"
+export { audio, image, isContent, isContentResult, resourceLink, splitResult, withContent } from "./content.ts"
+export type {
+  AudioContent,
+  BinaryData,
+  Content,
+  ContentBlock,
+  ContentResult,
+  ImageContent,
+  ResourceLinkContent,
+  ResultValue,
+} from "./content.ts"
 export {
   collectResources,
   collectResourceSet,
