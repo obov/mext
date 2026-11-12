@@ -2047,9 +2047,9 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
     assert.ok(audit.some((e) => e.command === "todos.toggle" && e.outcome === "denied" && e.error?.code === "PERMISSION_DENIED"))
   })
 
-  test("mext build → mext start: 도구 · UI 자원 · 호출 결과 = mext dev", async () => {
+  test("mext build → mext start: 도구 · UI 자원 · 호출 결과 = mext dev. TODO_DEMO_ANON=1 = 토큰 없는 요청도 host 주체 (기본 = 목록만)", async () => {
     const built = await buildCopy(TODO)
-    const start = await startHttp(built, { TODO_LOG_DIR: join(tmp, "todo-start-logs") }, "start")
+    const start = await startHttp(built, { TODO_LOG_DIR: join(tmp, "todo-start-logs"), TODO_DEMO_ANON: "1" }, "start")
     try {
       const requests: [string, Record<string, unknown>][] = [
         ["tools/list", {}],
@@ -2063,6 +2063,15 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
       }
       const listed = (await rpc(start.url, "tools/call", { name: "todos.list", arguments: {} }, viewer)).result.structuredContent
       assert.deepEqual(listed.items.map((t: any) => t.text), ["Open the todo view", "Check an item in the view"])
+      // 익명 쓰기 모드 (시험 전용): 토큰 없음 = host 주체 (todos:write, 행위자 미지정 = 승인은 확인 요청)
+      const anon = { capabilities: { ...UI_CLIENT, elicitation: {} } }
+      const added = (await rpc(start.url, "tools/call", { name: "todos.add", arguments: { text: "anon" } }, anon)).result.structuredContent
+      assert.equal(added.added.text, "anon")
+      assert.ok((await rpc(start.url, "tools/call", { name: "todos.list", arguments: {} }, host)).result.structuredContent.items.some((t: any) => t.id === added.added.id))
+      assert.equal((await rpc(start.url, "tools/call", { name: "todos.clear-done", arguments: {} }, anon)).result.resultType, "input_required")
+      // 기본 (mext dev, 스위치 없음) = anonymous: 목록만
+      const denied = errorOf((await rpc(http.url, "tools/call", { name: "todos.add", arguments: { text: "anon" } }, anon)).result)
+      assert.equal(denied.code, "PERMISSION_DENIED")
     } finally {
       await start.child.kill()
     }
