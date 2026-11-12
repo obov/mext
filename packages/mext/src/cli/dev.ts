@@ -6,6 +6,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "
 import { Writable } from "node:stream"
 import { fileURLToPath } from "node:url"
 import {
+  APP_CLOSE_TIMEOUT_MS,
   CONFIG_FILE,
   loadConfig,
   mcpStdioDeclarations,
@@ -13,6 +14,7 @@ import {
   resolveLocalPrincipal,
   resolvePromptsDir,
   resolveResourcesDir,
+  startApp,
 } from "../config.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "../mcp/constants.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
@@ -120,11 +122,13 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
       warn: (line) => void io.stderr.write(`${prog}: ${line}\n`),
     })
     const principal = await resolveLocalPrincipal(config, "stdio")
+    // onStart (§10) = stdin 읽기 전. onClose = 연결 cleanup 후
+    const started = await startApp(config, "stdio", (error) => void io.stderr.write(`${prog}: ${error instanceof Error ? error.message : String(error)}\n`))
     const server = serveMcpStdio({
       registry: withViews(registry, views),
       instrumentation,
       principal,
-      ...(config.app ? { app: config.app } : {}),
+      ...(started.app ? { app: started.app } : {}),
       ...(config.tools ? { tools: config.tools } : {}),
       ...mcpStdioDeclarations(config),
       stdin: io.stdin,
@@ -137,6 +141,7 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
     // SIGTERM (MCP 클라이언트 종료) = close → cleanup 후 exit 0. 실제 프로세스 stdio 일 때만
     if (redirect) process.once("SIGTERM", onAbort)
     await server.closed
+    await started.close()
     io.signal?.removeEventListener("abort", onAbort)
     if (redirect) process.off("SIGTERM", onAbort)
     return io.signal?.aborted ? EXIT.interrupted : EXIT.ok
@@ -406,9 +411,10 @@ class DevSupervisor {
     if (child.port !== undefined && child.proc.connected) {
       child.proc.send({ type: "shutdown" } satisfies DevParentMessage, () => {})
     } else child.proc.kill("SIGTERM")
+    // 대기 = 정리 3초 + onClose 상한 (§10)
     setTimeout(() => {
       if (child.proc.exitCode === null && child.proc.signalCode === null) child.proc.kill("SIGKILL")
-    }, 3_000).unref()
+    }, 3_000 + APP_CLOSE_TIMEOUT_MS).unref()
   }
 
   /* -------------------------------------------------------------- 요청 중계 */

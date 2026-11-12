@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { COMMAND, isCommand, type Command } from "./command.ts"
-import { httpServerOptions, mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, resolveSecret, SECRET_ENV, type MextConfig } from "./config.ts"
+import { httpServerOptions, mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, resolveSecret, SECRET_ENV, startApp, type MextConfig, type StartedApp } from "./config.ts"
 import { loadInstrumentation, type Instrumentation } from "./instrumentation.ts"
 import { MANIFEST_SCHEMA_VERSION, type BuildManifest, type BuildManifestCommand } from "./manifest.ts"
 import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
@@ -84,16 +84,21 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
   // stdio: 사용자 코드 import 전부터 그 외 stdout 쓰기를 stderr 로 (mext dev --stdio 와 같음)
   const redirect = args.stdio ? redirectStdout() : undefined
   const { signal, dispose } = options.signal ? { signal: options.signal, dispose: () => {} } : processSignal()
+  let started: StartedApp | undefined
+  const report = (error: unknown): void => void stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`)
   try {
     const build = await loadBuild(dir)
     const onerror = (error: Error): void => void stderr.write(`mcp: ${error.message}\n`)
     if (args.stdio) {
+      const principal = await resolveLocalPrincipal(build.config, "stdio")
+      // onStart (§10) = stdin 읽기 전. onClose = 연결 cleanup 후
+      started = await startApp(build.config, "stdio", report)
       const server = serveMcpStdio({
         registry: build.registry,
         instrumentation: build.instrumentation,
         manifestHash: build.manifest.manifestHash,
-        principal: await resolveLocalPrincipal(build.config, "stdio"),
-        ...(build.config.app ? { app: build.config.app } : {}),
+        principal,
+        ...(started.app ? { app: started.app } : {}),
         ...(build.config.tools ? { tools: build.config.tools } : {}),
         ...mcpStdioDeclarations(build.config, env),
         stdout: redirect!.wire,
@@ -103,6 +108,7 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
       if (signal.aborted) onAbort()
       signal.addEventListener("abort", onAbort, { once: true })
       await server.closed
+      await started.close()
       return 0
     }
     const port = args.port ?? envPort(env.PORT) ?? build.config.server?.port ?? DEFAULT_PORT
@@ -115,15 +121,19 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
     }
     const metaWarned = metaWarning(build.config.meta, http.auth !== undefined || (typeof build.config.api === "object" && build.config.api.auth !== undefined))
     if (metaWarned) stderr.write(metaWarned)
-    const server = await startMcpHttpServer({ ...http, server: { ...http.server, host, port } })
+    // onStart (§10) = listen 전
+    started = await startApp(build.config, "http", report)
+    const server = await startMcpHttpServer({ ...withApp(http, started), server: { ...http.server, host, port } })
     stderr.write(`MCP server (Streamable HTTP) listening on ${server.url} (buildId ${build.manifest.buildId})\n`)
     await new Promise<void>((done) => {
       if (signal.aborted) return done()
       signal.addEventListener("abort", () => done(), { once: true })
     })
     await server.close()
+    await started.close()
     return 0
   } catch (error) {
+    await started?.close()
     // 시작 실패 = stdout 원복 (stdio 서버를 띄우기 전)
     redirect?.restore()
     stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -145,7 +155,11 @@ export function createFetchHandler(dir: string | URL, options: LoadBuildOptions 
   let pending: Promise<McpFetchHandler> | undefined
   const init = (): Promise<McpFetchHandler> =>
     (pending ??= loadBuild(base, options)
-      .then((build) => createMcpFetchHandler({ ...httpOptions(build, onerror), taskExecution: "waitUntil" }))
+      .then(async (build) => {
+        // onStart (§10) = 초기화 안 (실패 = 이 요청 500, 다음 요청에서 재시도). onClose 없음 (플랫폼 종료 신호 없음)
+        const started = await startApp(build.config, "http", (error) => onerror(error instanceof Error ? error : new Error(String(error))))
+        return createMcpFetchHandler({ ...withApp(httpOptions(build, onerror), started), taskExecution: "waitUntil" })
+      })
       .catch((error: unknown) => {
         pending = undefined
         throw error
@@ -400,6 +414,12 @@ function metadataCommand(c: BuildManifestCommand): Command {
     ...(c.deprecated !== undefined ? { deprecated: Object.freeze({ ...c.deprecated }) } : {}),
     execute: notLoaded,
   })
+}
+
+/** startApp 결과의 app 으로 교체 (hook 없음 = config.app 그대로) */
+function withApp(options: McpHttpOptions, started: StartedApp): McpHttpOptions {
+  const { app: _app, ...rest } = options
+  return started.app ? { ...rest, app: started.app } : rest
 }
 
 function httpOptions(

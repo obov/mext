@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { relative, resolve } from "node:path"
 import type { AuditEvent } from "../audit.ts"
-import { httpServerOptions, loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
+import { httpServerOptions, loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir, startApp } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
@@ -108,10 +108,12 @@ async function main(): Promise<void> {
   const meta = sourceMeta(cwd, config, process.env, true)
   const metaWarned = metaWarning(config.meta, config.auth !== undefined || resolveApi(config.api)?.auth !== undefined)
   if (metaWarned) process.stderr.write(metaWarned)
+  // onStart (§10) = ready 전 (실패 = 로드 오류). onClose = shutdown 의 서버 정리 후
+  const started = await startApp(config, "http", (error) => void process.stderr.write(`mext dev: ${error instanceof Error ? error.message : String(error)}\n`))
   const listener = createMcpHttpHandler({
     registry: tapped.registry,
     instrumentation,
-    ...(config.app ? { app: config.app } : {}),
+    ...(started.app ? { app: started.app } : {}),
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
@@ -127,20 +129,28 @@ async function main(): Promise<void> {
     onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
   })
   const server = createServer(listener)
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject)
-      resolve()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject)
+        resolve()
+      })
     })
-  })
+  } catch (error) {
+    await started.close()
+    throw error
+  }
   process.on("message", (message: DevParentMessage) => {
     if (message?.type === "retire") void listener.closeSubscriptions()
     if (message?.type !== "shutdown") return
-    void listener.close().finally(() => {
+    void (async () => {
+      await listener.close().catch(() => {})
       server.closeAllConnections()
-      server.close(() => process.exit(0))
-    })
+      await new Promise<void>((done) => server.close(() => done()))
+      await started.close()
+      process.exit(0)
+    })()
   })
   await send({ type: "ready", port: (server.address() as AddressInfo).port, commands: registry.commands.size })
 }

@@ -866,6 +866,48 @@ help · tools/list · UNKNOWN_COMMAND · 권한 거부는 manifest 만으로 응
 handler.js 초기화 (manifest 검증 · instrumentation register · config) = 첫 요청에서 1회. 실패 = 500 + JSON-RPC 오류, 다음 요청에서 재시도.
 manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.
 
+app 시작 · 종료 hook. `mext.config.ts` 의 `onStart` · `onClose`
+
+```ts
+export default defineConfig({
+  app: () => ({ db: createPool(), queue: createQueue() }),
+  onStart: async (app, { transport }) => {                  // 요청을 받기 전
+    await app.db.migrate()
+    if (transport !== "local") app.queue.start()             // 서버만 (CLI 실행 제외)
+  },
+  onClose: async (app) => { await app.queue.stop(); await app.db.end() },   // 종료 신호 뒤, 서버 정리 후
+})
+```
+
+```text
+없음            지금 동작. ctx.app = 첫 요청에서 app() 1회 (실패 = 그 요청 실패, 다음 요청에서 재시도)
+있음            onStart · onClose 중 하나라도 있으면 app 을 시작 시 만든다: app() → onStart(app, info) → 요청 수신.
+                ctx.app = 그 인스턴스 (명령어 · 자원 · 프롬프트 · route · HTTP API 공유). app 없음 = {}
+info            { transport }: "http" (mext dev · serve · start · server.js · handler.js) · "stdio" (--stdio · <bin> mcp serve) ·
+                "local" (mext run · 로컬 bin · 코드로 조립한 CLI). onClose 도 같은 값
+onStart 실패    app() · onStart 예외 = 시작 실패 (아래 표). onClose 호출 없음
+onClose         onStart 가 끝난 프로세스 · 실행에서 끝나기 전 1회. 서버 정리 (진행 중 요청 · task · listen 스트림) 뒤.
+                시작 뒤 단계 (listen 등) 실패로 끝날 때도 호출. 상한 5초 (넘으면 stderr 보고 후 종료 진행)
+                예외 = stderr 보고. exit code 불변
+형식 검사       onStart · onClose = 함수. 그 외 = 설정 오류
+```
+
+```text
+                         onStart 시점                         onStart 실패                         onClose 시점
+mext serve · mext start  로드 후 listen 전                    시작 실패 (stderr, exit 1)            SIGINT · SIGTERM → 서버 close 후
+  (HTTP · server.js)
+--stdio (dev · serve ·   로드 후 stdin 읽기 전                 시작 실패 (stderr, exit 1)            stdin EOF · SIGINT · SIGTERM → 연결 cleanup (mcp.onConnect) 후
+  start · <bin> mcp serve)
+mext dev (HTTP)          서버 자식마다. 로드 후 ready 전       로드 오류 (이전 자식이 계속 처리,      자식 종료 (교체 · mext dev 종료) 때 진행 중 요청이 끝난 뒤
+                                                              없으면 요청 오류)
+                         교체 순서 = 새 자식 onStart → 요청 전환 → 이전 자식 onClose (두 인스턴스가 잠시 겹친다)
+                         감독 프로세스 비정상 종료 (IPC 끊김) = onClose 없이 종료. 자식 종료 대기 상한 = 3초 + onClose 5초
+handler.js               첫 요청의 초기화 안 (config 뒤)       그 요청 500, 다음 요청에서 재시도      호출 없음 (플랫폼 종료 신호 없음)
+                                                              (app 새로 생성)
+mext run · 로컬 bin ·    명령어 실행마다 app() 뒤 핸들러 전     실행 오류 (exit 1, cli.errors 적용)   핸들러 뒤 (성공 · 실패 · Ctrl-C 모두), 반환 전
+  코드로 조립한 CLI       help · 경로 · 입력 오류 = app 을 만들지 않아 hook 없음
+```
+
 ## 11. 관측
 
 `instrumentation.ts` (프로젝트 루트, 선택). Next.js `instrumentation.ts` 와 같은 역할.
