@@ -505,14 +505,13 @@ cli: {
 ```
 
 코드로 CLI 조립 = 도입 프로젝트가 자기 bin 에서 mext run (로컬) · 로컬 bin 과 같은 실행 코어를 부른다 (`@obov/mext`).
-미구현: 코드로 CLI 조립 (runLocalCommand · LocalRunSource · saveContent 공개)
 
 ```ts
 import { createRegistry, runLocalCommand } from "@obov/mext"
 
 process.exitCode = await runLocalCommand(process.argv.slice(2), {}, {
   prog: "pipint",
-  load: async () => ({ registry: createRegistry(commands), config }),   // config · instrumentation 선택
+  load: async () => ({ registry: createRegistry({ commands: [{ id: "chart.render", command: render }] }) }),   // + config · instrumentation (선택)
 })
 ```
 

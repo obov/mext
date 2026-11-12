@@ -14,7 +14,7 @@ import { loadRegistry } from "../scan.ts"
 import { analyzeInput, assertCliConvertible, coerceValue, defineCliSpec, parseArgs } from "./args.ts"
 import { askUrl } from "./ask-url.ts"
 import { cliPath, renderHelp } from "./help.ts"
-import { createLineReader, readAll, type CliIo, type LineReader } from "./io.ts"
+import { createLineReader, readAll, resolveIo, type CliIo, type LineReader } from "./io.ts"
 import {
   CliInterrupted,
   emitError,
@@ -34,13 +34,16 @@ export const RUN_PROG = "mext run"
 
 /** 로컬 실행에 필요한 것: 계측 · 설정 · Registry (+ cli.errors formatter) */
 export interface LocalRunLoaded {
-  instrumentation: Instrumentation
-  config: MextConfig
+  /** 없음 = 계측 없음 */
+  instrumentation?: Instrumentation
+  /** 없음 = {} (localPrincipal · app · audit · approval 기본) */
+  config?: MextConfig
   registry: Registry
 }
 
 /**
- * 로컬 실행 코어의 입력. mext run = 소스 (commands/ · mext.config.ts), 로컬 bin = .mext/ 빌드 (start.ts runLocalBin)
+ * 로컬 실행 코어의 입력. mext run = 소스 (commands/ · mext.config.ts), 로컬 bin = .mext/ 빌드 (start.ts runLocalBin),
+ * 코드로 조립한 CLI = 도입 프로젝트 (spec §5 코드로 CLI 조립)
  */
 export interface LocalRunSource {
   /** help · 오류 안내의 명령 이름 ("mext run" · "<bin>") */
@@ -79,9 +82,11 @@ export async function runCommand(argv: readonly string[], io: CliIo): Promise<nu
 }
 
 /**
- * 로컬 실행 코어 (mext run · 로컬 bin 공통). argv = 명령 경로 · 플래그 (help [target] 포함). 반환 = exit code
+ * 로컬 실행 코어 (mext run · 로컬 bin · 코드로 조립한 CLI 공통). argv = 명령 경로 · 플래그 (help [target] 포함).
+ * io 의 없는 항목 = process. 반환 = exit code (프로세스 종료 · SIGINT 연결은 호출자)
  */
-export async function runLocalCommand(argv: readonly string[], io: CliIo, source: LocalRunSource): Promise<number> {
+export async function runLocalCommand(argv: readonly string[], partialIo: Partial<CliIo>, source: LocalRunSource): Promise<number> {
+  const io = resolveIo(partialIo)
   const prog = source.prog
   const lead = { json: false, yes: false, help: false }
   let i = 0
@@ -103,7 +108,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
   let formatter: CliErrorFormatter | undefined
   try {
     const loaded = await source.load((f) => (formatter = f))
-    const { instrumentation, config } = loaded
+    const { instrumentation, config = {} } = loaded
     // expose (§4): 로컬 주체의 표면 (기본 cli) 에서 숨긴 명령어 = 없는 명령어 (help · 경로 해석 · suggested).
     // expose 가 없으면 주체를 미리 만들지 않는다 (help 경로가 localPrincipal 을 부르지 않던 동작 유지)
     let principal = hasExposure(loaded.registry) ? await resolveLocalPrincipal(config, "cli") : undefined
@@ -177,7 +182,7 @@ export async function runLocalCommand(argv: readonly string[], io: CliIo, source
         progress: (update) => io.stderr.write(formatProgress(update)),
         ask: askHandler(io, lines, yes, json, controller.signal),
         app,
-        instrumentation,
+        ...(instrumentation ? { instrumentation } : {}),
         transport: "local",
         ...(config.audit ? { audit: config.audit } : {}),
         ...(config.approval ? { approval: config.approval } : {}),

@@ -98,6 +98,13 @@ test("dist: @obov/mext/action · @obov/mext/react (specs/http.md §12)", async (
   assert.deepEqual(loaded["@obov/mext/react"]!.exports, ["useAction"])
 })
 
+test("dist: @obov/mext 의 코드로 CLI 조립 export (runLocalCommand · saveContent, specs/mext.md §5)", async () => {
+  await built
+  const script = "const m = await import('@obov/mext'); console.log(JSON.stringify([typeof m.runLocalCommand, typeof m.saveContent]))"
+  const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", script], { cwd: example, env: distEnv })
+  assert.deepEqual(JSON.parse(stdout), ["function", "function"])
+})
+
 test("dist: @obov/mext/inspect = dist/inspect/index.js. 기본 entry · mext bin 의 정적 import 그래프에 inspector 코드가 없다 (specs/inspector.md §1)", async () => {
   await built
   const script = [
