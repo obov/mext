@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import type { ManifestApi } from "./http/config.ts"
 import type { CommandDeprecation, CommandHttp } from "./http/definition.ts"
+import type { ManifestRelease } from "./http/meta.ts"
 import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
 import type { ManifestPrompt } from "./prompt.ts"
@@ -152,6 +153,8 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   api?: ManifestApi
   /** 변환 파일 (specs/http.md §7). 버전 · 명령어 순. 없으면 생략 */
   versions?: BuildManifestVersionFile[]
+  /** 배포 식별 (루트 메타, specs/http.md §9). meta 설정이 있을 때만. buildId 계산에 넣지 않는다 */
+  release?: ManifestRelease
 }
 
 /** .mext/manifest.json 의 변환 파일. 모듈은 그 버전 · 명령어를 처음 부를 때 import */

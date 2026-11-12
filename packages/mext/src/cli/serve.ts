@@ -16,7 +16,9 @@ import { startMcpHttpServer, type McpHttpServer } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { resolveApi } from "../http/config.ts"
+import { metaWarning } from "../http/meta.ts"
 import { openApiTitle } from "../http/openapi.ts"
+import { sourceMeta } from "../http/release.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
@@ -72,6 +74,9 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
         `warning: no secret (mext.config.ts secret or ${SECRET_ENV}). ctx.ask retries after the first answer fail across instances and restarts\n`,
       )
     }
+    const meta = sourceMeta(io.cwd, config, io.env, false)
+    const metaWarned = metaWarning(config.meta, config.auth !== undefined || resolveApi(config.api)?.auth !== undefined)
+    if (metaWarned) io.stderr.write(metaWarned)
     server = await startMcpHttpServer({
       registry,
       instrumentation,
@@ -84,6 +89,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       ...(config.api !== undefined
         ? { api: config.api, apiTitle: openApiTitle(io.cwd, resolveApi(config.api)!, config.mcp?.name), apiVersionFiles: versionFiles }
         : {}),
+      ...(meta ? { meta } : {}),
       ...mcpDeclarations(config, io.env),
       server: { ...httpServerOptions(config), host, port },
       onerror: (error) => void io.stderr.write(`mcp: ${error.message}\n`),

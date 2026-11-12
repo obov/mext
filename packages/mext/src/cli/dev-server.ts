@@ -13,7 +13,9 @@ import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { resolveApi } from "../http/config.ts"
+import { metaWarning } from "../http/meta.ts"
 import { openApiTitle } from "../http/openapi.ts"
+import { sourceMeta } from "../http/release.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
@@ -87,6 +89,9 @@ async function main(): Promise<void> {
   const tapped = tapAudit(registry, config.audit, (event) => {
     if (process.connected) process.send!({ type: "audit", event } satisfies DevChildMessage, undefined, {}, () => {})
   })
+  const meta = sourceMeta(cwd, config, process.env, true)
+  const metaWarned = metaWarning(config.meta, config.auth !== undefined || resolveApi(config.api)?.auth !== undefined)
+  if (metaWarned) process.stderr.write(metaWarned)
   const listener = createMcpHttpHandler({
     registry: tapped.registry,
     instrumentation,
@@ -99,6 +104,7 @@ async function main(): Promise<void> {
     ...(config.api !== undefined
       ? { api: config.api, apiTitle: openApiTitle(cwd, resolveApi(config.api)!, config.mcp?.name), apiVersionFiles: versionFiles }
       : {}),
+    ...(meta ? { meta } : {}),
     ...mcpDeclarations(config),
     audit: tapped.audit,
     server: httpServerOptions(config),

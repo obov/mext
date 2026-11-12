@@ -13,6 +13,7 @@ import { createLazyPromptSet, isPrompt, type PromptSet } from "./prompt.ts"
 import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.ts"
 import type { RouteEntry, RouteModule } from "./route.ts"
 import { mextVersion } from "./version.ts"
+import { metaWarning, serverMeta, type MetaOptions } from "./http/meta.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 import { isVersionDefinition, type VersionDefinition, type VersionFileEntry } from "./http/version.ts"
 
@@ -110,6 +111,8 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
         `warning: no secret (mext.config.ts secret or ${SECRET_ENV}). ctx.ask retries after the first answer fail across instances and restarts\n`,
       )
     }
+    const metaWarned = metaWarning(build.config.meta, http.auth !== undefined || (typeof build.config.api === "object" && build.config.api.auth !== undefined))
+    if (metaWarned) stderr.write(metaWarned)
     const server = await startMcpHttpServer({ ...http, server: { ...http.server, host, port } })
     stderr.write(`MCP server (Streamable HTTP) listening on ${server.url} (buildId ${build.manifest.buildId})\n`)
     await new Promise<void>((done) => {
@@ -398,10 +401,22 @@ function httpOptions(
     ...(config.api !== undefined ? { api: config.api } : {}),
     ...(build.apiDocuments ? { apiDocuments: build.apiDocuments, apiTitle: openApiDocTitle(build.apiDocuments, build.manifest) } : {}),
     ...(build.apiVersionFiles ? { apiVersionFiles: build.apiVersionFiles } : {}),
+    ...buildMeta(build, env),
     ...mcpDeclarations(config, env),
     server: httpServerOptions(config),
     onerror,
   }
+}
+
+/**
+ * 루트 메타 (specs/http.md §9) = manifest.release (mext build 가 쓴 값) + 실행 환경 (MEXT_ENV · NODE_ENV).
+ * release 없는 빌드 (meta 를 나중에 켬) = builtAt 없이 시작 시각
+ */
+function buildMeta(build: LoadedBuild, env: Record<string, string | undefined>): { meta?: MetaOptions } {
+  const access = build.config.meta
+  if (access !== "public" && access !== "auth") return {}
+  const release = build.manifest.release ?? { builtAt: `${new Date().toISOString().slice(0, 19)}Z` }
+  return { meta: { access, info: serverMeta(release, build.config.mcp?.name, env, false) } }
 }
 
 interface StartArgs {
