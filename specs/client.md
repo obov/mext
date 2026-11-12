@@ -313,3 +313,22 @@ OAuth 메타데이터  프록시 · TLS 뒤에서는 oauth.resource 를 공개 U
 미결:            Q1 값 전달 필요 여부 (지금 방법 = 읽기 1회 더) · Q2 전달 보장 (지금 = 최대 1회, 끊긴 동안 유실. Last-Event-ID 재전송 여부)
                  Q3 권한 단위 (topic scopes 로 충분한지, 레코드별 필터 필요한지) · Q4 이벤트 정의 위치 (resources/ 재사용 · events/ 신설)
 ```
+
+pipint 검토에서 나온 보완 (G6 ~ G8). 설계만, 구현 보류 (별도 지시 전까지).
+
+```text
+G6 값 담은 푸시   후보 1 의 값 계산 위치 = 구독자 쪽 hook. 발행자가 값을 싣지 않는다 (발행자는 구독자의 권한을 모른다)
+  (구독자 hook)  defineResource({ push: (uri, ctx) => 값 | undefined }) (선택). 갱신마다 구독 스트림 하나에 1회, ctx.principal = 그 구독자
+                 반환값 = notifications/resources/updated 의 _meta["dev.mext/value"]. undefined = 값 없이 알림만 (지금과 같다)
+                 예외 · 시간 초과 = 값 없이 알림 + onerror. 레코드별 권한 (Q3) = hook 이 구독자 기준으로 거른다
+                 client = onUpdate({ uri, value? }). push 가 없는 자원 = value 없음 → 지금처럼 다시 읽는다
+                 HTTP 모드 client.subscribe 는 없다 (http.md §11). 같은 정의를 후보 2 의 HTTP 스트림이 쓴다
+G7 요청 밖 발행   명령어 · route 의 ctx.resourceUpdated 밖 (백그라운드 작업 · 다른 프로세스 · 큐 소비자) 에서 갱신을 알리는 방법을 문서로 고정
+                 지금 동작 (0.7.1 코드 확인): 같은 프로세스 = ctx 없이 부를 공개 함수 없음. bus 가 있으면 채널 "mext:resource-updated" 에
+                 JSON { "uri": <uri> } 를 publish 하면 모든 인스턴스의 listen 스트림에 전달된다 (bus 없음 = 같은 프로세스 스트림만)
+                 제안 = @obov/mext 에서 resourceUpdated(state, uri) export (bus 채널 형식을 도입 프로젝트가 알 필요 없게).
+                 채널 이름 · 메시지 형식 = mext.md §12.5 에 공개 계약으로 적는다 (G6 의 값은 싣지 않는다: 값은 구독자 hook 이 만든다)
+G8 client.read    client.read(uri, options?) = resources/read 1회. 반환 = { contents: [{ uri, mimeType?, text? | blob? }] } (MCP 그대로)
+                 + json() 편의: mimeType application/json 의 text 를 JSON.parse. 없는 자원 · scopes 부족 = CallError (mext.md §12.3 오류의 data 본문)
+                 subscribe 의 onUpdate 뒤 다시 읽기용. MCP 모드 전용 (HTTP 모드 = 명령어로 읽는다)
+```
