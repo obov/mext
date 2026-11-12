@@ -7,6 +7,8 @@ import { CallError } from "../client/typed.ts"
 import type { CommandInfo, CommandList, InputAnswer, InputRequestInfo } from "../client/types.ts"
 import { VERSION } from "../version-constant.ts"
 import type { AgentClient } from "./agent.ts"
+import { isViewTool, readViewResource } from "./app.ts"
+import { startSandboxServer, type SandboxServer, type UiApps } from "./apps.ts"
 import { InspectUsageError, orderedBody, type ErrorBody, type Inspector, type InspectTarget } from "./inspector.ts"
 import { INSPECT_DIR } from "./profiles.ts"
 import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError, SCENARIOS_DIR, stepFromRecord } from "./scenario.ts"
@@ -14,7 +16,8 @@ import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError
 /**
  * 웹 UI 의 중계 서버 (specs/inspector.md §5). 페이지 하나 (ui.html) 와 /api 를 127.0.0.1 에서만 제공한다.
  * 브라우저는 대상 서버를 직접 호출하지 않는다: 호출은 이 프로세스의 Inspector 가 보낸다 (프로필의 토큰은 브라우저로 가지 않는다).
- * 보호 = Host 검사 (DNS rebinding) · Origin 검사 · 페이지에 심은 세션 토큰 헤더
+ * 보호 = Host 검사 (DNS rebinding) · Origin 검사 · 페이지에 심은 세션 토큰 헤더.
+ * 대상에 화면 명령어가 있으면 (apps) Apps 패널 스크립트 · sandbox 포트를 더한다 (specs/apps.md §10). 없으면 페이지 · 포트가 지금과 같다
  */
 
 export const UI_DEFAULT_PORT = 4747
@@ -37,6 +40,10 @@ export interface UiServerOptions {
   auditReason?: string
   /** 시나리오의 agent 단계가 지시할 에이전트 (§7). 없음 = agent 단계 실패 (AGENT_UNAVAILABLE). close 는 만든 쪽이 한다 */
   agent?: AgentClient
+  /** Apps 패널 (prepareApps). 없음 = 대상에 화면 명령어 없음 */
+  apps?: UiApps
+  /** sandbox 포트. 기본 = 페이지 포트 + 1 (페이지 포트 0 = 빈 포트) */
+  sandboxPort?: number
 }
 
 export interface UiServer {
@@ -45,6 +52,8 @@ export interface UiServer {
   port: number
   /** /api 요청의 X-Mext-Inspect 값 (페이지에 심는 값. 테스트용으로 노출) */
   token: string
+  /** Apps 패널이 켜졌을 때의 sandbox 출처 (http://127.0.0.1:<port>) */
+  sandbox?: { origin: string; port: number }
   close(): Promise<void>
 }
 
@@ -74,6 +83,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const streams = new Set<ServerResponse>()
   let callSeq = 0
   let port = 0
+  const apps = options.apps
+  let sandbox: SandboxServer | undefined
 
   const authorized = (req: IncomingMessage): boolean => {
     const header = req.headers[UI_TOKEN_HEADER]
@@ -119,7 +130,31 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         profiles: inspector.profiles(),
         audit: inspector.auditConnected ? { available: true } : { available: false, reason: options.auditReason ?? "No audit source is connected." },
         agent: options.agent ? { available: true, ...(options.agent.name !== undefined ? { name: options.agent.name } : {}) } : { available: false },
+        apps: !apps
+          ? { available: false, reason: "No view commands on this server (no tool in tools/list has _meta.ui)." }
+          : apps.available
+            ? { available: true, ...(apps.extAppsVersion !== undefined ? { extAppsVersion: apps.extAppsVersion } : {}) }
+            : { available: false, reason: apps.reason },
       })
+    },
+    "GET /api/apps/views": async (_req, res, url) => {
+      const profile = inspector.profile(url.searchParams.get("as") ?? undefined).name
+      try {
+        const tools = (await inspector.apps(profile).tools()).filter(isViewTool)
+        json(res, 200, { profile, ok: true, views: tools.map((tool) => ({ tool: tool.name, ...(tool._meta!.ui as Record<string, unknown>) })) })
+      } catch (error) {
+        json(res, 200, { profile, ok: false, error: listErrorBody(error) })
+      }
+    },
+    "GET /api/apps/resource": async (_req, res, url) => {
+      const profile = inspector.profile(url.searchParams.get("as") ?? undefined).name
+      let read
+      try {
+        read = await readViewResource(inspector.apps(profile), url.searchParams.get("uri") ?? "")
+      } catch (error) {
+        read = { errors: [listErrorBody(error).message] }
+      }
+      json(res, 200, { profile, ok: read.errors.length === 0, errors: read.errors, ...read.content, ...(read.html !== undefined ? { html: read.html } : {}) })
     },
     "GET /api/commands": async (_req, res, url) => {
       const out: ({ profile: string; ok: true; list: CommandList } | { profile: string; ok: false; error: ErrorBody })[] = []
@@ -305,15 +340,28 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     const url = new URL(req.url ?? "/", `http://${UI_HOST}:${port}`)
     if (url.pathname === "/" && (req.method === "GET" || req.method === "HEAD")) {
       const nonce = randomBytes(16).toString("base64")
+      // Apps 패널: sandbox 출처 = 페이지를 연 이름 (127.0.0.1 · localhost) 과 같은 이름
+      const frames = sandbox ? `http://${(req.headers.host ?? UI_HOST).replace(/:\d+$/, "")}:${sandbox.port}` : undefined
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
-        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; ${frames ? `frame-src ${frames}; ` : ""}base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         "referrer-policy": "no-referrer",
       })
-      res.end(req.method === "HEAD" ? undefined : page.replaceAll("__MEXT_INSPECT_NONCE__", nonce).replaceAll("__MEXT_INSPECT_TOKEN__", token))
+      let html = page.replaceAll("__MEXT_INSPECT_NONCE__", nonce).replaceAll("__MEXT_INSPECT_TOKEN__", token)
+      if (frames) {
+        const at = html.lastIndexOf("</body>")
+        html = `${html.slice(0, at)}<script type="module" nonce="${nonce}" src="/apps.js" data-mext-apps data-sandbox="${frames}"></script>\n${html.slice(at)}`
+      }
+      res.end(req.method === "HEAD" ? undefined : html)
+      return
+    }
+    if (url.pathname === "/apps.js" && req.method === "GET" && apps?.available && sandbox) {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" })
+      res.end(apps.script)
       return
     }
     if (!url.pathname.startsWith("/api/")) return json(res, 404, { code: "NOT_FOUND", message: "Not found." })
+    if (url.pathname.startsWith("/api/apps/") && !(apps?.available && sandbox)) return json(res, 404, { code: "NOT_FOUND", message: "Not found." })
     if (!authorized(req)) return json(res, 403, { code: "FORBIDDEN", message: "Forbidden." })
     const route = routes[`${req.method} ${url.pathname}`]
     if (!route) return json(res, 404, { code: "NOT_FOUND", message: "Not found." })
@@ -340,6 +388,15 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     })
   })
   port = (server.address() as AddressInfo).port
+  if (apps?.available) {
+    try {
+      sandbox = await startSandboxServer({ port: options.sandboxPort ?? (options.port === 0 ? 0 : port + 1), pagePort: port, host: UI_HOST })
+    } catch (error) {
+      server.closeAllConnections()
+      await new Promise<void>((done) => server.close(() => done()))
+      throw Object.assign(error as Error, { sandbox: true })
+    }
+  }
   const keepalive = setInterval(() => {
     for (const res of streams) res.write("\n")
   }, KEEPALIVE_MS)
@@ -349,8 +406,10 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     url: `http://${UI_HOST}:${port}/`,
     port,
     token,
+    ...(sandbox ? { sandbox: { origin: sandbox.origin, port: sandbox.port } } : {}),
     async close() {
       clearInterval(keepalive)
+      await sandbox?.close()
       for (const active of calls.values()) active.controller.abort(new Error("Cancelled."))
       server.closeAllConnections()
       await new Promise<void>((done) => server.close(() => done()))

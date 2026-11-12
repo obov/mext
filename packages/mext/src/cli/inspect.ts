@@ -19,6 +19,7 @@ import {
 } from "../inspect/inspector.ts"
 import { isAgentClient, type AgentClient, type AgentPluginContext } from "../inspect/agent.ts"
 import { checkApps } from "../inspect/app.ts"
+import { prepareApps } from "../inspect/apps.ts"
 import { resolveAudit } from "../inspect/audit.ts"
 import { startUiServer, UI_DEFAULT_PORT } from "../inspect/ui-server.ts"
 import { findProfile, INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, resolveProfile, type ProfileSet } from "../inspect/profiles.ts"
@@ -61,11 +62,12 @@ interface Flags {
   answers?: Answers
   save?: string
   port?: string
+  "sandbox-port"?: string
   agent?: string
   name?: string
 }
 
-const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "agent", "name"] as const
+const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "sandbox-port", "agent", "name"] as const
 const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail", "strict"] as const
 /** 하위 명령별로 받는 플래그 (공통 제외) */
 const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
@@ -74,7 +76,7 @@ const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
   call: ["confirmed", "decline", "raw", "answers", "save"],
   run: ["bail", "agent"],
   profiles: [],
-  ui: ["port", "agent"],
+  ui: ["port", "sandbox-port", "agent"],
   "mcp-config": ["name"],
   app: ["strict"],
 }
@@ -143,7 +145,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
         .map((s) => s.trim())
         .filter((s) => s !== "")
     } else if (name === "answers") flags.answers = parseAnswers(value)
-    else flags[name as "url" | "profiles" | "save" | "port" | "agent" | "name"] = value
+    else flags[name as "url" | "profiles" | "save" | "port" | "sandbox-port" | "agent" | "name"] = value
   }
   const [sub, ...args] = positionals
   if (sub === undefined || sub === "help") {
@@ -675,25 +677,50 @@ function stepLines(step: StepResult): string {
 async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io: CliIo): Promise<number> {
   const port = flags.port === undefined ? UI_DEFAULT_PORT : Number(flags.port)
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new UsageError("--port must be a port number (0 = any free port)")
+  const sandboxPort = flags["sandbox-port"] === undefined ? undefined : Number(flags["sandbox-port"])
+  if (sandboxPort !== undefined && (!Number.isInteger(sandboxPort) || sandboxPort < 0 || sandboxPort > 65_535)) {
+    throw new UsageError("--sandbox-port must be a port number (0 = any free port)")
+  }
   const audit = resolveAudit(target, io.cwd)
   const agent = flags.agent !== undefined ? await loadAgent(flags.agent, io) : undefined
   const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit.available ? { audit: audit.source } : {}) })
+  // MCP Apps (specs/apps.md §10): 대상에 화면 명령어가 있을 때만 패널 스크립트 · sandbox 포트
+  const apps = await prepareApps({ inspector, cwd: io.cwd })
   let server
   try {
-    server = await startUiServer({ inspector, target, cwd: io.cwd, port, ...(audit.available ? {} : { auditReason: audit.reason }), ...(agent ? { agent } : {}) })
+    server = await startUiServer({
+      inspector,
+      target,
+      cwd: io.cwd,
+      port,
+      ...(audit.available ? {} : { auditReason: audit.reason }),
+      ...(agent ? { agent } : {}),
+      ...(apps ? { apps } : {}),
+      ...(sandboxPort !== undefined ? { sandboxPort } : {}),
+    })
   } catch (error) {
     inspector.close()
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
-      io.stderr.write(`error: port ${port} is in use. Pass --port <n> (0 = any free port).\n`)
+      io.stderr.write(
+        (error as { sandbox?: boolean }).sandbox
+          ? `error: the sandbox port (${sandboxPort ?? port + 1}) is in use. Pass --sandbox-port <n> (0 = any free port).\n`
+          : `error: port ${port} is in use. Pass --port <n> (0 = any free port).\n`,
+      )
       return EXIT.error
     }
     throw error
   }
+  const appsLine = !apps
+    ? ""
+    : apps.available
+      ? `  apps    views render in a sandbox at ${server.sandbox!.origin}${apps.extAppsVersion !== undefined ? ` (@modelcontextprotocol/ext-apps ${apps.extAppsVersion})` : ""}\n`
+      : `  apps    off: ${apps.reason}\n`
   io.stderr.write(
     `${INSPECT_PROG}: ${server.url}\n` +
       `  target  ${targetLine(target)}\n` +
       `  audit   ${audit.available ? "streaming from mext dev" : "not available for this target"}\n` +
       (agent ? `  agent   ${agent.name ?? "connected on the first agent step"}\n` : "") +
+      appsLine +
       "Press Ctrl-C to stop.\n",
   )
   await new Promise<void>((done) => {
@@ -719,6 +746,7 @@ export function inspectHelp(): string {
     `  ${INSPECT_PROG} run [<scenario|folder>...]     Run scenario files (default: ${INSPECT_DIR}/scenarios)`,
     `  ${INSPECT_PROG} profiles                       List caller profiles (values are never printed)`,
     `  ${INSPECT_PROG} ui [--port <n>] [--agent <m>]  Web UI on http://127.0.0.1:${UI_DEFAULT_PORT} (calls go through this process)`,
+    "                                              MCP Apps views render in a sandbox on the next port (--sandbox-port <n>)",
     `  ${INSPECT_PROG} mcp-config --as <profile>      Print the mcp.toml entry that lets an agent (a Happy bot) use this server`,
     `  ${INSPECT_PROG} app [<id>] [--strict]          Check MCP Apps views: _meta.ui, UI resource read, csp, external URLs`,
     "",
