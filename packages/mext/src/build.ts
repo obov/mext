@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
 import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
 import { exposedRegistry } from "./expose.ts"
 import { manifestApi, resolveApi } from "./http/config.ts"
+import { openApiContext, openApiDocuments } from "./http/openapi.ts"
 import { httpPaths } from "./http/paths.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
 import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
@@ -285,6 +286,12 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     "server.js": SERVER_JS,
     "handler.js": HANDLER_JS,
   }
+  // OpenAPI (specs/http.md §5): 활성 버전마다 .mext/openapi/<ver>.json. mext start 가 그대로 제공
+  if (api) {
+    for (const doc of openApiDocuments(registry, api, http.table!, openApiContext(cwd, config, api)).values()) {
+      generated[`${OPENAPI_DIR}/${doc.version}.json`] = doc.json
+    }
+  }
   const localBin = local ? { bin: local.bin, version: local.version ?? projectVersion(cwd) ?? "0.0.0" } : undefined
   if (localBin) {
     generated[LOCAL_BIN_FILE] = localBinJs({ ...localBin, ...(local?.errors !== undefined ? { errors: `${LOCAL_BIN_ERRORS}.js` } : {}) })
@@ -297,7 +304,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
       })
     }
   }
-  for (const [file, content] of Object.entries(generated)) writeFileSync(join(outDir, file), content)
+  for (const [file, content] of Object.entries(generated)) {
+    mkdirSync(dirname(join(outDir, file)), { recursive: true })
+    writeFileSync(join(outDir, file), content)
+  }
   if (localBin) chmodSync(join(outDir, LOCAL_BIN_FILE), 0o755)
 
   // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전. 로컬 bin 이면 만들지 않는다
@@ -462,3 +472,6 @@ function buildIdOf(version: string, hash: string, output: readonly RolldownOutpu
 function toPosix(path: string): string {
   return path.split(sep).join("/")
 }
+
+/** .mext/ 안의 OpenAPI 문서 폴더 (specs/http.md §5) */
+export const OPENAPI_DIR = "openapi"

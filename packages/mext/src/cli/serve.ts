@@ -14,6 +14,8 @@ import { DEFAULT_HOST, DEFAULT_PORT } from "../mcp/constants.ts"
 import { startMcpHttpServer, type McpHttpServer } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
+import { resolveApi } from "../http/config.ts"
+import { openApiTitle } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
@@ -76,7 +78,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       ...(config.oauth ? { oauth: config.oauth } : {}),
       ...(config.routes ? { routeDefaults: config.routes } : {}),
       ...(routes.length > 0 ? { routes } : {}),
-      ...(config.api !== undefined ? { api: config.api } : {}),
+      ...(config.api !== undefined ? { api: config.api, apiTitle: openApiTitle(io.cwd, resolveApi(config.api)!, config.mcp?.name) } : {}),
       ...mcpDeclarations(config, io.env),
       server: { ...httpServerOptions(config), host, port },
       onerror: (error) => void io.stderr.write(`mcp: ${error.message}\n`),

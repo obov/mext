@@ -12,6 +12,8 @@ import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
+import { resolveApi } from "../http/config.ts"
+import { openApiTitle } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
@@ -89,7 +91,7 @@ async function main(): Promise<void> {
     ...(config.oauth ? { oauth: config.oauth } : {}),
     ...(config.routes ? { routeDefaults: config.routes } : {}),
     ...(routes.length > 0 ? { routes } : {}),
-    ...(config.api !== undefined ? { api: config.api } : {}),
+    ...(config.api !== undefined ? { api: config.api, apiTitle: openApiTitle(cwd, resolveApi(config.api)!, config.mcp?.name) } : {}),
     ...mcpDeclarations(config),
     audit: tapped.audit,
     server: httpServerOptions(config),

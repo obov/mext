@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: Mext-Contract 헤더 (§3.3) · §5 ~ §12 (OpenAPI · 버전 상태 헤더 · 410 · 변환 파일 · mext api · 메타 · 타입 · client HTTP 모드 · UI 코어) · deprecated 의 MCP · CLI 표시 (§6.2). 구현: §2 · §3 · §4 (current 버전 그대로 실행) · §13.
+미구현: §6 ~ §12 (버전 상태 헤더 · 410 · 변환 파일 · mext api · 메타 · 타입 · client HTTP 모드 · UI 코어) · deprecated 의 MCP · CLI 표시 (§6.2). 구현: §2 · §3 · §4 (current 버전 그대로 실행) · §5 · §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -328,27 +328,31 @@ operation       operationId = 명령어 ID · summary = description · tags = �
 응답            200 = outputSchema (output 없음 = {} : 아무 JSON). task 명령어도 200 (동기 실행, §4.5)
                 오류 = components 의 Error · InputRequired 참조. 공통 400 · 401 · 403 · 404 · 500,
                 428 = 승인 대상 · ctx.ask 를 쓸 수 있는 명령어 (판정 불가 = 전부), http.errors 의 상태 (code enum)
-보안            securitySchemes = bearer (http · bearer, auth 설정이 있을 때) · cookie (api.openapi.cookie = 쿠키 이름) ·
-                oauth2 (mext.md 의 oauth 설정이 있을 때 인가 서버)
+보안            securitySchemes = bearer (http · bearer, auth 설정이 있을 때) · cookie (api.openapi.cookie = 쿠키 이름)
+                oauth 설정 (mext.md) 이 있으면 bearer 의 description · x-mext-authorization-servers 에 인가 서버.
+                oauth2 flows 는 만들지 않는다 (인가 · 토큰 엔드포인트는 인가 서버 메타데이터에 있고 정적 문서에 없다)
                 operation security = readOnly · scopes 없는 명령어 = 인증 선택 ([{}] 포함), 그 외 = 필수
 확장            x-mext-command (ID) · x-mext-safety { readOnly, destructive } · x-mext-scopes · x-mext-approval ("required" | "conditional", 승인 대상만) ·
                 x-mext-task { ttlMs } · x-mext-since · x-mext-until · x-mext-action-path (§3.1 기본 경로) · 문서 루트 x-mext { mext, contract }
 범위            정적 문서 (요청자와 무관). 포함 = api.openapi.surfaces (기본 ["http"]) 중 하나에서라도 보이는 명령어 (expose)
                 authorize · needsApproval 조건식 = 함수라 문서에 없다 (x-mext-approval "conditional" 만)
 결정성          같은 입력 = 같은 바이트 (키 · 경로 순서 고정). mext build = .mext/openapi/<ver>.json, mext start 는 그 파일을 그대로 제공
-                계약 해시 = 문서 바이트의 sha256 (Mext-Contract 헤더 · 생성 스키마, §11)
+                계약 해시 = 루트 x-mext 를 뺀 문서의 압축 JSON sha256 hex (mext 버전만 바뀐 문서 = 같은 계약). Mext-Contract 헤더 · 생성 스키마 (§11)
+                서식 = 2칸 들여쓰기 + 끝 줄바꿈. 응답 Cache-Control: no-cache · Mext-Api-Version · Mext-Contract
 공개 범위       api.openapi.access = "public" (기본) | "auth". auth = anonymous 거부 (401). openapi.json · docs 같은 판정
                 기본 public 근거 = 문서는 이미 expose 로 거른 명령어만 싣고, authorize · 조건식은 문서에 없다
 ```
 
 ```text
 docs            GET {basePath}{api.docs} (기본 "/docs") = Scalar API Reference 화면 1장 (HTML)
-                스크립트 = CDN @scalar/api-reference (mext 가 고정한 버전 + integrity). 패키지 의존성 · 빌드 단계 없음
+                스크립트 = CDN @scalar/api-reference (mext 가 고정한 버전 + integrity, jsdelivr dist/browser/standalone.js). 패키지 의존성 · 빌드 단계 없음
                 문서 출처 = 활성 버전의 openapi.json 들 (버전 선택). retired 제외
-                외부 요청을 원하지 않음 = docs: false (openapi.json 은 그대로). Content-Security-Policy = 그 CDN · 같은 출처만
+                외부 요청을 원하지 않음 = docs: false (openapi.json 은 그대로). Content-Security-Policy = 그 CDN · 설정 인라인 스크립트 (sha256) · 같은 출처만.
+                기본 외부 글꼴 끔. GET · HEAD 외 = 405 (openapi.json 도 같다)
 mext openapi    mext openapi [--version <ver>] [--out <dir>] [--check]
                 --out 없음 = stdout (current 또는 --version). --out = <dir>/<ver>.json (활성 버전 전부)
-                --check = 쓰지 않고 비교. 다르거나 없으면 exit 1 (커밋한 문서가 최신인지, CI)
+                --check = 쓰지 않고 비교 (--out 필요). 다르거나 없으면 exit 1 (커밋한 문서가 최신인지, CI)
+                입력 = 소스 (commands/ · routes/ · mext.config.ts). info.title 기본 = api.openapi.title > mcp.name > package.json name
                 api 없음 = 오류 (HTTP API 가 꺼져 있다)
 ```
 
