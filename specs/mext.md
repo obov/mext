@@ -14,6 +14,7 @@ skills/                (선택. Registry 와 무관)
 ```
 
 기본은 stateless. 상태가 필요한 기능 (tasks · 자원 구독) 은 도입 프로젝트가 주입한 저장소로 켠다 (§12.1).
+사람이 쓰는 클라이언트용 버전 있는 HTTP API · OpenAPI · MCP 도구 호환 규칙 = specs/http.md (opt-in).
 
 ## 1. 용어
 
