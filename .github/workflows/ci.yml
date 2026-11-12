@@ -1,0 +1,19 @@
+# PR · 작업 브랜치 push = 검증 (verify.yml). main 은 release.yml 이 같은 검증을 release-please 전에 실행한다.
+# release-please 의 Release PR (GITHUB_TOKEN 이 만든 PR) 에서는 이 workflow 가 돌지 않는다 → 병합 후 release.yml 의 검증이 대신한다
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main, "release-please--**"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml

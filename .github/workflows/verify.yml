@@ -1,0 +1,70 @@
+# 검증 (재사용): ci.yml (PR · 작업 브랜치 push) · release.yml (main push, release-please 전) 이 같은 job 을 부른다.
+# Node 최소 (22.18) · 24 · 최신 = npm ci → build → check. Bun = test:bun. smoke = gnam verify · npm pack 설치 smoke · publish --dry-run
+name: verify
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.18.0", "24", "latest"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # 이전 release job 과 같은 환경 (bun 설치 상태에서 npm run check)
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: npm ci
+      # 예제 테스트의 로컬 bin (.mext/bin.js) 이 node_modules/@obov/mext/dist 를 import 한다. 새 checkout 에는 dist 가 없다
+      - run: npm run build
+      - run: npm run check
+
+  bun:
+    name: bun
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:bun
+
+  package:
+    name: package smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # gnam verify = 커밋 history
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx gnam verify
+      - run: node scripts/smoke-pack.mjs .
+      # 이미 배포된 버전 (main 의 다음 Release PR 전) = npm 11 의 publish --dry-run 이 거부하므로 pack --dry-run
+      - name: npm publish --dry-run
+        run: |
+          v=$(node -p "require('./packages/mext/package.json').version")
+          if npm view "@obov/mext@$v" version >/dev/null 2>&1; then
+            echo "@obov/mext@$v already published: npm pack --dry-run"
+            npm pack --dry-run -w packages/mext
+          else
+            npm publish --dry-run -w packages/mext --access public
+          fi
