@@ -148,9 +148,13 @@ export async function bundleUi(options: { entry: string; cwd: string; rolldown: 
   return { html: out, inputs: [...ctx.inputs].sort(), externals: [...ctx.externals] }
 }
 
-/** 외부 URL 중 csp.resourceDomains 밖 origin. origin 당 1줄 (호스트가 막는다, specs/apps.md §9) */
-export function uiExternalWarnings(externals: readonly string[], csp: UiCsp | undefined): string[] {
-  const allowed = csp?.resourceDomains ?? []
+/** 외부 URL 중 csp[key] (기본 resourceDomains) 밖 origin. origin 당 1줄 (호스트가 막는다, specs/apps.md §9) */
+export function uiExternalWarnings(
+  externals: readonly string[],
+  csp: UiCsp | undefined,
+  key: "resourceDomains" | "frameDomains" = "resourceDomains",
+): string[] {
+  const allowed = csp?.[key] ?? []
   const seen = new Set<string>()
   const warnings: string[] = []
   for (const raw of externals) {
@@ -162,9 +166,33 @@ export function uiExternalWarnings(externals: readonly string[], csp: UiCsp | un
     }
     if (seen.has(url.origin) || allowed.some((d) => originMatches(url, d))) continue
     seen.add(url.origin)
-    warnings.push(`${url.origin} is not in ui.csp.resourceDomains; hosts block ${raw}`)
+    warnings.push(`${url.origin} is not in ui.csp.${key}; hosts block ${raw}`)
   }
   return warnings
+}
+
+/**
+ * 완성된 HTML (서버가 준 UI 자원) 의 외부 URL (specs/apps.md §10.5 정적 점검). 번들과 같은 태그 · CSS 규칙 + iframe (frameDomains 대조).
+ * 읽을 수 없는 태그 = UiBundleError
+ */
+export function htmlExternals(html: string): { resources: string[]; frames: string[] } {
+  const resources = new Set<string>()
+  const frames = new Set<string>()
+  const add = (set: Set<string>, url: string | undefined): void => {
+    if (url !== undefined && isExternal(url)) set.add(url)
+  }
+  for (const tag of scanTags(html, "HTML")) {
+    const attr = (name: string): string | undefined => tag.attrs.find((a) => a.name === name)?.value
+    if (tag.name === "script") add(resources, attr("src"))
+    else if (tag.name === "iframe") add(frames, attr("src"))
+    else if (tag.name === "link") {
+      const rel = (attr("rel") ?? "").toLowerCase().split(/\s+/)
+      if (rel.includes("stylesheet") || rel.some((r) => r === "icon" || r.endsWith("-icon"))) add(resources, attr("href"))
+    } else if (tag.name === "style" && tag.content) {
+      for (const m of html.slice(tag.content.start, tag.content.end).matchAll(CSS_REF)) add(resources, m[2] ?? m[4] ?? m[7])
+    } else for (const name of MEDIA_ATTRS[tag.name] ?? []) add(resources, attr(name))
+  }
+  return { resources: [...resources], frames: [...frames] }
 }
 
 function originMatches(url: URL, allowed: string): boolean {

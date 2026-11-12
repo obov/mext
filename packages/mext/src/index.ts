@@ -144,6 +144,7 @@ export type { ApiConfig, ApiConfigObject, ApiOpenApiConfig, ApiVersionConfig, Ap
 export { commandHttpProblem, deprecationProblem, HTTP_METHODS, VERSION_NAME, versionNumber } from "./http/definition.ts"
 export type { CommandDeprecation, CommandHttp, HttpMethod } from "./http/definition.ts"
 export {
+  cspProblems,
   effectiveVisibility,
   isAppOnly,
   normalizeUi,
@@ -165,7 +166,7 @@ export {
   withViews,
 } from "./ui.ts"
 export type { CommandUi, UiCsp, UiPermission, UiProjectOptions, UiResourceEntry, UiViews, UiVisibility } from "./ui.ts"
-export { bundleUi, bundleUiViews, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
+export { bundleUi, bundleUiViews, htmlExternals, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
 export type { SourceUiViewsOptions, UiBundle, UiViewSet } from "./ui-bundle.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"
 export type { HttpPathEntry, HttpPathTable } from "./http/paths.ts"

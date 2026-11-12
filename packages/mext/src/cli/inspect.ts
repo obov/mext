@@ -18,9 +18,10 @@ import {
   type InspectTarget,
 } from "../inspect/inspector.ts"
 import { isAgentClient, type AgentClient, type AgentPluginContext } from "../inspect/agent.ts"
+import { checkApps } from "../inspect/app.ts"
 import { resolveAudit } from "../inspect/audit.ts"
 import { startUiServer, UI_DEFAULT_PORT } from "../inspect/ui-server.ts"
-import { findProfile, INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, type ProfileSet } from "../inspect/profiles.ts"
+import { findProfile, INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, resolveProfile, type ProfileSet } from "../inspect/profiles.ts"
 import {
   appendStep,
   listErrorBody,
@@ -42,7 +43,7 @@ import { EXIT, formatError, formatJson, formatProgress, formatResult } from "./o
 export const INSPECT_PROG = "mext inspect"
 
 /**
- * mext inspect <commands|show|call|run|profiles|ui> (specs/inspector.md §3 · §5).
+ * mext inspect <commands|show|call|run|profiles|ui|mcp-config|app> (specs/inspector.md §3 · §5, app = specs/apps.md §10.7).
  * 대상 = --url > MEXT_URL > 이 프로젝트의 mext dev. 호출자 = --as <프로필>[,<프로필>…] (inspect/profiles.json)
  */
 
@@ -56,6 +57,7 @@ interface Flags {
   decline: boolean
   raw: boolean
   bail: boolean
+  strict: boolean
   answers?: Answers
   save?: string
   port?: string
@@ -64,7 +66,7 @@ interface Flags {
 }
 
 const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "agent", "name"] as const
-const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail"] as const
+const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail", "strict"] as const
 /** 하위 명령별로 받는 플래그 (공통 제외) */
 const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
   commands: [],
@@ -74,6 +76,7 @@ const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
   profiles: [],
   ui: ["port", "agent"],
   "mcp-config": ["name"],
+  app: ["strict"],
 }
 const COMMON_FLAGS = ["url", "profiles", "as", "json"]
 
@@ -105,7 +108,7 @@ export async function inspectCommand(argv: readonly string[], io: CliIo): Promis
 }
 
 async function run(argv: readonly string[], io: CliIo): Promise<number> {
-  const flags: Flags = { json: false, help: false, confirmed: false, decline: false, raw: false, bail: false }
+  const flags: Flags = { json: false, help: false, confirmed: false, decline: false, raw: false, bail: false, strict: false }
   const given = new Set<string>()
   const positionals: string[] = []
   /** call 의 <id> 뒤 = 명령어 입력 (mext run 과 같은 플래그). inspect 플래그는 <id> 앞에 둔다 */
@@ -152,7 +155,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     return EXIT.ok
   }
   const allowed = SUBCOMMAND_FLAGS[sub]
-  if (!allowed) throw new UsageError(`unknown subcommand "${sub}" (commands · show · call · run · profiles · ui · mcp-config)`)
+  if (!allowed) throw new UsageError(`unknown subcommand "${sub}" (commands · show · call · run · profiles · ui · mcp-config · app)`)
   for (const name of given) {
     if (!COMMON_FLAGS.includes(name) && !allowed.includes(name)) throw new UsageError(`--${name} is not a flag of "${INSPECT_PROG} ${sub}"`)
   }
@@ -191,6 +194,11 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     case "call": {
       if (args.length !== 1) throw new UsageError(`usage: ${INSPECT_PROG} call [flags] <id> [input flags]`)
       return call(inspector, names, args[0]!, inputArgv, flags, io)
+    }
+    case "app": {
+      if (args.length > 1) throw new UsageError(`unexpected argument "${args[1]}"`)
+      if (names.length > 1) throw new UsageError("--as takes one profile for app")
+      return app(inspector, names[0]!, args[0], flags, io)
     }
     default: {
       if (flags.as && flags.as.length > 1) throw new UsageError("--as takes one profile for run (steps name their own profile with \"as\")")
@@ -293,6 +301,41 @@ function mcpConfig(target: InspectTarget, profiles: ProfileSet, flags: Flags, io
   ]
   io.stdout.write(`${lines.join("\n")}\n`)
   return EXIT.ok
+}
+
+/* app */
+
+/** 화면 명령어 점검 (specs/apps.md §10.7). 오류 = exit 1, 경고만 = 0 (--strict = 1) */
+async function app(inspector: Inspector, profile: string, tool: string | undefined, flags: Flags, io: CliIo): Promise<number> {
+  const { token, headers } = resolveProfile(inspector.profile(profile), io.env)
+  const report = await checkApps({ url: inspector.url, ...(token !== undefined ? { token } : {}), headers, ...(tool !== undefined ? { tool } : {}) })
+  const errors = report.views.reduce((n, v) => n + v.errors.length, 0)
+  const warnings = report.views.reduce((n, v) => n + v.warnings.length, 0)
+  const code = errors > 0 || (flags.strict && warnings > 0) ? EXIT.error : EXIT.ok
+  if (flags.json) {
+    io.stdout.write(formatJson({ url: inspector.url, profile, ok: code === EXIT.ok, errors, warnings, ...report }))
+    return code
+  }
+  const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`
+  /** 서버가 준 값 (문자열 아님 = JSON) */
+  const text = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value ?? null))
+  const lines = [`MCP Apps on ${inspector.url} as ${profile}`]
+  if (report.views.length === 0) lines.push("", "No view commands (no tool in tools/list has _meta.ui).")
+  for (const view of report.views) {
+    const resource = view.resource
+    const rows = [
+      ...(view.resourceUri !== undefined ? [["resourceUri", view.resourceUri]] : []),
+      ...(view.visibility !== undefined || view.resourceUri !== undefined ? [["visibility", view.visibility ? view.visibility.map(text).join(", ") : "model, app (default)"]] : []),
+      ...(resource ? [["resource", `${text(resource.mimeType)}, ${plural(resource.size, "byte")}`], ["_meta.ui", resource.meta ? JSON.stringify(resource.meta) : "-"]] : []),
+      ...view.warnings.map((w) => ["warning", w]),
+      ...view.errors.map((e) => ["error", e]),
+    ]
+    lines.push("", view.tool, ...table(rows).map((l) => `  ${l}`))
+  }
+  if (report.appOnly.length > 0) lines.push("", `App-only (hidden from the model): ${report.appOnly.join(", ")}`)
+  lines.push("", `${plural(report.views.length, "view command")}: ${plural(errors, "error")}, ${plural(warnings, "warning")}${flags.strict && warnings > 0 && errors === 0 ? " (--strict)" : ""}`)
+  io.stdout.write(`${lines.join("\n")}\n`)
+  return code
 }
 
 /* commands */
@@ -677,6 +720,7 @@ export function inspectHelp(): string {
     `  ${INSPECT_PROG} profiles                       List caller profiles (values are never printed)`,
     `  ${INSPECT_PROG} ui [--port <n>] [--agent <m>]  Web UI on http://127.0.0.1:${UI_DEFAULT_PORT} (calls go through this process)`,
     `  ${INSPECT_PROG} mcp-config --as <profile>      Print the mcp.toml entry that lets an agent (a Happy bot) use this server`,
+    `  ${INSPECT_PROG} app [<id>] [--strict]          Check MCP Apps views: _meta.ui, UI resource read, csp, external URLs`,
     "",
     "Server: --url <url>, or MEXT_URL, or the mext dev server running in this project.",
     `Profiles: ${INSPECT_DIR}/${PROFILES_FILE} names tokens and headers by environment variable, e.g.`,
@@ -708,6 +752,7 @@ export function inspectHelp(): string {
     ]).map((l) => `  ${l}`),
     "",
     "Exit code: 0 = every call succeeded / every scenario passed, 1 = an error result or a failed scenario, 2 = usage or file format error.",
+    "app: 1 = a view error (read failure, mimeType, URI); warnings alone = 0, or 1 with --strict.",
   ]
   return `${lines.join("\n")}\n`
 }

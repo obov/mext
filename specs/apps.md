@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §10. 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start).
+미구현: §10.1 ~ 10.6 (inspector 웹 UI). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.7 (mext inspect app).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -373,6 +373,10 @@ permissions       선언된 permissions 만 iframe allow 에 넣는다. 선언 �
 내용              화면 명령어마다 resourceUri · visibility · UI 자원 read 결과 (mimeType · 크기 · _meta.ui) · csp origin 형식 · 외부 URL 대조 (10.5 정적 점검)
                   화면 전용 명령어 목록. 렌더 · 화면발 호출은 하지 않는다
 exit code         0 = 문제 없음 · 1 = 오류 (read 실패 · mimeType · URI) · 경고만 = 0 (--strict = 1)
+요청              MCP Apps 를 선언한 클라이언트 (extensions["io.modelcontextprotocol/ui"].mimeTypes) 로 tools/list · resources/read 만
+대상              _meta.ui 가 있는 도구. 명령어 ID = 그 도구만 (없는 도구 · _meta.ui 없음 = 오류). 화면 전용 = visibility 에 model 없음
+경고              csp origin 형식 (§3 과 같은 규칙) · csp 밖 외부 URL: script · link · img 등 · style 안 @import · url() = resourceDomains,
+                  iframe = frameDomains (§9 와 같은 태그 규칙). visibility 값 · 읽을 수 없는 HTML
 ```
 
 ### 10.8 공식 Inspector · MCPJam 으로 먼저 검증

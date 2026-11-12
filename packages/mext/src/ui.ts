@@ -93,7 +93,8 @@ function entryProblems(entry: unknown): string[] {
   return []
 }
 
-function cspProblems(csp: unknown): string[] {
+/** csp 형식 문제 (키 · origin 형식). 빌드 (INVALID_UI) · mext inspect app (서버가 준 _meta.ui.csp) 이 같은 규칙 */
+export function cspProblems(csp: unknown): string[] {
   if (typeof csp !== "object" || csp === null || Array.isArray(csp)) return [`ui.csp must be an object ({ ${CSP_KEYS.join(", ")} })`]
   const c = csp as Record<string, unknown>
   const problems: string[] = []

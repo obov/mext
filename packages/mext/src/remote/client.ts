@@ -126,6 +126,8 @@ export interface RemoteClientOptions {
   token?: () => string | undefined | Promise<string | undefined>
   fetch?: typeof fetch
   clientInfo?: { name: string; version: string }
+  /** clientCapabilities.extensions 에 더할 확장 선언 (예: MCP Apps). 기본 = tasks 만 */
+  extensions?: Record<string, unknown>
 }
 
 /** tools/list 전체 페이지 + 첫 페이지의 캐시 힌트 (2026-07-28 ttlMs · cacheScope) */
@@ -157,6 +159,8 @@ export interface RemoteClient {
   listen(notifications: Record<string, unknown>, options?: RequestOptions): Promise<RemoteListen>
   listTools(options?: RequestOptions): Promise<RemoteTool[]>
   listToolsResult(options?: RequestOptions): Promise<ToolsListResult>
+  /** resources/read (Mcp-Name = uri) */
+  readResource(uri: string, options?: RequestOptions): Promise<Record<string, unknown>>
   callTool(tool: RemoteTool, args: Record<string, unknown>, options?: CallToolOptions): Promise<CallToolResult>
   /** tasks/get (Mcp-Name = taskId) */
   getTask(taskId: string, options?: RequestOptions): Promise<Record<string, unknown>>
@@ -169,6 +173,9 @@ export interface RemoteClient {
 export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
   const doFetch = options.fetch ?? fetch
   const clientInfo = options.clientInfo ?? { name: "mext", version: VERSION }
+  const capabilities = options.extensions
+    ? { ...CLIENT_CAPABILITIES, extensions: { ...CLIENT_CAPABILITIES.extensions, ...options.extensions } }
+    : CLIENT_CAPABILITIES
   let nextId = 1
 
   /** POST 1회. 401 = RemoteUnauthorizedError. 응답 본문은 호출자가 읽는다 */
@@ -183,7 +190,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
       ...(isRecord(params._meta) ? params._meta : {}),
       [META_KEYS.protocolVersion]: PROTOCOL_VERSION,
       [META_KEYS.clientInfo]: clientInfo,
-      [META_KEYS.clientCapabilities]: CLIENT_CAPABILITIES,
+      [META_KEYS.clientCapabilities]: capabilities,
     }
     if (opts.progressToken !== undefined) meta.progressToken = opts.progressToken
     const body = { jsonrpc: "2.0", id, method, params: { ...params, _meta: meta } }
@@ -393,6 +400,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
     listen,
     listTools: async (opts) => (await listToolsResult(opts)).tools,
     listToolsResult,
+    readResource: (uri, opts) => request("resources/read", { uri }, opts, { "Mcp-Name": uri }),
     callTool,
     getTask: (taskId, opts) => taskRequest("tasks/get", taskId, {}, opts),
     updateTask: async (taskId, inputResponses, opts) => {

@@ -138,6 +138,7 @@ ui: { visibility: ["app"] }
 자원        ui://<mcp.name>/<ID> (resources/list · read). scopes 없음 · expose 따름 · 캐시 ttlMs 300000
 협상        확장을 선언한 클라이언트에만 _meta.ui · 화면 도구. 2025 HTTP (판정 불가) = 선언한 것으로 본다
 실행        화면의 호출도 같은 invoke (expose · scopes · authorize · 승인 · 감사). 승인은 도메인 상태로 (specs/apps.md §8)
+점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
 ```
 
 ## 고객 CLI
@@ -247,7 +248,7 @@ const note = await client.call("notes.get", { id: "n1" })     // 입력 검사 (
 const [state, publish] = useAction(client, "notes.publish")   // state.status === "needsApproval" → 확인 창 → publish.confirm()
 ```
 
-MCP Apps (`defineCommand` 의 `ui` 필드, [specs/apps.md](specs/apps.md)) 는 미완성: 지금은 빌드 검사 · manifest 기록만 하고 화면 · 도구 연결 동작은 아직 없다.
+MCP Apps 화면은 HTTP API 를 직접 부르지 않는다: 호스트가 `/mcp` 로 중계한다 ([specs/apps.md](specs/apps.md) §12).
 
 ## 검증 (`mext inspect`)
 
@@ -260,6 +261,7 @@ mext inspect call --as editor,agent posts.publish --id p1    # 같은 호출을 
 mext inspect call --confirmed --save inspect/scenarios/publish.json posts.publish --id p1   # 호출 + 관찰한 결과를 시나리오로 저장
 mext inspect run                                      # inspect/scenarios/*.json 을 다시 실행 (exit 0 = 전부 통과)
 mext inspect ui                                       # 웹 UI (http://127.0.0.1:4747/)
+mext inspect app --strict                             # MCP Apps 화면 명령어 점검 (_meta.ui · UI 자원 · csp). 경고도 exit 1
 ```
 
 대상 = `--url` > `MEXT_URL` > 이 프로젝트에서 실행 중인 `mext dev`. 프로필 = `inspect/profiles.json` (커밋해서 사람 · CLI · 에이전트가 같이 쓴다). 토큰 · 비밀 헤더는 **환경변수 이름만** 적는다 (평문 = 파일 오류). 값은 출력 · 호출 기록에 `[redacted]` 로 나온다.
