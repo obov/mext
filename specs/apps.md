@@ -1,0 +1,425 @@
+# apps — MCP Apps 화면 (`ui`)
+
+명령어 파일에 화면 (HTML) 하나를 붙이면, 그 명령어의 MCP 도구 결과가 호스트 (Claude · VS Code 등) 의 대화 안에서 화면으로 그려진다.
+기준 = MCP Apps 확장 `io.modelcontextprotocol/ui` (SEP-1865, Stable 2026-01-26). 명령어 · invoke · 권한 규칙 (mext.md §4) 은 그대로이고, 화면에서 부른 도구도 같은 경계를 지난다.
+이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
+MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
+
+미구현: 이 문서 전부.
+
+```text
+commands/sales/report.ts  ui: "./_report/view.html"
+        │
+        ├─ mext build ─► .mext/ui/sales/report.html   단일 HTML (스크립트 · CSS 인라인, §9)
+        │
+        ├─ tools/list    sales.report  _meta.ui.resourceUri = "ui://shop/sales.report"         (§5)
+        └─ resources/*   ui://shop/sales.report  mimeType text/html;profile=mcp-app · _meta.ui.csp (§4)
+
+호스트 ── tools/call sales.report ──► POST /mcp ─► auth ─► invoke ─► 핸들러       (모델이 부름)
+  │  └─ resources/read ui://… ─► iframe (sandbox) 에 화면 표시 · 결과 전달
+화면 ─ postMessage tools/call ─► 호스트 ─► POST /mcp ─► auth ─► invoke ─► 핸들러  (화면이 부름. 서버에는 같은 요청, §8)
+```
+
+## 1. 용어
+
+```text
+화면 (view)        호스트가 iframe 에 그리는 HTML 문서. MCP Apps 사양의 View
+호스트             MCP 클라이언트 중 화면을 그리는 쪽 (Claude · VS Code GitHub Copilot 등). 화면 ↔ 서버 중계
+UI 자원            ui:// URI 의 MCP 자원. 내용 = 화면 HTML (§4)
+visibility         도구를 누가 부를 수 있는지의 호스트 표시. model (에이전트) · app (같은 서버의 화면). 호스트가 지키는 규칙, 서버는 판정하지 않는다
+화면 명령어        ui 필드에 entry 가 있는 명령어. 자기 도구 · 자기 UI 자원을 가진다
+화면 전용 명령어   ui.visibility = ["app"] 인 명령어. 모델 목록에 없고 화면만 부르도록 표시한 명령어 (새로고침 · 페이지 이동 · 폼 제출)
+                   보안 경계 아님 (§6). 다른 명령어와 같이 authorize · scopes · expose 로 지킨다
+```
+
+## 2. 사양 대응
+
+mext 가 따르는 MCP Apps 규칙. 확인 근거 = 사양 원문 (ext-apps `specification/2026-01-26/apps.mdx`) · ext-apps `src/spec.types.ts` · modelcontextprotocol.io 문서.
+
+```text
+확장 ID           io.modelcontextprotocol/ui. 서버 · 클라이언트가 모두 선언할 때만 사용 (선언 없음 = 일반 도구)
+UI 자원           uri = ui:// (MUST). mimeType = text/html;profile=mcp-app. 내용 = text 또는 blob, 유효한 HTML5 문서
+자원 _meta.ui     csp { connectDomains · resourceDomains · frameDomains · baseUriDomains } · permissions { camera · microphone · geolocation · clipboardWrite } ·
+                  domain (호스트별 형식) · prefersBorder
+                  csp 없음 = 호스트 기본 (connect-src 'none', 외부 자원 없음). 호스트는 선언보다 넓히지 않는다 (MUST NOT)
+도구 _meta.ui     resourceUri (화면) · visibility (기본 ["model", "app"])
+visibility        app 없음 = 호스트가 화면의 호출을 거부. model 없음 = 호스트가 모델 목록에서 뺀다. 다른 서버의 화면은 부를 수 없다
+화면 ↔ 호스트     postMessage JSON-RPC. ui/initialize · ui/notifications/tool-input · tool-result · tools/call · resources/read · ui/message ·
+                  ui/update-model-context · ui/open-link 등. 서버는 이 대화에 참여하지 않는다 (호스트가 중계한 tools/call · resources/read 만 받는다)
+협상 위치         2026-07-28 = 요청 _meta["io.modelcontextprotocol/clientCapabilities"].extensions · 서버 = server/discover capabilities.extensions
+                  2025 판 = initialize 의 capabilities.extensions
+```
+
+확인 필요 (2차 출처만 있음. 구현 단계의 실측 항목으로 확인한다):
+
+```text
+클라이언트 선언   extensions["io.modelcontextprotocol/ui"] = { mimeTypes: ["text/html;profile=mcp-app"] } 모양 · 서버 응답 = {}
+visibility 강제   위 visibility 줄의 MUST 문구 (도구 _meta.ui 의 타입 정의 주석은 원문으로 확인)
+출처 표시         화면이 부른 tools/call 을 서버가 구분하는 표준 필드 = 없음 (검색 결과 · 구현체 이슈). §6 app 표면 없음의 근거
+_meta 전달        VS Code 가 화면의 tools/call 에서 params._meta 를 버린다는 보고 (microsoft/vscode #345894). §8 승인의 근거
+HTML 캐시         2026-07-28 호스트는 ui:// HTML 을 캐시할 수 있다 (resources/read 의 ttlMs · cacheScope, SEP-2549). §4 캐시의 근거
+                  SEP-2549 의 cache hint (ttlMs · cacheScope, list · read 결과) 자체는 사양. 호스트가 UI 자원에 적용하는 방식은 미확인
+```
+
+## 3. 명령어 화면 (`ui`)
+
+```ts
+// commands/sales/report.ts
+export default defineCommand({
+  description: "Sales report by region",
+  input: z.object({ quarter: z.string() }),
+  readOnly: true,
+  ui: "./_report/view.html",                       // 화면 entry. 이 파일 기준 상대 경로
+  // ui: {
+  //   entry: "./_report/view.html",
+  //   csp: { connectDomains: ["https://api.example.com"], resourceDomains: ["https://cdn.example.com"] },
+  //   permissions: ["clipboardWrite"],
+  //   prefersBorder: true,
+  //   domain: "…",                                  // 호스트별 형식 그대로 전달
+  // },
+  async execute({ quarter }, ctx) { return ctx.app.sales.byRegion(quarter) },
+})
+```
+
+```ts
+// commands/sales/refresh.ts — 화면 전용 (화면의 새로고침 버튼)
+export default defineCommand({
+  description: "Reload one region",
+  input: z.object({ quarter: z.string(), region: z.string() }),
+  readOnly: true,
+  ui: { visibility: ["app"] },
+  async execute(input, ctx) { /* … */ },
+})
+```
+
+```text
+ui                 선택. 문자열 = { entry } 의 줄임
+entry              화면 HTML 경로 (명령어 파일 기준). 프로젝트 루트 안 .html 만. 없음 = 화면 없는 명령어 (visibility 만 표시)
+                   화면 소스 (.ts · .tsx · .css) 를 commands/ 안에 두면 _ 접두 폴더 · 파일 (mext.md §3 private) 이어야 한다. 아니면 명령어로 스캔된다
+visibility         선택. ["model"] · ["app"] · ["model", "app"]. 빈 배열 · 중복 · 다른 값 = 빌드 오류. 없음 = 사양 기본 (둘 다)
+csp                선택. 사양 csp 그대로 (connectDomains · resourceDomains · frameDomains · baseUriDomains)
+                   항목 = origin (scheme://host[:port]). resourceDomains 만 서브도메인 와일드카드 (https://*.example.com). 그 외 형식 = 빌드 오류
+permissions        선택. camera · microphone · geolocation · clipboardWrite 의 배열 → 자원 _meta.ui.permissions { <이름>: {} }
+prefersBorder      선택. boolean. 없음 = 호스트가 정한다
+domain             선택. 문자열 그대로 (형식은 호스트마다 다르다. mext 는 검사하지 않는다)
+csp · permissions · prefersBorder · domain
+                   entry 가 있을 때만. entry 없이 쓰면 빌드 오류
+검사 오류 code     INVALID_UI (빌드 오류 · mext dev 로드 오류)
+manifest           commands[].ui = { uri, file (.mext/ui/ 경로), visibility?, csp?, permissions?, prefersBorder?, domain? } (선택 필드, schemaVersion 1 유지)
+manifestHash       영향 없음 (CLI 입력 · 안전성과 무관)
+고객 CLI           내장 manifest 에 싣지 않는다
+필드 모양          ui 하나에 화면 · visibility 를 함께 둔다 (사양 도구 _meta.ui 와 같은 묶음)
+```
+
+## 4. UI 자원
+
+```text
+URI               ui://<mcp.name>/<명령어 ID>. mcp.name 기본 "mext" (mext.md §6). 예: ui://shop/sales.report
+                  명령어마다 하나. 여러 명령어가 같은 entry = 같은 HTML, URI 는 명령어마다
+목록              resources/list 에 포함. name = 명령어 ID · description = 명령어 description · mimeType = text/html;profile=mcp-app ·
+                  _meta.ui = csp · permissions · prefersBorder · domain (적은 것만)
+read              contents[0] = { uri, mimeType, text (HTML), _meta.ui (목록과 같은 값) }
+노출              그 호출자에게 명령어가 보일 때만 (expose, mext.md §4). 숨긴 명령어의 UI 자원 = 목록에 없고 read = 없는 자원 (-32602)
+scopes            검사하지 않는다 (화면 = 정적 템플릿. 데이터는 tools/call 결과로 받고 그쪽이 scopes 를 검사한다)
+                  anonymous 도 보이는 명령어의 UI 자원은 읽는다
+capability        ui 명령어가 하나라도 있으면 resources capability 선언 (resources/ 폴더가 없어도). subscribe 대상 아님
+예약              ui://<mcp.name>/ 접두 = mext 생성 전용. ui 명령어가 있을 때 resources/ 의 같은 접두 자원 = 빌드 오류 (INVALID_UI)
+                  그 외 ui:// 자원은 resources/ 에 직접 둘 수 있다 (mext 는 내용 · mimeType 을 바꾸지 않는다)
+캐시              resources/list 캐시 힌트 = mext.md §12.3 그대로 (private)
+                  UI 자원 read = ttlMs 300_000 (tools/list 와 같은 값) · cacheScope = expose 를 쓰는 명령어가 없으면 public, 있으면 private
+                  (tools/list 와 같은 판정, mext.md §4 캐시 힌트). mext dev = ttlMs 0 (화면 수정이 바로 보이게)
+                  근거 = 내용이 빌드 결과 하나뿐이다 (아래 내용 규칙 · §9 결정적 번들). 같은 버전의 모든 인스턴스 · 재시작 · 주체가 같은 HTML
+                  resources/ 에 직접 둔 ui:// 자원 = 다른 자원과 같다 (ttlMs 0 · private)
+내용 규칙         UI 자원 HTML 에 사용자별 · 요청별 데이터를 넣지 않는다. 데이터는 도구 입력 · 결과 (tool-input · tool-result) 로만 화면에 간다
+                  mext 가 만든 UI 자원 = 빌드 결과 그대로라 이 규칙이 구조로 지켜진다 (read 에 ctx · 템플릿 치환 없음)
+                  resources/ 에 직접 둔 ui:// 자원은 도입 프로젝트가 지킨다 (호스트가 HTML 을 캐시할 수 있다, §2 확인 필요)
+관측              span = mext.resource ui://<mcp.name>/<명령어 ID>
+```
+
+## 5. 도구 연결 · 노출 방식
+
+`_meta.ui` 는 도구 단위다. 기본 노출 방식 (`tools: "execute"`) 은 도구가 하나라 명령어마다 화면을 붙일 수 없다.
+그래서 execute · split 에서는 ui 필드가 있는 명령어마다 도구 1개를 더 등록한다 (혼합 등록).
+도구 모양 = tools: "command" 의 그 명령어 도구 (mext.md §12.2). dispatcher 는 그대로 (CLI 원격 · help 그대로).
+같은 명령어를 두 도구로 부를 수 있고 둘 다 invoke 를 지난다. dispatcher 로 부르면 화면 없음 (dispatcher 에 resourceUri 가 없다).
+
+```text
+대상              ui 필드가 있는 명령어 (entry · visibility 어느 쪽이든). tools: "command" = 모든 명령어가 이미 도구 (추가 없음)
+도구 _meta        _meta.ui = { resourceUri?: entry 가 있을 때 UI 자원 URI, visibility?: 적었을 때 }
+                  _meta["dev.mext/command"] (mext.md §12.2) 는 그대로 함께
+도구 이름 충돌    명령어 ID = dispatcher 이름 (execute · query · mutate) = 빌드 오류 (execute · split 에서 그 명령어가 ui 를 쓸 때)
+dispatcher 자신   _meta.ui 없음 = 사양 기본 visibility (model · app). 화면은 dispatcher 로 모든 보이는 명령어를 부를 수 있다
+결과              그대로 (mext.md §4 결과 콘텐츠). content = 값 text + 콘텐츠 블록, structuredContent = 값. 화면은 structuredContent 를 쓴다
+tools/list 캐시   그대로 (expose 사용 시 private). 클라이언트 선언에 따른 차이 (§7) 는 같은 클라이언트에게 늘 같다
+```
+
+화면 전용 명령어 (`visibility: ["app"]`).
+
+```text
+tools/list        자기 도구로 싣는다 (_meta.ui.visibility ["app"]). 모델 목록에서 빼는 것은 호스트 (사양 visibility). 모든 노출 방식 같다
+                  tools: "command" 도 같다: 도구를 빼지 않고 visibility 를 붙여 싣는다. 예외 = 미지원 클라이언트 (§7)
+dispatcher        MCP 의 dispatcher 도구 설명 · help (목록 · 대상) 에서 뺀다 (dispatcher 는 호스트가 거를 수 없는 목록이라)
+호출              어느 도구로 불러도 실행한다 (서버는 화면 호출을 구분하지 못한다, §8). visibility 는 표시이고 권한이 아니다
+로컬 CLI          mext run · 로컬 bin help = 그대로 보인다 (visibility 는 MCP 표시). CLI 에서 숨기려면 expose
+원격 CLI          서버 help 를 따르므로 보이지 않는다. 호출은 된다
+권한              화면 전용 명령어도 모델 · 에이전트가 부를 수 있다고 보고 authorize · scopes · expose 로 지킨다 (§6)
+```
+
+## 6. visibility 와 expose
+
+```text
+expose            서버 판정. 주체의 표면 (principal.surface) 기준으로 명령어를 없는 것으로 (UNKNOWN_COMMAND). 강제
+visibility        호스트 규칙. 모델 목록 · 화면 호출을 호스트가 거른다. 서버는 강제하지 않는다
+순서              expose 가 먼저. 숨긴 명령어 = 도구 · UI 자원 · _meta.ui 모두 없다. 보이는 명령어에만 visibility 를 싣는다
+app 표면          없다. 화면의 호출은 서버에 모델의 호출과 같은 요청으로 온다 (같은 호스트 · 같은 토큰 · 출처 표시 없음, §2 확인 필요)
+                  서버가 정할 수 없는 값은 표면이 될 수 없다 (mext.md §4: 표면 = 서버가 정한 값만). ctx.caller 에도 화면 출처 표시 없음
+보안 경계 아님    visibility: ["app"] 은 모델이 못 부르게 하는 장치가 아니다:
+                  호스트 구현 차이 (visibility 무시 보고) · dispatcher 경유 · 판정 불가 클라이언트 (§7) · 같은 토큰을 쓰는 다른 클라이언트
+                  화면 전용 명령어에도 authorize 를 둔다 (입력 · 주체 기준 판정. 모델이 불러도 안전해야 한다)
+                  사람만 해야 하는 일 = authorize · needsApproval · expose (mext.md §4). 화면에서의 사람 확인 = §8 도메인 상태 승인
+```
+
+## 7. 확장 협상
+
+```text
+서버 선언         capabilities.extensions["io.modelcontextprotocol/ui"] = {}
+                  위치 = server/discover (2026-07-28) · initialize 결과 (2025 stdio). HTTP · stdio 공통
+                  조건 = 그 호출자에게 보이는 ui 명령어가 있을 때 (tasks 확장 선언과 같은 방식, mext.md §12.6 · §4 표면별 노출)
+클라이언트 판정   지원 = 클라이언트 선언 extensions["io.modelcontextprotocol/ui"].mimeTypes 에 text/html;profile=mcp-app
+                  2026-07-28 요청 = 요청 _meta 의 clientCapabilities. 2025 stdio = initialize 의 capabilities
+                  2025-11-25 이하 HTTP 요청 = 판정 불가 (stateless, 요청에 선언 없음, mext.md §6)
+```
+
+```text
+클라이언트                  tools/list 의 _meta.ui   화면 전용 명령어 도구   UI 자원 (list · read)   tools/call
+지원                        있음                     목록에 있음             있음                    같다
+미지원 (선언 없음 · 판정됨)  없음                     목록에 없음             있음                    같다 (화면 전용 도구도 이름으로 부르면 실행)
+판정 불가 (2025 HTTP)       있음                     목록에 있음             있음                    같다
+```
+
+```text
+미지원 처리       화면 전용 도구가 모델 목록에 섞이지 않게 뺀다 (visibility 를 모르는 클라이언트는 그대로 모델에게 보인다)
+판정 불가 처리    지원으로 간주한다. 아니면 2025 세대 HTTP 호스트는 화면을 전혀 쓸 수 없다 (서버가 선언을 볼 방법이 없다)
+trade-off         판정 불가 클라이언트가 실제로 MCP Apps 를 모르면 (2025 HTTP 에이전트) 화면 전용 도구가 그 모델에게 보이고 불릴 수 있다
+                  막는 수단 = §6 authorize (화면 전용 명령어도 모델이 불러도 안전하게). mext 는 이 경우를 따로 막지 않는다
+tools/call        협상과 무관하게 같은 실행 · 같은 결과. 화면 유무는 호스트가 정한다
+```
+
+## 8. 실행 경계
+
+화면에서 부른 도구도 `invoke` (mext.md §4) 하나를 지난다. 새 실행 경로 · 새 어댑터 없음.
+
+```text
+경로              화면 → 호스트 (postMessage tools/call) → 호스트가 서버에 tools/call → POST /mcp (또는 stdio) → auth → invoke
+같은 것           expose · scopes · authorize · needsApproval · audit · onCommandError · span · output 검증 · task
+ctx.caller        모델 호출과 같다. surface = auth 가 정한 값 (기본 mcp) · transport · client (호스트의 clientInfo)
+                  화면 출처 필드 없음 (§6 app 표면). 화면 호출만 다르게 다뤄야 하면 도입 프로젝트가 별도 명령어 (화면 전용) 로 나눈다
+감사              모델 호출과 같은 이벤트. 화면 호출 구분 없음
+resources/read    화면이 부른 자원 읽기 = 다른 resources/read 와 같다 (scopes · expose)
+```
+
+승인 (`needsApproval` · `requiresConfirmation`, mext.md §4 승인) 을 화면에서 부를 때.
+
+```text
+mext 동작         바꾸지 않는다 (승인 판정은 지금 규칙 그대로)
+ask 방식          InputRequiredResult (MRTR) 를 호스트가 화면 호출에 대해 처리하는지 = 호스트마다 다르고 확인하지 못함 (실측 항목)
+                  2025 요청 = INPUT_UNAVAILABLE (지금과 같다)
+client 방식       확인 표시 _meta["dev.mext/approval"] 를 화면 호출에 실어야 한다. 행위자 human 조건 (서버 auth 가 정함) 은 그대로
+                  호스트가 화면 호출의 _meta 를 버리면 (VS Code 보고, §2 확인 필요) 표시가 전달되지 않아 늘 APPROVAL_REQUIRED (unconfirmed)
+빌드 경고         visibility 에 app 이 포함된 ui 명령어 (visibility 없음 = 사양 기본 둘 다 → 포함) 에 needsApproval · requiresConfirmation =
+                  경고 1줄 "<id>: approval from a view may not reach the server on some hosts; prefer domain-state approval (specs/apps.md §8)"
+                  ui 없는 명령어 (dispatcher 로 화면이 부를 수 있다) 는 경고하지 않는다 (화면에서 부르는지 알 수 없다)
+```
+
+도메인 상태 승인 (권장 패턴). 승인을 호출의 메타데이터 (확인 표시 · 확인 응답) 가 아니라 도메인 데이터로 둔다. 호스트가 `_meta` · MRTR 을 어떻게 다루든 같게 동작한다.
+
+```text
+요청              화면 = 요청 명령어 (예: posts.request-publish). 상태를 pending 으로 기록만. needsApproval 없음 · authorize 로 요청 자격 판정
+승인              사람 표면 (web · cli 등, 확인 방식이 보장되는 곳) 의 승인 명령어 (예: posts.approve). needsApproval · authorize (actor human)
+실행              승인 명령어 또는 그 뒤의 실행 명령어가 상태 approved 일 때만 실행. 상태 · 버전 (해시) 은 핸들러가 저장소에서 확인
+화면              상태 표시 · 승인 화면 링크 (ui/open-link) · 갱신 버튼 (화면 전용 조회 명령어). 승인 여부를 화면이 정하지 않는다
+감사              요청 · 승인 · 실행이 각자 이벤트 (누가 어느 표면에서). mext.md §11.1 그대로
+```
+
+## 9. 빌드 · dev
+
+화면 HTML 은 단일 파일로 번들한다 (외부 요청 없이 그려지게. 사양 기본 CSP = 외부 자원 없음).
+
+```text
+입력              entry HTML. 안의 <script type="module" src="./…"> · <link rel="stylesheet" href="./…"> (로컬 경로) 를 번들해 인라인
+                  스크립트 = rolldown (mext build 와 같은 선택 peer, mext.md §10). TypeScript · JSX · node_modules import (@modelcontextprotocol/ext-apps 등) 포함
+                  외부 URL (https://…) 은 그대로 둔다
+출력              .mext/ui/<명령어 경로>.html (예: .mext/ui/sales/report.html). 스크립트 · CSS 인라인, 로컬 이미지 = data: URL
+검사              외부 URL 의 origin 이 csp.resourceDomains 에 없음 = 빌드 경고 (호스트가 막는다)
+                  entry 없음 · HTML 파싱 실패 · 번들 실패 = 빌드 오류 (INVALID_UI). 검증 오류는 모아 한 번에 출력 (mext.md §10)
+rolldown 없음     ui entry 가 있는 프로젝트만 설치 안내 오류 (mext build · mext dev · mext serve). 없는 프로젝트 = 지금과 같다
+mext start        .mext/ui/ 파일만 읽는다 (번들하지 않는다)
+mext dev          첫 resources/read 에서 번들 후 메모리 보관. 감시 대상 = 지금 감시 + entry 와 번들 입력 파일. 변경 = 지금처럼 자식 교체 (보관 무효)
+                  번들 오류 = 그 read 만 실패 (-32603 + stderr). 서버는 계속 처리
+mext serve        시작 시 1회 번들 (메모리, rolldown 필요). 실패 = 시작 실패 (로드 오류와 같다)
+결정적 번들       같은 소스 · 같은 의존성 = 바이트 단위로 같은 HTML. mext build · mext dev · mext serve · Node · Bun 모두 같은 출력
+                  시각 · 절대 경로 · 임의 값 · 파일 순회 순서를 출력에 넣지 않는다 (정렬된 입력 · 상대 경로만)
+                  근거 = UI 자원 캐시 (§4): 인스턴스 · 재시작마다 같은 내용이어야 호스트 캐시가 맞다
+handler.js        .mext/ui/ 를 manifest 경로로 읽는다 (server.js 와 같다)
+build 출력        명령어 표에 UI 열 (화면 · app · model)
+```
+
+## 10. 인스펙터 (`mext inspect`)
+
+10.1 ~ 10.6 (웹 UI) 은 P10 (app-bridge 의존 방식) 확정 후 구현한다. 10.7 (CLI 점검) · 10.8 (공식 도구 검증) 은 P10 과 무관하다.
+
+`mext inspect` (inspector.md) 가 화면 명령어를 호스트처럼 그리고 점검한다. inspector 는 이때 MCP Apps 호스트 역할이다:
+화면을 sandbox iframe 에 띄우고, 화면의 요청 (tools/call · resources/read) 을 선택한 프로필로 중계하고, 호스트 규칙 (visibility · CSP) 을 적용한다.
+대상 · 프로필 · 중계 · 감사 연결은 inspector.md 그대로. 이 절은 화면에 필요한 것만 더한다.
+
+```text
+inspector 페이지 (127.0.0.1:<port>)                                    sandbox (127.0.0.1:<sandbox port>)
+  Apps 패널 ─ AppBridge ─ postMessage ─────────────────────────────►  proxy 문서 ─► 화면 iframe (CSP = 자원 _meta.ui.csp)
+     │  화면의 tools/call · resources/read                                 세션 토큰 없음 · /api 접근 없음
+     └─ 같은 출처 /api/* ─► mext inspect ui (프로필 · trace) ─► POST /mcp ─► 대상 서버 ─► 감사 tap ─► 호출 옆 감사 이벤트
+```
+
+### 10.1 위치 · 의존
+
+```text
+화면 렌더 코드    @modelcontextprotocol/ext-apps/app-bridge (AppBridge · sandbox proxy). mext 본체 · 서버 실행 · 고객 CLI 는 import 하지 않는다
+충돌              inspector 페이지 = 의존성 · 빌드 단계 없는 단일 HTML (inspector.md §5). app-bridge 는 브라우저용 번들이 필요하다
+제안              ui.html 은 그대로 두고 Apps 패널 스크립트를 따로 둔다. 대상 서버가 화면 명령어를 가질 때만 페이지가 그 스크립트를 읽는다
+                  스크립트 = 도입 프로젝트에 설치된 @modelcontextprotocol/ext-apps 를 mext inspect ui 시작 시 rolldown 으로 번들 (.mext/inspect/apps.js)
+                  화면 명령어 프로젝트는 이미 rolldown (§9) 과 ext-apps (화면 코드의 App) 를 가진다
+없음              ext-apps 또는 rolldown 이 없음 = Apps 패널 "사용 불가" + 설치 안내. 다른 기능은 지금과 같다
+대상              화면 명령어를 가진 서버 (tools/list 의 _meta.ui.resourceUri). mext 서버가 아니어도 같다 (표준 MCP Apps)
+```
+
+미결: P10 app-bridge 의존 방식. 제안 = 위 (프로젝트 의존을 inspector 시작 시 번들, ui.html 무변경). 대안 = @obov/mext 패키지 빌드 때 app-bridge 를 번들해 dist 에 싣는다 (설치 불필요, 패키지 크기 · ext-apps 버전 고정) · 호스트 쪽 프로토콜을 ui.html 안에 직접 구현 (의존 없음, 사양 추적 비용)
+
+### 10.2 화면 미리보기 · 생명주기
+
+```text
+열기              명령어 화면에서 "화면으로 호출" = 입력 폼 값으로 호출 + UI 자원 read (같은 프로필) → sandbox 에 렌더
+sandbox           별도 포트 (기본 = 페이지 포트 + 1, --sandbox-port). 127.0.0.1 만. Host 검사 = 페이지와 같다
+                  sandbox 출처에는 세션 토큰 · /api 가 없다 (화면 = 신뢰하지 않는 코드). 화면 ↔ inspector = postMessage 로만
+                  _meta.ui.domain 선언 = 따르지 않고 sandbox 출처에 렌더, 선언값 · 미적용 표시 (호스트별 형식이라 흉내 내지 않는다)
+전달              ui/notifications/tool-input (입력) → tool-result (CallToolResult 그대로) · 취소 = tool-cancelled
+생명주기 표시     ui/initialize (appInfo · appCapabilities) → hostContext 응답 → ui/notifications/initialized → tool-input → tool-result →
+                  상호작용 → ui/resource-teardown (닫기 · 다시 열기). 단계마다 시각 · 소요. 멈춘 단계 = 강조 (예: initialized 없음)
+메시지 기록       화면 ↔ inspector JSON-RPC 전부 (방향 · method · 본문 · 시간). 접을 수 있는 원시 보기
+모델 쪽 요청      ui/message · ui/update-model-context = "모델에게 갈 내용" 패널에 표시만 (보내지 않는다)
+                  ui/open-link = URL 표시 → 확인 후 새 탭. ui/download-file = 내용 표시 → 확인 후 저장
+                  size-changed = iframe 크기 반영 + 기록
+결과 없음 호출    UI 자원 read 실패 · mimeType 불일치 · ui:// 아님 = 렌더하지 않고 이유 표시
+```
+
+### 10.3 호스트 환경 전환
+
+```text
+hostContext       theme (light · dark) · displayMode (inline · fullscreen · pip) · containerDimensions (폭 · 높이 또는 최대값 프리셋) ·
+                  locale · timeZone · platform (web · desktop · mobile). 바꾸면 ui/notifications/host-context-changed 로 전달 (다시 렌더하지 않는다)
+                  styles = 기본 변수 세트 (밝음 · 어두움). 화면이 변수 없이도 그려지는지 = "변수 없음" 선택
+미지원 호스트     같은 입력 · 같은 프로필로 MCP Apps 를 선언하지 않은 요청을 함께 보낸다 → 나란히 표시:
+                  모델이 받을 내용 (content 블록 · 값 text) · tools/list 차이 (_meta.ui · 화면 전용 도구 유무, §7)
+선언 제어         inspector 의 타입 client 요청에 MCP Apps 확장 선언을 켜고 끈다 (client.md 의 클라이언트 capability 옵션 추가)
+```
+
+### 10.4 화면발 도구 호출 추적
+
+```text
+기록              화면의 tools/call = 호출 기록 (inspector.md §5) 에 via "view" + 부모 호출 (화면을 띄운 호출) 로 남긴다. 모델 쪽 호출과 구분은 inspector 만 안다
+                  (서버는 구분하지 못한다, §8)
+trace             화면 호출마다 새 trace ID (inspector.md §6 호출과 잇기). 감사 이벤트를 그 호출 옆에 표시
+visibility        inspector 가 호스트로서 강제: 화면이 visibility 에 app 이 없는 도구를 부름 = 서버로 보내지 않고 거부 (JSON-RPC 오류) + 기록 "visibility 거부"
+                  다른 서버의 도구 = 해당 없음 (대상 서버 하나)
+                  dispatcher (execute · split) 경유 호출 = 도구 visibility 기준 (dispatcher = 기본 둘 다, §5). 화면 전용이 아닌 명령어를 이렇게 부르면 표시만
+결과              거부 · 오류 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) 는 화면에 CallToolResult (isError) 로 전달, 패널에 code · reason
+승인              화면 호출의 APPROVAL_REQUIRED · 입력 요청 = inspector 의 확인 창 · 입력 창 (inspector.md §5) 그대로. 화면에 나가는 결과는 최종 결과
+```
+
+### 10.5 CSP 점검
+
+```text
+적용              화면 iframe 의 CSP = 자원 _meta.ui.csp 로 만든 값. 없음 = 사양 기본 (§2). 선언보다 넓히지 않는다
+위반              sandbox 의 securitypolicyviolation 이벤트를 postMessage 로 받아 표시 (지시어 · 막힌 URL · 위치). 위반 수 = 패널 배지
+정적 점검         렌더 전 HTML 의 외부 URL (script · link · img · iframe) 을 csp 와 대조 = 경고 (§9 빌드 경고와 같은 규칙. 빌드 산출물이 아닌 서버에도 적용)
+permissions       선언된 permissions 만 iframe allow 에 넣는다. 선언 밖 기능 요청 = 브라우저 거부 그대로 (표시는 메시지 기록)
+```
+
+### 10.6 프로필별 미리보기
+
+```text
+비교              호출 프로필 + 비교 프로필 (inspector.md §5) 마다 화면을 나란히 렌더. 같은 입력 · 같은 hostContext
+                  화면마다 자기 AppBridge · 자기 iframe. 화면의 호출 = 그 화면의 프로필로
+표시              프로필별 차이 = 도구 · UI 자원 보임 (expose) · 첫 결과 (authorize · scopes 거부 = isError 결과) · 화면발 호출 결과
+                  숨겨진 프로필 = 렌더 없이 "없는 도구"
+격리              화면끼리 저장소 · 쿠키를 공유하지 않는다 (불투명 출처 sandbox 또는 화면마다 다른 sandbox 출처)
+```
+
+### 10.7 CLI 점검 (브라우저 없음)
+
+```text
+명령              mext inspect app [<명령어 ID>] [--as <프로필>] [--json]
+내용              화면 명령어마다 resourceUri · visibility · UI 자원 read 결과 (mimeType · 크기 · _meta.ui) · csp origin 형식 · 외부 URL 대조 (10.5 정적 점검)
+                  화면 전용 명령어 목록. 렌더 · 화면발 호출은 하지 않는다
+exit code         0 = 문제 없음 · 1 = 오류 (read 실패 · mimeType · URI) · 경고만 = 0 (--strict = 1)
+```
+
+### 10.8 공식 Inspector · MCPJam 으로 먼저 검증
+
+mext inspector 의 화면 기능보다 먼저, 표준 호스트로 서버 쪽 구현 (§3 ~ §7) 을 확인한다.
+
+```text
+공식 Inspector    CLI: npx @modelcontextprotocol/inspector --cli --transport http --server-url <url> --method tools/list --app-info
+                    = 도구마다 JSON 한 줄 (hasApp · resourceUri · csp · permissions · prefersBorder). 화면 도구 있음 = exit 0
+                  웹: --web 의 Apps 탭에서 렌더 (sandbox 포트 6275 · domain 선언 화면 = 포트 6278).
+                    deep link ?openApp=<도구>&appArgs=<base64url JSON> + data-app-status="ready" 대기 (Playwright)
+                  출처 = modelcontextprotocol/inspector docs/mcp-app-review.md (원문 확인)
+MCPJam            MCP Apps 지원 호스트 (§11). 렌더 · 화면발 호출을 수동 확인
+위치              examples/10-apps README 의 검증 절차. CLI --app-info 는 CI e2e 에 넣는다 (npx 내려받기)
+mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 비교 · 감사 이벤트 연결 · 시나리오 · expose · authorize 결과
+```
+
+미결: P11 화면 시나리오 (inspect/scenarios 에 화면 단계). 브라우저 자동화가 필요해 inspector 의 의존 없음 원칙과 충돌. 제안 = 이번 범위 밖 (10.7 CLI 점검만 시나리오 · CI 대상)
+
+## 11. 호스트 지원
+
+```text
+확인됨 (modelcontextprotocol.io MCP Apps 문서의 지원 목록)
+  Claude (web) · Claude Desktop · VS Code GitHub Copilot · Microsoft 365 Copilot · Goose · Postman · MCPJam · Archestra.AI
+부분 (확장 지원 표)
+  MCP Inspector
+확인 못함
+  ChatGPT (OpenAI Apps SDK 는 MCP 기반이나 이 확장 지원 여부를 원문으로 확인하지 못함)
+  Claude Code · Codex CLI (터미널. 화면 미지원이면 일반 도구로 동작, §7)
+알려진 차이 (2차 출처)
+  VS Code: 화면 호출의 params._meta 를 버린다는 보고 → client 방식 승인 표시가 전달되지 않을 수 있다 (§8)
+  일부 클라이언트 라이브러리: visibility 를 무시하고 화면 전용 도구를 모델에게 보인다는 보고 (§6)
+```
+
+미결: P8 지원 표 확정 (ChatGPT · Claude Code · Codex CLI). 구현 후 Claude Desktop · VS Code · MCPJam 실측으로 채운다. 구현 단계를 막지 않는다 (§7 판정은 클라이언트 선언 기준)
+
+## 12. 기존 도입 프로젝트 호환
+
+```text
+ui 없음           tools/list · resources/list · capabilities · server/discover · manifest · .mext/ · help = 지금과 같다 (바이트 단위)
+                  rolldown 요구 없음
+새 선택 필드      defineCommand ui · manifest commands[].ui (schemaVersion 1 유지)
+manifestHash      불변 (ui 는 해시 입력이 아니다)
+고객 CLI          변경 없음 (화면 없음, 원격 경로 = dispatcher 그대로)
+mext inspect      화면 명령어가 없는 대상 = 지금과 같다 (Apps 패널 · sandbox 포트 · 추가 스크립트 없음)
+타입 client       클라이언트 capability 옵션 (§10.3) = 선택. 주지 않으면 지금 요청과 같다
+http.md           영향 없음. 화면은 HTTP API 를 직접 부르지 않는다 (호스트가 /mcp 로 중계. HTTP API 는 CORS 를 보내지 않는다, http.md §4.3)
+```
+
+깨질 수 있는 지점 (업그레이드 시 확인).
+
+```text
+ui:// 접두        ui 를 쓰기 시작한 프로젝트에 ui://<mcp.name>/ 로 시작하는 resources/ 자원이 있으면 빌드 오류 (§4 예약)
+                  ui 를 쓰지 않는 프로젝트 = 검사하지 않는다
+mcp.name 변경     UI 자원 URI 가 바뀐다 (호스트 캐시 · 저장된 대화의 화면이 옛 URI 를 가리킬 수 있다)
+도구 수           execute · split 프로젝트가 ui 를 쓰면 tools/list 에 ui 명령어 도구가 늘어난다 (§5 O1)
+```
+
+## 13. 후속
+
+화면 안 타입 client. ext-apps `App.callServerTool` 을 transport 로 쓰는 MextClient (client.md) 로 화면 코드가 `Commands` 타입 · `@obov/mext/action` (http.md §12) 을 그대로 쓰게 한다. 화면 전용 명령어 이름 · 입력이 타입으로 묶인다.
+도구 결과의 화면 전용 데이터. 모델 문맥에 넣지 않고 화면에만 주는 값 (사양 확인 필요). 지금은 structuredContent 하나를 함께 쓴다.
+화면 출처 표시. 사양이 화면 호출 표시를 정하면 ctx.caller 에 보고값 (client 와 같은 자가 신고, 판정 근거 아님) 으로 싣는다.
