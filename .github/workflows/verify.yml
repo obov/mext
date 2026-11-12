@@ -1,5 +1,5 @@
 # 검증 (재사용): ci.yml (PR · 작업 브랜치 push) · release.yml (main push, release-please 전) 이 같은 job 을 부른다.
-# Node 최소 (22.18) · 24 · 최신 = npm ci → build → check. Bun = test:bun. smoke = gnam verify · npm pack 설치 smoke · publish --dry-run
+# Node 최소 (22.18) · 24 · 최신 안정 major (26) = npm ci → build → check. Bun = test:bun. smoke = gnam verify · npm pack 설치 smoke · publish --dry-run
 name: verify
 
 on:
@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ["22.18.0", "24", "latest"]
+        # 최신 = 안정 major 를 직접 적는다 ("latest" 는 setup-node 가 v27.0.0-alpha 를 받았다). 새 major 안정판이 나오면 올린다
+        node: ["22.18.0", "24", "26"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,6 +53,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # gnam verify = 커밋 history
+          # PR = head 커밋 (기본 checkout 은 GitHub 의 merge 커밋이라 gnam 커밋 규칙에 걸린다)
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
