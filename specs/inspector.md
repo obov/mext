@@ -166,7 +166,7 @@ save          { "<변수>": "<값 경로>" }. 성공 값에서 점 구분 경로
 ```
 
 ```text
-실행          mext inspect ui [--port <n>] [--url <url>] [--profiles <path>]. 주소를 stderr 에 출력하고 SIGINT 까지 실행
+실행          mext inspect ui [--port <n>] [--sandbox-port <n>] [--url <url>] [--profiles <path>]. 주소를 stderr 에 출력하고 SIGINT 까지 실행
 바인딩        127.0.0.1 만 (기본 포트 4747. 사용 중 = 오류 + --port 안내. --port 0 = 빈 포트)
               loopback 이 아닌 주소에는 열지 않는다 (--host 없음): 페이지에 닿는 누구나 프로필 권한으로 호출하게 되므로. 원격에서 볼 때 = SSH 포트 포워딩
 페이지        단일 HTML (packages/mext/src/inspect/ui.html). 의존성 · 프레임워크 · 빌드 단계 없음 (패키지 빌드 = dist 로 그대로 복사)
@@ -195,6 +195,9 @@ POST /api/scenarios/run     { file, bail? } → NDJSON: { type: "step", step: St
 POST /api/scenarios/append  { file, record } 호출 기록 (ID) 을 시나리오 단계로 덧붙인다 (§3 --save). file = inspect/scenarios 안의 <이름>.json 만
 GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", record } (다른 탭 · 시나리오 실행의 호출 포함) · { type: "audit", event } (§6)
 ```
+
+MCP Apps 화면 명령어가 있는 대상: Apps 패널 (/apps.js · /api/apps/* · sandbox 포트 = 페이지 포트 + 1, --sandbox-port). 사양 = specs/apps.md §10.
+없는 대상 = 위 표 그대로 (페이지 · 포트 · API 가 지금과 같다). GET /api/state 에 apps { available, reason?, extAppsVersion? }
 
 ```text
 화면          왼쪽 = 네임스페이스 트리 (검색 · 안전성 표시 · 비교 프로필에서 숨겨진 명령어 표시)

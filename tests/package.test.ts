@@ -28,11 +28,13 @@ function files(dir: string): string[] {
 test("dist: 소스 1:1 미러 · .ts import 없음 · bin shebang · 실행 권한", async () => {
   await built
   const js = files(join(pkg, "dist")).filter((f) => f.endsWith(".js"))
-  const ts = files(join(pkg, "src")).filter((f) => f.endsWith(".ts"))
+  // src = .ts (컴파일) + 브라우저 원본 .js (빌드 단계 없이 복사: inspect/apps-panel.js)
+  const ts = files(join(pkg, "src")).filter((f) => f.endsWith(".ts") || f.endsWith(".js"))
   assert.deepEqual(
     js.map((f) => f.slice(join(pkg, "dist").length, -".js".length)).sort(),
     ts.map((f) => f.slice(join(pkg, "src").length, -".ts".length)).sort(),
   )
+  assert.equal(readFileSync(join(pkg, "dist/inspect/apps-panel.js"), "utf8"), readFileSync(join(pkg, "src/inspect/apps-panel.js"), "utf8"))
   for (const f of js) {
     assert.doesNotMatch(readFileSync(f, "utf8"), /(?:from |import\()\s*["']\.{1,2}\/[^"']*\.ts["']/, f)
   }
@@ -68,7 +70,7 @@ test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
     [],
   )
   assert.ok(paths.every((p) => p === "package.json" || p.startsWith("dist/")), paths.join("\n"))
-  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/action/index.js", "dist/action/index.d.ts", "dist/react/index.js", "dist/react/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html"]) assert.ok(paths.includes(p), p)
+  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/action/index.js", "dist/action/index.d.ts", "dist/react/index.js", "dist/react/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html", "dist/inspect/apps-panel.js"]) assert.ok(paths.includes(p), p)
 })
 
 // Release PR (release-please-config.json) 이 함께 올리는 파일. 하나라도 빠지면 다음 Release PR 병합 후 검증에서 실패

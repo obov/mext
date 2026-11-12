@@ -5,6 +5,7 @@ import { readDevLock } from "../cli/dev-lock.ts"
 import { VERSION } from "../version-constant.ts"
 import { CallError, createClient, type MextClient } from "../client/typed.ts"
 import type { CallOptions, CommandInfo, CommandList, InputAnswer, InputRequestInfo, ProgressUpdate, ServerInfo, TaskStatus } from "../client/types.ts"
+import { createAppsClient, type AppsClient } from "./app.ts"
 import type { AuditSource } from "./audit.ts"
 import {
   describeProfiles,
@@ -161,6 +162,11 @@ export interface Inspector {
   commands(profile?: string): Promise<CommandList>
   describe(id: string, profile?: string): Promise<CommandInfo>
   server(profile?: string): Promise<ServerInfo>
+  /**
+   * MCP Apps 를 선언한 그 프로필의 클라이언트 (specs/apps.md §10): 화면 도구 목록 · UI 자원 read. 호출 기록에 남지 않는다.
+   * 프로필 값 없음 = ProfileUnavailableError
+   */
+  apps(profile?: string): AppsClient
   /** 호출. 호출 오류 · 프로필 값 없음 · 취소도 던지지 않고 기록 (ok: false) 으로 돌려준다 */
   call(id: string, input?: Record<string, unknown>, options?: InspectCallOptions): Promise<CallRecord>
   /** 오래된 것부터 */
@@ -203,6 +209,7 @@ export function createInspector(options: InspectorOptions): Inspector {
   const limit = options.historyLimit ?? 200
   const recording = new AsyncLocalStorage<Recording>()
   const clients = new Map<string, MextClient>()
+  const appsClients = new Map<string, AppsClient>()
   const records: CallRecord[] = []
   const listeners = new Set<(event: InspectorEvent) => void>()
   const notify = (event: InspectorEvent): void => {
@@ -340,6 +347,21 @@ export function createInspector(options: InspectorOptions): Inspector {
       const profile = profileOf(name)
       resolveProfile(profile, env)
       return clientOf(profile).server()
+    },
+    apps(name) {
+      const profile = profileOf(name)
+      resolveProfile(profile, env)
+      let client = appsClients.get(profile.name)
+      if (!client) {
+        client = createAppsClient({
+          url: options.url,
+          token: () => resolveProfile(profile, env).token,
+          headers: () => resolveProfile(profile, env).headers,
+          fetch: baseFetch,
+        })
+        appsClients.set(profile.name, client)
+      }
+      return client
     },
     async call(id, input = {}, o = {}) {
       const profile = profileOf(o.profile)

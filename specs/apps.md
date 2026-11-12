@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §10.1 ~ 10.6 (inspector 웹 UI). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.7 (mext inspect app).
+미구현: §10.3 ~ 10.6 (inspector 웹 UI 의 호스트 환경 · 화면발 호출 · CSP 위반 · 프로필별). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 · 10.2 (Apps 패널 · sandbox · 생명주기) · §10.7 (mext inspect app).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -304,6 +304,11 @@ ui.html           그대로 (의존성 · 빌드 단계 없는 단일 HTML, insp
                   화면 명령어 프로젝트는 이미 rolldown (§9) 과 ext-apps (화면 코드의 App) 를 가진다
 없음              ext-apps 또는 rolldown 이 설치되지 않은 프로젝트 = Apps 패널 비활성 + 설치 안내. 다른 기능은 지금과 같다
 대상              화면 명령어를 가진 서버 (tools/list 의 _meta.ui.resourceUri). mext 서버가 아니어도 같다 (표준 MCP Apps)
+                  판정 = 시작할 때 값이 있는 프로필마다 MCP Apps 를 선언한 tools/list. 하나라도 있으면 대상
+패널 원본        packages/mext/src/inspect/apps-panel.js (브라우저 ES 모듈, ui.html 처럼 빌드 단계 없음. 패키지 빌드 = dist 로 복사)
+                  ui.html 의 페이지 스크립트 위에 얹는다 (전역 상태 · 호출 · 확인 창을 같이 쓴다)
+캐시              없음: 시작마다 번들 (결정적, 같은 입력 = 같은 바이트). .mext/inspect/apps.js = 마지막 결과
+버전              설치된 ext-apps 버전 = 시작 출력 · /api/state apps.extAppsVersion. 범위 검사 없음 (app-bridge API 가 바뀌면 패널이 깨질 수 있다)
 ```
 
 ### 10.2 화면 미리보기 · 생명주기
@@ -321,6 +326,25 @@ sandbox           별도 포트 (기본 = 페이지 포트 + 1, --sandbox-port).
                   ui/open-link = URL 표시 → 확인 후 새 탭. ui/download-file = 내용 표시 → 확인 후 저장
                   size-changed = iframe 크기 반영 + 기록
 결과 없음 호출    UI 자원 read 실패 · mimeType 불일치 · ui:// 아님 = 렌더하지 않고 이유 표시
+```
+
+```text
+페이지            화면 명령어가 있을 때만: <script type="module" nonce src="/apps.js" data-sandbox="<sandbox 출처>"> 를 </body> 앞에 더하고
+                  CSP 에 frame-src <sandbox 출처>. 그 외 = 지금 페이지 바이트 그대로
+API               GET /apps.js = 패널 스크립트 (토큰 없음, 공개 코드)
+                  GET /api/apps/views?as=<프로필> = { profile, ok, views: [{ tool, resourceUri?, visibility? }] | error } (MCP Apps 선언 tools/list)
+                  GET /api/apps/resource?uri=&as= = { profile, ok, errors, mimeType?, meta?, html? } (errors = 결과 없음 호출의 이유, §10.7 과 같은 검사)
+                  화면 명령어 없는 대상 = 셋 다 404
+sandbox 문서      GET / 만 (?host=<페이지 출처> · ?csp=<base64url JSON>). 그 외 = 404
+                  proxy 문서가 sandbox-proxy-ready 를 보내고, sandbox-resource-ready { html, permissions } 로 화면 iframe 을 만든 뒤 메시지를 그대로 전달
+                  페이지 출처 (127.0.0.1 · localhost 의 페이지 포트) 가 아닌 창 · 출처의 메시지 = 버린다
+격리              화면 iframe = proxy 문서 안 srcdoc, sandbox="allow-scripts allow-forms" (불투명 출처: 화면끼리 · sandbox 출처와 저장소를 나누지 않는다)
+CSP               proxy 문서의 응답 헤더 = 화면 csp 로 만든 값 (srcdoc 이 물려받는다, §10.5) + frame-ancestors = 페이지 출처
+                  permissions = 바깥 · 화면 iframe 의 allow (camera · microphone · geolocation · clipboard-write)
+호출              "Open view" = 가운데 호출과 같은 경로 (POST /api/call: 결과 카드 · 승인 확인 · 입력 요청 · 호출 기록)
+                  tool-result = 그 기록의 tools/call 응답 (CallToolResult). 응답이 없으면 (task 등) 결과 값으로 만든다
+hostContext       theme (브라우저 설정) · displayMode inline · platform web · locale · timeZone · containerDimensions (패널 폭). 전환 = §10.3
+화면발 요청       tools/call · resources/read 중계 = §10.4 (그 전까지 serverTools · serverResources 를 선언하지 않는다)
 ```
 
 ### 10.3 호스트 환경 전환

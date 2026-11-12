@@ -12,9 +12,11 @@ import {
   createRegistry,
   defineCommand,
   loadRegistry,
+  requireRolldown,
   runCli,
   startMcpHttpServer,
   unauthenticated,
+  withViews,
   type AuditEvent,
   type CliIo,
   type McpHttpServer,
@@ -25,6 +27,8 @@ import {
   createInspector,
   loadProfiles,
   parseProfiles,
+  bundleAppsScript,
+  prepareApps,
   resolveAudit,
   startUiServer,
   type AgentObservation,
@@ -424,6 +428,19 @@ describe("웹 UI 중계 서버", () => {
     }
   })
 
+  test("화면 명령어 없는 대상 (specs/apps.md §12) = 페이지 바이트 그대로 (ui.html), Apps 스크립트 · sandbox 포트 · /api/apps 없음", async () => {
+    assert.equal(await prepareApps({ inspector, cwd }), undefined)
+    assert.equal(ui.sandbox, undefined)
+    const response = await fetch(ui.url)
+    const nonce = /script-src 'nonce-([^']+)'/.exec(response.headers.get("content-security-policy") ?? "")![1]!
+    const template = readFileSync(join(repo, "packages/mext/src/inspect/ui.html"), "utf8")
+    assert.equal(await response.text(), template.replaceAll("__MEXT_INSPECT_NONCE__", nonce).replaceAll("__MEXT_INSPECT_TOKEN__", ui.token))
+    assert.doesNotMatch(response.headers.get("content-security-policy")!, /frame-src/)
+    assert.equal((await fetch(new URL("/apps.js", ui.url))).status, 404)
+    assert.equal((await api("/api/apps/views")).status, 404)
+    assert.deepEqual((await get("/api/state")).apps, { available: false, reason: "No view commands on this server (no tool in tools/list has _meta.ui)." })
+  })
+
   test("모든 /api 응답에 프로필의 토큰 · 환경변수 헤더 값이 없다", () => {
     assert.ok(bodies.length > 10_000)
     for (const secret of SECRETS) assert.ok(!bodies.includes(secret), "secret in an /api response")
@@ -603,6 +620,146 @@ describe("mext inspect ui (CLI)", () => {
       assert.equal(await run(["--port", "x"]).done, 2)
     } finally {
       await mext.close()
+    }
+  })
+})
+
+describe("Apps 패널 (specs/apps.md §10.1 · §10.2)", () => {
+  // 대상 = 화면 명령어 1개 (csp · permissions) + 화면 전용 명령어 1개. 도입 프로젝트 = ext-apps 있음 (저장소 패키지 링크) · 없음
+  let mext: McpHttpServer
+  let inspector: Inspector
+  let project: string
+  let bare: string
+  const VIEW = "<!doctype html><html><body><p>sales view</p></body></html>"
+
+  before(async () => {
+    const view = (description: string, ui: unknown) => defineCommand({ description, readOnly: true, input: z.object({}), ui, execute: () => ({ ok: true }) } as never)
+    mext = await startMcpHttpServer({
+      registry: withViews(
+        createRegistry({
+          commands: [
+            { id: "sales.report", file: "sales/report.ts", command: view("Sales report", { entry: "./v.html", csp: { connectDomains: ["https://api.example.com"] }, permissions: ["clipboardWrite"] }) },
+            { id: "sales.refresh", file: "sales/refresh.ts", command: view("Refresh", { visibility: ["app"] }) },
+          ],
+        }),
+        { html: async (id) => (id === "sales.report" ? VIEW : undefined) },
+      ),
+      name: "shop",
+      server: { port: 0 },
+    })
+    project = tmp("mext-inspect-apps-")
+    mkdirSync(join(project, "node_modules"))
+    for (const pkg of ["@modelcontextprotocol", "zod"]) symlinkSync(join(repo, "node_modules", pkg), join(project, "node_modules", pkg), "dir")
+    bare = tmp("mext-inspect-apps-bare-")
+    inspector = createInspector({ url: mext.url, profiles: parseProfiles({ profiles: { anonymous: {} } }, "inline"), env: {} })
+  })
+  after(async () => {
+    inspector.close()
+    await mext.close()
+  })
+
+  test("ext-apps 없는 프로젝트 = 패널 비활성 + 설치 안내 (페이지 · 포트 = 화면 없는 대상과 같다)", async () => {
+    const apps = await prepareApps({ inspector, cwd: bare })
+    assert.deepEqual(apps, { available: false, reason: "@modelcontextprotocol/ext-apps is not installed in this project. Install it to preview views: npm install -D @modelcontextprotocol/ext-apps" })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: bare, port: 0, apps: apps! })
+    try {
+      assert.equal(ui.sandbox, undefined)
+      assert.doesNotMatch(await (await fetch(ui.url)).text(), /data-mext-apps/)
+      assert.equal((await fetch(new URL("/apps.js", ui.url))).status, 404)
+      const state = await (await fetch(new URL("/api/state", ui.url), { headers: { "X-Mext-Inspect": ui.token } })).json()
+      assert.deepEqual(state.apps, { available: false, reason: apps!.available ? "" : apps!.reason })
+    } finally {
+      await ui.close()
+    }
+  })
+
+  test("패널 스크립트 = 프로젝트의 ext-apps 번들 (.mext/inspect/apps.js). 두 번 = 바이트 동일", async () => {
+    const apps = await prepareApps({ inspector, cwd: project })
+    assert.ok(apps?.available)
+    assert.equal(apps.extAppsVersion, JSON.parse(readFileSync(join(repo, "node_modules/@modelcontextprotocol/ext-apps/package.json"), "utf8")).version)
+    assert.equal(readFileSync(join(project, ".mext/inspect/apps.js"), "utf8"), apps.script)
+    assert.ok(apps.script.includes("ui/notifications/sandbox-resource-ready") && apps.script.includes("data-mext-apps"))
+    const again = await bundleAppsScript({ cwd: project, rolldown: await requireRolldown(project) })
+    assert.equal(again.script, apps.script)
+    assert.ok(!apps.script.includes(project) && !apps.script.includes(repo), "no absolute paths")
+  })
+
+  test("sandbox 포트: proxy 문서 (세션 토큰 없음 · CSP = 화면 csp · frame-ancestors = 페이지) · /api 없음 · Host 검사. 페이지 = 스크립트 · frame-src", async () => {
+    const apps = await prepareApps({ inspector, cwd: project })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: project, port: 0, apps: apps! })
+    try {
+      const sandbox = ui.sandbox!
+      assert.match(sandbox.origin, /^http:\/\/127\.0\.0\.1:\d+$/)
+      assert.notEqual(sandbox.port, ui.port)
+      // 페이지: nonce 붙은 패널 스크립트 · sandbox 출처만 frame 허용
+      const page = await fetch(ui.url)
+      const csp = page.headers.get("content-security-policy")!
+      const nonce = /script-src 'nonce-([^']+)'/.exec(csp)![1]!
+      assert.match(csp, new RegExp(`frame-src ${sandbox.origin.replaceAll(".", "\\.")};`))
+      const html = await page.text()
+      assert.ok(html.includes(`<script type="module" nonce="${nonce}" src="/apps.js" data-mext-apps data-sandbox="${sandbox.origin}"></script>\n</body>`))
+      const script = await fetch(new URL("/apps.js", ui.url))
+      assert.equal(script.headers.get("content-type"), "text/javascript; charset=utf-8")
+      assert.equal(await script.text(), apps!.available ? apps!.script : "")
+
+      // sandbox: 토큰 없음. CSP = 화면 csp (형식 틀린 origin 은 버린다) + frame-ancestors = 페이지 출처
+      const declared = Buffer.from(JSON.stringify({ connectDomains: ["https://api.example.com", "api.bad"] })).toString("base64url")
+      const proxy = await fetch(`${sandbox.origin}/?host=${encodeURIComponent(`http://127.0.0.1:${ui.port}`)}&csp=${declared}`)
+      assert.equal(proxy.status, 200)
+      const proxyCsp = proxy.headers.get("content-security-policy")!
+      assert.match(proxyCsp, /^default-src 'none'; script-src 'unsafe-inline'; .*connect-src https:\/\/api\.example\.com; frame-src 'none'; .*frame-ancestors http:\/\/127\.0\.0\.1:\d+ http:\/\/localhost:\d+$/)
+      assert.doesNotMatch(proxyCsp, /api\.bad/)
+      const body = await proxy.text()
+      assert.ok(!body.includes(ui.token) && body.includes("sandbox-proxy-ready") && body.includes('"allow-scripts allow-forms"'))
+      assert.match((await fetch(`${sandbox.origin}/`)).headers.get("content-security-policy")!, /connect-src 'none'/)
+      for (const path of ["/api/state", "/apps.js", "/x"]) assert.equal((await fetch(`${sandbox.origin}${path}`)).status, 404, path)
+      // sandbox 출처에서 페이지의 /api = 403 (토큰을 알아도)
+      const fromSandbox = await fetch(new URL("/api/state", ui.url), { headers: { "X-Mext-Inspect": ui.token, Origin: sandbox.origin } })
+      assert.equal(fromSandbox.status, 403)
+      // Host 검사
+      const status = (host: string): Promise<number> =>
+        new Promise((resolve, reject) => {
+          const req = request({ host: "127.0.0.1", port: sandbox.port, path: "/", headers: { host } }, (res) => {
+            res.resume()
+            resolve(res.statusCode ?? 0)
+          })
+          req.on("error", reject)
+          req.end()
+        })
+      assert.deepEqual([await status(`127.0.0.1:${sandbox.port}`), await status(`localhost:${sandbox.port}`), await status("evil.example"), await status(`evil.example:${sandbox.port}`)], [200, 200, 403, 403])
+    } finally {
+      await ui.close()
+    }
+  })
+
+  test("/api/state apps · /api/apps/views (프로필의 화면 도구) · /api/apps/resource (UI 자원 · 렌더하지 않을 이유)", async () => {
+    const apps = await prepareApps({ inspector, cwd: project })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: project, port: 0, apps: apps! })
+    const get = async (path: string): Promise<any> => (await fetch(new URL(path, ui.url), { headers: { "X-Mext-Inspect": ui.token } })).json()
+    try {
+      assert.deepEqual((await get("/api/state")).apps, { available: true, extAppsVersion: apps!.available ? apps!.extAppsVersion : "" })
+      assert.deepEqual(await get("/api/apps/views?as=anonymous"), {
+        profile: "anonymous",
+        ok: true,
+        views: [
+          { tool: "sales.refresh", visibility: ["app"] },
+          { tool: "sales.report", resourceUri: "ui://shop/sales.report" },
+        ],
+      })
+      assert.deepEqual(await get(`/api/apps/resource?uri=${encodeURIComponent("ui://shop/sales.report")}`), {
+        profile: "anonymous",
+        ok: true,
+        errors: [],
+        mimeType: "text/html;profile=mcp-app",
+        meta: { csp: { connectDomains: ["https://api.example.com"] }, permissions: { clipboardWrite: {} } },
+        html: VIEW,
+      })
+      const missing = await get(`/api/apps/resource?uri=${encodeURIComponent("ui://shop/nope")}`)
+      assert.equal(missing.ok, false)
+      assert.match(missing.errors[0], /^resources\/read ui:\/\/shop\/nope failed \(-32602\)/)
+      assert.deepEqual((await get(`/api/apps/resource?uri=${encodeURIComponent("https://x.example/v")}`)).errors, ['_meta.ui.resourceUri must be a ui:// URI (got "https://x.example/v")'])
+    } finally {
+      await ui.close()
     }
   })
 })
