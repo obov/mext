@@ -24,7 +24,9 @@ import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { parseStartArgs } from "../start.ts"
-import { assertUiProject, uiProjectOptions } from "../ui.ts"
+import { requireRolldown } from "../build.ts"
+import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
+import { sourceUiViews } from "../ui-bundle.ts"
 import { sourceStdio } from "./dev.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
@@ -68,8 +70,15 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
     const versionFiles = await loadVersionFiles(resolve(io.cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
     assertHttpPaths(registry, config.api, routes, versionFiles)
-    // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 시작 실패
-    assertUiProject(registry, uiProjectOptions(io.cwd, resolveCommandsDir(io.cwd, config), config, registry))
+    // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5) · 번들 (§9, 시작 시 1회). 빌드 오류와 같은 issue = 시작 실패
+    const uiOptions = uiProjectOptions(io.cwd, resolveCommandsDir(io.cwd, config), config, registry)
+    assertUiProject(registry, uiOptions)
+    const views = await sourceUiViews(registry, {
+      ...uiOptions,
+      mode: "eager",
+      importRolldown: () => requireRolldown(io.cwd, SERVE_PROG),
+      warn: (line) => void io.stderr.write(`warning: ${line}\n`),
+    })
     const port = args.port ?? envPort(io.env.PORT) ?? config.server?.port ?? DEFAULT_PORT
     const host = args.host ?? (io.env.HOST === undefined || io.env.HOST === "" ? undefined : io.env.HOST) ?? config.server?.host ?? DEFAULT_HOST
     if (resolveSecret(config, io.env) === undefined) {
@@ -81,7 +90,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     const metaWarned = metaWarning(config.meta, config.auth !== undefined || resolveApi(config.api)?.auth !== undefined)
     if (metaWarned) io.stderr.write(metaWarned)
     server = await startMcpHttpServer({
-      registry,
+      registry: withViews(registry, views),
       instrumentation,
       ...(config.app ? { app: config.app } : {}),
       ...(config.auth ? { auth: config.auth } : {}),

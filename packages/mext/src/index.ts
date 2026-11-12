@@ -155,8 +155,12 @@ export {
   uiProblems,
   uiProjectIssues,
   uiUri,
+  uiViewFile,
+  withViews,
 } from "./ui.ts"
-export type { CommandUi, UiCsp, UiPermission, UiProjectOptions, UiVisibility } from "./ui.ts"
+export type { CommandUi, UiCsp, UiPermission, UiProjectOptions, UiViews, UiVisibility } from "./ui.ts"
+export { bundleUi, bundleUiViews, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
+export type { SourceUiViewsOptions, UiBundle, UiViewSet } from "./ui-bundle.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"
 export type { HttpPathEntry, HttpPathTable } from "./http/paths.ts"
 export { collectVersionFiles, defineVersion, isVersionDefinition, loadVersionFiles } from "./http/version.ts"
@@ -164,7 +168,7 @@ export type { ErrorBody, VersionDefinition, VersionDefinitionInput, VersionFileE
 export { openApiDocuments } from "./http/openapi.ts"
 export type { OpenApiContext, OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 export type { RouteAuth, RouteContext, RouteEntry, RouteHandler, RouteMethod, RouteModule, RouteOptions, ScannedRoute } from "./route.ts"
-export { BUILD_DIR, BUILD_MANIFEST_FILE, buildProject, HANDLER_JS, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
+export { BUILD_DIR, BUILD_MANIFEST_FILE, buildProject, HANDLER_JS, requireRolldown, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
 export type { BuildOptions, BuildResult, BuildWarning, RolldownModule, RolldownOutputItem } from "./build.ts"
 export { formatBuildSummary, runBuild } from "./cli/build.ts"
 export { mextVersion } from "./version.ts"

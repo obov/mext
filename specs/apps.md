@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §4 ~ §7 · §9 (UI 자원 · 도구 연결 · 확장 협상 · 번들) · §10 · manifest ui.file (§3). 구현: §3 (ui 필드 · 검사 · manifest) · §8 빌드 경고.
+미구현: §4 ~ §7 (UI 자원 · 도구 연결 · 확장 협상) · §10. 구현: §3 (ui 필드 · 검사 · manifest) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -250,14 +250,23 @@ client 방식       확인 표시 _meta["dev.mext/approval"] 를 화면 호출�
 
 ```text
 입력              entry HTML. 안의 <script type="module" src="./…"> · <link rel="stylesheet" href="./…"> (로컬 경로) 를 번들해 인라인
-                  스크립트 = rolldown (mext build 와 같은 선택 peer, mext.md §10). TypeScript · JSX · node_modules import (@modelcontextprotocol/ext-apps 등) 포함
-                  외부 URL (https://…) 은 그대로 둔다
-출력              .mext/ui/<명령어 경로>.html (예: .mext/ui/sales/report.html). 스크립트 · CSS 인라인, 로컬 이미지 = data: URL
-검사              외부 URL 의 origin 이 csp.resourceDomains 에 없음 = 빌드 경고 (호스트가 막는다)
-                  entry 없음 · HTML 파싱 실패 · 번들 실패 = 빌드 오류 (INVALID_UI). 검증 오류는 모아 한 번에 출력 (mext.md §10)
+                  스크립트 = rolldown (mext build 와 같은 선택 peer, mext.md §10. platform browser · 분할 없음 · process.env.NODE_ENV = "production").
+                  TypeScript · JSX · node_modules import (@modelcontextprotocol/ext-apps 등) 포함. 해석 못 한 import = 번들 오류
+                  JS 안 CSS import = 내용을 그 <script> 앞 <style> 로 (모듈 실행 순서). CSS 의 로컬 @import = 내용 인라인
+                  외부 URL (https://… · //…) 은 그대로 둔다. / 시작 로컬 경로 = 프로젝트 루트 기준, 그 외 = 참조한 파일 기준
+HTML 읽기         의존 없는 최소 태그 스캐너 (주석 · script · style 내용은 태그로 읽지 않는다). 태그 · 속성을 읽지 못함 = 번들 오류
+data: URL         로컬 파일 참조 = img · source · audio · track · input src, video src · poster, link rel icon, CSS url(), JS import.
+                  이미지 · 글꼴 · 미디어 확장자 (png jpg jpeg gif webp avif svg ico bmp woff woff2 ttf otf mp3 wav mp4 webm). 크기 상한 없음.
+                  그 외 확장자 = 번들 오류. srcset · style 속성 · a href 는 바꾸지 않는다
+출력              .mext/ui/<명령어 파일 경로>.html (예: commands/sales/report.ts → .mext/ui/sales/report.html). manifest commands[].ui.file = 그 경로
+                  같은 entry 를 쓰는 명령어 = 번들 1번, 명령어마다 같은 파일
+검사              외부 URL 의 origin 이 csp.resourceDomains 에 없음 = 빌드 경고 UI_EXTERNAL_URL (명령어 · origin 당 1줄, 호스트가 막는다)
+                  대상 = script src · link (stylesheet · icon) href · 미디어 src · CSS url() · @import
+                  entry 없음 · HTML 파싱 실패 · 로컬 파일 없음 · 번들 실패 = 빌드 오류 (INVALID_UI). 검증 오류는 모아 한 번에 출력 (mext.md §10)
 rolldown 없음     ui entry 가 있는 프로젝트만 설치 안내 오류 (mext build · mext dev · mext serve). 없는 프로젝트 = 지금과 같다
 mext start        .mext/ui/ 파일만 읽는다 (번들하지 않는다)
-mext dev          첫 resources/read 에서 번들 후 메모리 보관. 감시 대상 = 지금 감시 + entry 와 번들 입력 파일. 변경 = 지금처럼 자식 교체 (보관 무효)
+mext dev          첫 resources/read 에서 번들 후 메모리 보관 (키 = entry 절대 경로, 자식 수명). 감시 대상 = 지금 감시 + entry 와 번들 입력 파일
+                  (감시 폴더 · node_modules 밖, 번들 후 자식이 보고). 변경 = 지금처럼 자식 교체 (보관 무효). mext dev --stdio = 감시 없음
                   번들 오류 = 그 read 만 실패 (-32603 + stderr). 서버는 계속 처리
 mext serve        시작 시 1회 번들 (메모리, rolldown 필요). 실패 = 시작 실패 (로드 오류와 같다)
 결정적 번들       같은 소스 · 같은 의존성 = 바이트 단위로 같은 HTML. mext build · mext dev · mext serve · Node · Bun 모두 같은 출력

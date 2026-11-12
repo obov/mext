@@ -21,7 +21,9 @@ import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath, type TypesConfig } from "../typegen.ts"
-import { assertUiProject, uiProjectOptions } from "../ui.ts"
+import { requireRolldown } from "../build.ts"
+import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
+import { sourceUiViews } from "../ui-bundle.ts"
 import { tapAudit } from "./dev-tap.ts"
 
 /** 자식 → 부모 */
@@ -29,6 +31,8 @@ export type DevChildMessage =
   | { type: "error"; message: string }
   /** 감사 tap (spec §10): 호출 1건의 감사 이벤트 */
   | { type: "audit"; event: AuditEvent }
+  /** 화면 번들 입력 파일 (절대 경로, specs/apps.md §9). 감시 대상 추가 */
+  | { type: "watch"; files: string[] }
 | {
       type: "config"
       commandsDir: string
@@ -86,10 +90,19 @@ async function main(): Promise<void> {
   const versionFiles = await loadVersionFiles(resolve(cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
   assertHttpPaths(registry, config.api, routes, versionFiles)
   // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 로드 오류
-  assertUiProject(registry, uiProjectOptions(cwd, commandsDir, config, registry))
+  const uiOptions = uiProjectOptions(cwd, commandsDir, config, registry)
+  assertUiProject(registry, uiOptions)
+  // 화면 번들 (§9): 첫 요청에서 번들 · 보관 (자식 교체 = 무효). 입력 파일 = 감독 프로세스 감시 대상
+  const views = await sourceUiViews(registry, {
+    ...uiOptions,
+    mode: "lazy",
+    importRolldown: () => requireRolldown(cwd, "mext dev"),
+    warn: (line) => void process.stderr.write(`mext dev: ${line}\n`),
+    onInputs: (files) => void send({ type: "watch", files: [...files] }),
+  })
   generateTypes(cwd, config.types, commandsDir, () => projectTypeSources({ cwd, config, registry, routes, versionFiles }))
   // 감사 tap: 모든 호출의 이벤트를 감독 프로세스로 (전달을 기다리지 않는다). 프로젝트 audit 설정의 동작은 그대로
-  const tapped = tapAudit(registry, config.audit, (event) => {
+  const tapped = tapAudit(withViews(registry, views), config.audit, (event) => {
     if (process.connected) process.send!({ type: "audit", event } satisfies DevChildMessage, undefined, {}, () => {})
   })
   const meta = sourceMeta(cwd, config, process.env, true)

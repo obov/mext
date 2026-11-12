@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { COMMAND, isCommand, type Command } from "./command.ts"
@@ -12,7 +13,7 @@ import { createLazyRegistry, type Registry } from "./registry.ts"
 import { createLazyPromptSet, isPrompt, type PromptSet } from "./prompt.ts"
 import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.ts"
 import type { RouteEntry, RouteModule } from "./route.ts"
-import { uiFromManifest } from "./ui.ts"
+import { uiFromManifest, type UiViews } from "./ui.ts"
 import { mextVersion } from "./version.ts"
 import { metaWarning, serverMeta, type MetaOptions } from "./http/meta.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
@@ -306,7 +307,24 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       ...manifest.namespaces,
     ],
   })
-  return { ...registry, ...(resources ? { resources } : {}), ...(prompts ? { prompts } : {}) }
+  const views = viewsFromManifest(manifest, base)
+  return { ...registry, ...(resources ? { resources } : {}), ...(prompts ? { prompts } : {}), ...(views ? { views } : {}) }
+}
+
+/** manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). 번들하지 않는다 (specs/apps.md §9) */
+function viewsFromManifest(manifest: BuildManifest, base: URL): UiViews | undefined {
+  const files = new Map(manifest.commands.flatMap((c) => (c.ui?.file !== undefined ? [[c.id, c.ui.file] as const] : [])))
+  if (files.size === 0) return undefined
+  const cache = new Map<string, string>()
+  return {
+    async html(id) {
+      const file = files.get(id)
+      if (file === undefined) return undefined
+      let html = cache.get(id)
+      if (html === undefined) cache.set(id, (html = await readFile(new URL(file, base), "utf8")))
+      return html
+    },
+  }
 }
 
 /** manifest.prompts → lazy PromptSet. 없거나 비면 undefined (프롬프트 기능 없음) */

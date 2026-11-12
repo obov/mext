@@ -155,17 +155,35 @@ export function uiPrefix(serverName: string | undefined): string {
   return `${UI_SCHEME}${encodeURIComponent(serverName ?? "mext")}/`
 }
 
-/** .mext/manifest.json 의 commands[].ui (BuildManifestUi). entry 가 있으면 uri 를 앞에 */
-export function manifestUi(ui: Readonly<CommandUi>, uri: string): { uri?: string } & CommandUi {
+/** .mext/manifest.json 의 commands[].ui (BuildManifestUi). entry 가 있으면 uri · file (.mext 기준 번들 HTML) 을 앞에 */
+export function manifestUi(ui: Readonly<CommandUi>, uri: string, file?: string): { uri?: string; file?: string } & CommandUi {
   const { entry, ...rest } = structuredClone(ui) as CommandUi
-  return entry !== undefined ? { uri, entry, ...rest } : rest
+  return entry !== undefined ? { uri, entry, ...(file !== undefined ? { file } : {}), ...rest } : rest
 }
 
 /** manifest commands[].ui → 정규형 (mext start · handler.js 의 lazy Registry) */
-export function uiFromManifest(value: ({ uri?: string } & CommandUi) | undefined): Readonly<CommandUi> | undefined {
+export function uiFromManifest(value: ({ uri?: string; file?: string } & CommandUi) | undefined): Readonly<CommandUi> | undefined {
   if (value === undefined) return undefined
-  const { uri: _uri, ...ui } = value
+  const { uri: _uri, file: _file, ...ui } = value
   return normalizeUi(ui)
+}
+
+/** 번들 HTML 의 .mext 기준 경로 = ui/<명령어 파일 경로>.html (specs/apps.md §9) */
+export function uiViewFile(commandFile: string): string {
+  return `ui/${commandFile.replace(/\.ts$/, "")}.html`
+}
+
+/**
+ * 명령어 화면 HTML 공급 (specs/apps.md §9). mext start = .mext/ui/ 파일, mext serve = 시작 시 번들, mext dev = 첫 요청에서 번들.
+ * UI 자원 read (§4) 가 쓴다
+ */
+export interface UiViews {
+  /** 번들 HTML. entry 없는 · 모르는 명령어 = undefined. 번들 · 읽기 실패 = reject */
+  html(id: string): Promise<string | undefined>
+}
+
+export function withViews<R extends object>(registry: R, views: UiViews | undefined): R & { views?: UiViews } {
+  return views ? { ...registry, views } : registry
 }
 
 /** ui 를 쓰는 명령어 (ID 순) */

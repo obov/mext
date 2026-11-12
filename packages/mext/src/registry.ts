@@ -4,7 +4,7 @@ import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment, parentNamespace, RESERVED_ROOT_SEGMENTS } from "./ids.ts"
 import type { PromptSet } from "./prompt.ts"
 import type { ResourceSet } from "./resource.ts"
-import { normalizeUi, uiProblems, type CommandUi } from "./ui.ts"
+import { normalizeUi, uiProblems, type CommandUi, type UiViews } from "./ui.ts"
 
 export type JsonSchema = Record<string, unknown>
 
@@ -70,6 +70,8 @@ export interface Registry {
   readonly resources?: ResourceSet
   /** MCP 프롬프트 (prompts/, §12.3). 없음 = 기능 없음 (capability 미선언). 이름 순 */
   readonly prompts?: PromptSet
+  /** MCP Apps 화면 HTML (specs/apps.md §9). 없음 = entry 있는 ui 명령어 없음 */
+  readonly views?: UiViews
 }
 
 /** 명령어 목록에서 Registry 생성. ID · 별칭 · 스키마 규칙 위반은 MextBuildError */
