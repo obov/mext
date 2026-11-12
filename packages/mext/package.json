@@ -1,6 +1,6 @@
 {
   "name": "@obov/mext",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "File-based commands exposed as both CLI and MCP server (Streamable HTTP · stdio, MCP 2026-07-28)",
   "license": "MIT",
   "type": "module",
