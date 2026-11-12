@@ -14,6 +14,7 @@ import { DEFAULT_HOST, DEFAULT_PORT } from "../mcp/constants.ts"
 import { startMcpHttpServer, type McpHttpServer } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
+import { assertHttpPaths } from "../http/paths.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { parseStartArgs } from "../start.ts"
@@ -57,6 +58,8 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
     const routes = await loadRoutes(resolveRoutesDir(io.cwd, config))
+    // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
+    assertHttpPaths(registry, config.api, routes)
     const port = args.port ?? envPort(io.env.PORT) ?? config.server?.port ?? DEFAULT_PORT
     const host = args.host ?? (io.env.HOST === undefined || io.env.HOST === "" ? undefined : io.env.HOST) ?? config.server?.host ?? DEFAULT_HOST
     if (resolveSecret(config, io.env) === undefined) {

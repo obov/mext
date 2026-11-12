@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import type { ManifestApi } from "./http/config.ts"
+import type { CommandDeprecation, CommandHttp } from "./http/definition.ts"
 import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
 import type { ManifestPrompt } from "./prompt.ts"
@@ -29,6 +31,8 @@ export interface ManifestCommand {
   outputSchema?: JsonSchema
   /** task 명령어 (§12.6). 없음 = 동기 명령어 */
   task?: { ttlMs: number }
+  /** deprecated (specs/http.md §6.2). 없음 = deprecated 아님. 있으면 manifestHash 입력 */
+  deprecated?: CommandDeprecation
 }
 
 export interface ManifestNamespace {
@@ -66,6 +70,7 @@ export function describeCommand(entry: RegisteredCommand): ManifestCommand {
   if (entry.file !== undefined) out.file = entry.file
   if (entry.outputSchema !== undefined) out.outputSchema = entry.outputSchema
   if (c.task !== undefined) out.task = { ttlMs: c.task.ttlMs }
+  if (c.deprecated !== undefined) out.deprecated = { ...c.deprecated }
   return out
 }
 
@@ -99,6 +104,8 @@ export interface BuildManifestCommand extends ManifestCommand {
    * help · tools/list · 고객 CLI 내장 manifest 에는 싣지 않는다
    */
   expose?: Record<string, boolean>
+  /** HTTP API 메타데이터 (defineCommand http, specs/http.md §3.1). 없음 = 기본 경로. help · 고객 CLI 내장 manifest 에는 싣지 않는다 */
+  http?: CommandHttp | false
 }
 
 /** mext build 의 .mext/manifest.json 자원: 자원 메타데이터 + 번들 모듈 경로 */
@@ -141,6 +148,8 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   prompts?: BuildManifestPrompt[]
   /** routes/ (§12.4). 경로 순. route 가 없으면 생략. manifestHash 에 포함하지 않는다 (명령어 계약 아님) */
   routes?: BuildManifestRoute[]
+  /** HTTP API 설정 (specs/http.md §2). api 설정이 없으면 생략 */
+  api?: ManifestApi
 }
 
 /** .mext/manifest.json 의 route */
@@ -162,7 +171,7 @@ export interface BuildManifestRoute {
 
 /**
  * 명령어 계약의 지문: ID · 별칭 · positional · 입력 스키마 · 안전성 메타데이터 (readOnly · destructive ·
- * requiresConfirmation · needsApproval (조건식일 때만) · scopes) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
+ * requiresConfirmation · needsApproval (조건식일 때만) · scopes) · deprecated (있을 때만) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
  * 설명 · examples · outputSchema · task · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
  * extra.resources = 자원 uri (고정 URI · 템플릿 원문, §12.3), extra.prompts = 프롬프트 이름 · args JSON Schema (§12.3).
  * 둘 다 없거나 비면 명령어만의 값과 같다.
@@ -184,6 +193,8 @@ export function manifestHash(
       requiresConfirmation: c.requiresConfirmation,
       // 조건식일 때만 (없으면 속성 생략 = 기존 값과 같다)
       needsApproval: c.needsApproval,
+      // deprecated 명령어만 (없으면 속성 생략 = 기존 값과 같다)
+      deprecated: c.deprecated,
       scopes: [...c.scopes].sort(),
     }))
   const resources = [...(extra.resources ?? [])].sort()

@@ -12,6 +12,7 @@ import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
+import { assertHttpPaths } from "../http/paths.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { resolveTypesPath, writeTypes } from "../typegen.ts"
@@ -72,6 +73,8 @@ async function main(): Promise<void> {
     await loadPromptSet(promptsDir),
   )
   const routes = await loadRoutes(routesDir)
+  // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
+  assertHttpPaths(registry, config.api, routes)
   generateTypes(cwd, config.types, commandsDir)
   // 감사 tap: 모든 호출의 이벤트를 감독 프로세스로 (전달을 기다리지 않는다). 프로젝트 audit 설정의 동작은 그대로
   const tapped = tapAudit(registry, config.audit, (event) => {

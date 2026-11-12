@@ -1,6 +1,14 @@
 import type * as z from "zod"
 import { commandAuditProblem, type AuditTarget } from "./audit.ts"
 import { exposeProblem, type Caller, type Exposure } from "./caller.ts"
+import {
+  commandHttpProblem,
+  deprecationProblem,
+  normalizeDeprecation,
+  normalizeHttp,
+  type CommandDeprecation,
+  type CommandHttp,
+} from "./http/definition.ts"
 import type { Principal } from "./principal.ts"
 
 /**
@@ -125,6 +133,13 @@ export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType
    * ctx = execute 와 같은 ctx (ctx.caller 의 표면 · 행위자). MRTR 재시도마다 다시 호출되므로 부작용 없는 판정만
    */
   authorize?(input: z.output<I>, ctx: CommandContext): boolean | Promise<boolean>
+  /**
+   * HTTP API (specs/http.md §3.1). 경로 · 메서드 · CommandError code 별 상태 · since · until. 없음 = POST /<ver>/actions/<id>.
+   * false = HTTP API 에 없다 (MCP · CLI 는 그대로). api 설정이 없으면 쓰이지 않는다
+   */
+  http?: CommandHttp | false
+  /** 이 명령어를 쓰지 않게 한다 (specs/http.md §6.2). 모든 표면에 표시. true 또는 { replacement, at, message } */
+  deprecated?: boolean | CommandDeprecation
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -164,6 +179,10 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown, O ext
   readonly expose?: Exposure
   /** 실행 가드 (§4). 없음 = 가드 없음. lazy Registry 의 메타데이터 명령어에는 없다 (모듈 로드 후의 명령어에서 읽는다) */
   authorize?(input: z.output<I>, ctx: CommandContext): boolean | Promise<boolean>
+  /** HTTP API 메타데이터 (specs/http.md §3.1). 없음 = 기본 경로, false = HTTP API 에 없다 */
+  readonly http?: Readonly<CommandHttp> | false
+  /** deprecated (specs/http.md §6.2). 없음 = deprecated 아님 */
+  readonly deprecated?: Readonly<CommandDeprecation>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -206,6 +225,16 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     throw new TypeError("defineCommand: needsApproval must be a boolean or a function")
   }
   // 항상 필요 = requiresConfirmation (정규형). 조건식은 항상 필요가 아닐 때만 남긴다
+  if (d.http !== undefined) {
+    const problem = commandHttpProblem(d.http)
+    if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
+  }
+  const http = d.http === undefined ? undefined : normalizeHttp(d.http)
+  if (d.deprecated !== undefined) {
+    const problem = deprecationProblem(d.deprecated)
+    if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
+  }
+  const deprecated = normalizeDeprecation(d.deprecated)
   const alwaysApproval = d.requiresConfirmation === true || d.needsApproval === true
   const approvalCondition = !alwaysApproval && typeof d.needsApproval === "function" ? d.needsApproval : undefined
   const execute = d.execute
@@ -238,6 +267,8 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
           },
         }
       : {}),
+    ...(http !== undefined ? { http } : {}),
+    ...(deprecated ? { deprecated } : {}),
     execute(input: z.output<I>, ctx: CommandContext) {
       return execute.call(definition, input, ctx)
     },
