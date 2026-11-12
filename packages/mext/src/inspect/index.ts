@@ -15,10 +15,11 @@ export type {
   AgentToolCall,
   InstructOptions,
 } from "./agent.ts"
-export { checkApps, compareApps, createAppsClient, isViewTool, readViewResource, UI_EXTENSIONS } from "./app.ts"
+export { checkApps, compareApps, createAppsClient, isViewTool, readViewResource, resourceWarnings, UI_EXTENSIONS } from "./app.ts"
 export type { AppReport, AppsClient, AppsClientOptions, AppsComparison, AppsSide, AppView, CheckAppsOptions, ViewResource } from "./app.ts"
 export { APPS_SCRIPT_FILE, AppsUnavailableError, bundleAppsScript, prepareApps, viewCsp } from "./apps.ts"
 export type { PrepareAppsOptions, UiApps } from "./apps.ts"
+export { permissionsAllow } from "./apps-sandbox.ts"
 export { auditChannel, devAuditSource, resolveAudit } from "./audit.ts"
 export type { AuditAvailability, AuditChannel, AuditSource, DevAuditCredentials, DevAuditSourceOptions } from "./audit.ts"
 export { startUiServer, UI_DEFAULT_PORT, UI_TOKEN_HEADER } from "./ui-server.ts"

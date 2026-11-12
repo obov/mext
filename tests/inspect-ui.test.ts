@@ -28,7 +28,10 @@ import {
   loadProfiles,
   parseProfiles,
   bundleAppsScript,
+  checkApps,
+  permissionsAllow,
   prepareApps,
+  viewCsp,
   resolveAudit,
   startUiServer,
   type AgentObservation,
@@ -631,7 +634,8 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
   let inspector: Inspector
   let project: string
   let bare: string
-  const VIEW = "<!doctype html><html><body><p>sales view</p></body></html>"
+  // csp 밖 외부 URL 2개 (script = resourceDomains · iframe = frameDomains): 정적 점검 경고 (§10.5)
+  const VIEW = '<!doctype html><html><body><p>sales view</p><script src="https://cdn.other.example/x.js"></script><iframe src="https://embed.other.example/p"></iframe></body></html>'
 
   before(async () => {
     const view = (description: string, ui: unknown, more: object = {}) => defineCommand({ description, readOnly: true, input: z.object({}), ui, execute: () => ({ ok: true }), ...more } as never)
@@ -716,6 +720,12 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
       assert.doesNotMatch(proxyCsp, /api\.bad/)
       const body = await proxy.text()
       assert.ok(!body.includes(ui.token) && body.includes("sandbox-proxy-ready") && body.includes('"allow-scripts allow-forms"'))
+      // 화면 iframe allow = ?permissions= 의 선언된 기능만 (선언 밖 = 없음). CSP 위반 listener 를 화면 HTML 앞에 넣는다
+      assert.ok(body.includes('"allow":""') && body.includes("securitypolicyviolation") && body.includes("mext/csp-violation"))
+      const permitted = Buffer.from(JSON.stringify({ clipboardWrite: {}, usb: {} })).toString("base64url")
+      const withAllow = await (await fetch(`${sandbox.origin}/?host=${encodeURIComponent(`http://127.0.0.1:${ui.port}`)}&permissions=${permitted}`)).text()
+      assert.ok(withAllow.includes('"allow":"clipboard-write"'))
+      for (const feature of ["camera", "microphone", "geolocation", "usb"]) assert.ok(!withAllow.includes(`"allow":"${feature}`) && !withAllow.includes(`; ${feature}"`), feature)
       assert.match((await fetch(`${sandbox.origin}/`)).headers.get("content-security-policy")!, /connect-src 'none'/)
       for (const path of ["/api/state", "/apps.js", "/x"]) assert.equal((await fetch(`${sandbox.origin}${path}`)).status, 404, path)
       // sandbox 출처에서 페이지의 /api = 403 (토큰을 알아도)
@@ -792,7 +802,16 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
         mimeType: "text/html;profile=mcp-app",
         meta: { csp: { connectDomains: ["https://api.example.com"] }, permissions: { clipboardWrite: {} } },
         html: VIEW,
+        warnings: [
+          "https://cdn.other.example is not in ui.csp.resourceDomains; hosts block https://cdn.other.example/x.js",
+          "https://embed.other.example is not in ui.csp.frameDomains; hosts block https://embed.other.example/p",
+        ],
+        csp: viewCsp({ connectDomains: ["https://api.example.com"] }),
+        allow: "clipboard-write",
       })
+      // 정적 점검 = mext inspect app 과 같은 결과
+      const report = await checkApps({ url: mext.url, tool: "sales.report" })
+      assert.deepEqual((await get(`/api/apps/resource?uri=${encodeURIComponent("ui://shop/sales.report")}`)).warnings, report.views[0]!.warnings)
       const missing = await get(`/api/apps/resource?uri=${encodeURIComponent("ui://shop/nope")}`)
       assert.equal(missing.ok, false)
       assert.match(missing.errors[0], /^resources\/read ui:\/\/shop\/nope failed \(-32602\)/)
@@ -869,5 +888,66 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
     } finally {
       await ui.close()
     }
+  })
+})
+
+describe("CSP 점검 (specs/apps.md §10.5)", () => {
+  /** CSP 문자열 → { 지시어: 값 } */
+  const directives = (csp: unknown): Record<string, string> =>
+    Object.fromEntries(
+      viewCsp(csp)
+        .split("; ")
+        .map((part) => {
+          const [name, ...values] = part.split(" ")
+          return [name!, values.join(" ")]
+        }),
+    )
+  const DEFAULT = {
+    "default-src": "'none'",
+    "script-src": "'unsafe-inline'",
+    "style-src": "'unsafe-inline'",
+    "img-src": "data: blob:",
+    "font-src": "data:",
+    "media-src": "data: blob:",
+    "connect-src": "'none'",
+    "frame-src": "'none'",
+    "base-uri": "'none'",
+    "object-src": "'none'",
+  }
+
+  test("선언 없음 = 사양 기본 (외부 요청 없음). 객체가 아님 · 빈 선언도 같다", () => {
+    assert.deepEqual(directives(undefined), DEFAULT)
+    for (const csp of [{}, "x", [], null, { connectDomains: "https://api.example.com" }]) assert.equal(viewCsp(csp), viewCsp(undefined), JSON.stringify(csp))
+  })
+
+  test("지시어별: resourceDomains = script · style · img · font · media, connectDomains = connect-src, frameDomains = frame-src, baseUriDomains = base-uri", () => {
+    const resources = directives({ resourceDomains: ["https://cdn.example.com", "https://*.img.example.com"] })
+    for (const key of ["script-src", "style-src", "img-src", "font-src", "media-src"] as const) {
+      assert.equal(resources[key], `${DEFAULT[key]} https://cdn.example.com https://*.img.example.com`, key)
+    }
+    assert.deepEqual([resources["connect-src"], resources["frame-src"], resources["base-uri"]], ["'none'", "'none'", "'none'"])
+    assert.deepEqual(directives({ connectDomains: ["https://api.example.com", "wss://live.example.com:8443"] }), {
+      ...DEFAULT,
+      "connect-src": "https://api.example.com wss://live.example.com:8443",
+    })
+    assert.deepEqual(directives({ frameDomains: ["https://embed.example.com"] }), { ...DEFAULT, "frame-src": "https://embed.example.com" })
+    assert.deepEqual(directives({ baseUriDomains: ["https://base.example.com"] }), { ...DEFAULT, "base-uri": "https://base.example.com" })
+  })
+
+  test("선언보다 넓히지 않는다: origin 형식이 아닌 값 (전체 와일드카드 · 스킴만 · 키워드 · 경로 · 지시어 주입) = 버린다", () => {
+    const bad = ["*", "https:", "'unsafe-eval'", "https://a.example.com/path", "https://ok.example.com; script-src *", "data:"]
+    const csp = viewCsp({ connectDomains: bad, frameDomains: ["https://*.example.com", ...bad], resourceDomains: bad, baseUriDomains: bad })
+    assert.equal(csp, viewCsp(undefined))
+    assert.equal(csp.split("; ").length, Object.keys(DEFAULT).length)
+  })
+
+  test("permissions → iframe allow: 선언된 아는 기능만. 선언 밖 · 모르는 이름 = 넣지 않는다", () => {
+    assert.equal(permissionsAllow(undefined), "")
+    assert.equal(permissionsAllow({}), "")
+    assert.equal(permissionsAllow({ clipboardWrite: {} }), "clipboard-write")
+    assert.equal(permissionsAllow(["camera"]), "camera")
+    assert.equal(permissionsAllow({ camera: {}, microphone: {}, geolocation: {}, clipboardWrite: {} }), "camera; microphone; geolocation; clipboard-write")
+    assert.equal(permissionsAllow({ usb: {}, toString: {}, ["__proto__"]: {}, "clipboard-write": {} }), "")
+    assert.equal(permissionsAllow("camera"), "")
   })
 })

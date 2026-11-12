@@ -9,7 +9,7 @@ import { BUILD_DIR, requireRolldown, RolldownUnavailableError, type RolldownModu
 import { isRecord } from "../remote/client.ts"
 import { cspProblems, type UiCsp } from "../ui.ts"
 import { isViewTool } from "./app.ts"
-import { sandboxDocument } from "./apps-sandbox.ts"
+import { permissionsAllow, sandboxDocument } from "./apps-sandbox.ts"
 import type { Inspector } from "./inspector.ts"
 
 /**
@@ -172,7 +172,6 @@ export interface SandboxServer {
  */
 export async function startSandboxServer(options: { port: number; pagePort: number; host: string }): Promise<SandboxServer> {
   const pages = [`http://${options.host}:${options.pagePort}`, `http://localhost:${options.pagePort}`]
-  const document = sandboxDocument(pages)
   let port = 0
   const handle = (req: IncomingMessage, res: ServerResponse): void => {
     res.setHeader("cache-control", "no-store")
@@ -182,10 +181,10 @@ export async function startSandboxServer(options: { port: number; pagePort: numb
     if (url.pathname !== "/" || (req.method !== "GET" && req.method !== "HEAD")) return text(res, 404, "Not found.")
     res.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": `${viewCsp(parseCsp(url.searchParams.get("csp")))}; frame-ancestors ${pages.join(" ")}`,
+      "content-security-policy": `${viewCsp(parseParam(url.searchParams.get("csp")))}; frame-ancestors ${pages.join(" ")}`,
       "referrer-policy": "no-referrer",
     })
-    res.end(req.method === "HEAD" ? undefined : document)
+    res.end(req.method === "HEAD" ? undefined : sandboxDocument(pages, permissionsAllow(parseParam(url.searchParams.get("permissions")))))
   }
   const server: Server = createServer(handle)
   await new Promise<void>((done, reject) => {
@@ -206,8 +205,8 @@ export async function startSandboxServer(options: { port: number; pagePort: numb
   }
 }
 
-/** ?csp= = base64url JSON (페이지가 자원 _meta.ui.csp 를 그대로 싣는다). 읽을 수 없음 = 기본 CSP */
-function parseCsp(value: string | null): unknown {
+/** ?csp= · ?permissions= = base64url JSON (페이지가 자원 _meta.ui.csp · permissions 를 그대로 싣는다). 읽을 수 없음 = 없음 (기본 CSP · allow 없음) */
+function parseParam(value: string | null): unknown {
   if (!value) return undefined
   try {
     return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as unknown

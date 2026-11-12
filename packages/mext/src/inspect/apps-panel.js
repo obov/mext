@@ -159,7 +159,7 @@ async function openView(tool, view) {
   }
   await closeView()
   const profile = S.profile
-  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], calls: [], relays: new AbortController(), open: true }
+  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], calls: [], violations: [], relays: new AbortController(), open: true }
   P.session = session
   dock.hidden = false
   frameBox.replaceChildren(h("div", { class: "muted" }, "Reading the UI resource…"))
@@ -174,7 +174,8 @@ async function openView(tool, view) {
   }
   if (P.session !== session) return
   const size = typeof resource.html === "string" ? `${new Blob([resource.html]).size} bytes` : "no content"
-  mark(session, "resources/read", resource.ok ? `${resource.mimeType}, ${size}` : resource.errors.join("; "), !resource.ok)
+  const warned = resource.warnings && resource.warnings.length ? ` · ${resource.warnings.length} CSP warning(s), see the CSP tab` : ""
+  mark(session, "resources/read", resource.ok ? `${resource.mimeType}, ${size}${warned}` : resource.errors.join("; "), !resource.ok)
   if (!resource.ok) {
     // 결과 없음 호출: 렌더하지 않고 이유 (§10.2)
     session.open = false
@@ -211,9 +212,10 @@ async function runCall(session) {
 
 async function mount(session) {
   const meta = session.resource.meta || {}
-  const iframe = h("iframe", { title: `${session.tool} view`, src: `${SANDBOX}/?host=${encodeURIComponent(location.origin)}&csp=${base64url(JSON.stringify(meta.csp || {}))}` })
-  const allow = allowOf(meta.permissions)
-  if (allow) iframe.setAttribute("allow", allow)
+  // CSP · allow = sandbox 서버가 선언값으로 만든다 (§10.5). 바깥 iframe allow = 서버가 계산한 같은 값
+  const params = `host=${encodeURIComponent(location.origin)}&csp=${base64url(JSON.stringify(meta.csp || {}))}&permissions=${base64url(JSON.stringify(meta.permissions || {}))}`
+  const iframe = h("iframe", { title: `${session.tool} view`, src: `${SANDBOX}/?${params}` })
+  if (session.resource.allow) iframe.setAttribute("allow", session.resource.allow)
   frameBox.replaceChildren(iframe)
   session.iframe = iframe
   const bridge = new AppBridge(
@@ -275,7 +277,10 @@ async function mount(session) {
     return send(message, options)
   }
   const listener = (event) => {
-    if (event.source === iframe.contentWindow) record(session, "in", event.data)
+    if (event.source !== iframe.contentWindow) return
+    const violation = event.data && typeof event.data === "object" ? event.data["mext/csp-violation"] : undefined
+    if (violation && typeof violation === "object") return violated(session, violation)
+    record(session, "in", event.data)
   }
   window.addEventListener("message", listener)
   session.cleanup = () => window.removeEventListener("message", listener)
@@ -413,10 +418,12 @@ function hostContext() {
   }
 }
 
-const FEATURES = { camera: "camera", microphone: "microphone", geolocation: "geolocation", clipboardWrite: "clipboard-write" }
-function allowOf(permissions) {
-  const names = Array.isArray(permissions) ? permissions : Object.keys(permissions || {})
-  return names.map((name) => FEATURES[name]).filter(Boolean).join("; ")
+/** 화면의 CSP 위반 (sandbox 의 securitypolicyviolation listener 가 알림. 화면이 보낼 수도 있는 값이라 표시만) */
+function violated(session, v) {
+  if (P.session !== session || session.violations.length >= MESSAGE_LIMIT) return
+  const text = (value) => (typeof value === "string" ? value : value === undefined || value === null ? "" : String(value))
+  session.violations.push({ at: now(), directive: text(v.directive), blocked: text(v.blockedURI), source: text(v.sourceFile), line: Number(v.line) || 0, column: Number(v.column) || 0, sample: text(v.sample) })
+  render()
 }
 
 function base64url(text) {
@@ -466,6 +473,7 @@ function render() {
     ...(session.resource && session.resource.meta && session.resource.meta.domain !== undefined
       ? [h("span", { class: "chip", title: "Host-specific; the inspector renders on its sandbox origin instead" }, `domain ${JSON.stringify(session.resource.meta.domain)}: not applied`)]
       : []),
+    ...(session.violations.length ? [h("button", { class: "chip bad", title: "Requests the view's CSP blocked", onclick: () => ((P.tab = "csp"), renderPane()) }, `CSP violations ${session.violations.length}`)] : []),
     h("span", { class: "grow" }),
     h("button", { onclick: () => void openView(session.tool, session.view), disabled: S.running !== null }, "Reopen"),
     h("button", { onclick: () => void closeView(), disabled: !session.open }, "Close"),
@@ -484,6 +492,7 @@ function renderPane() {
     tab("lifecycle", "Lifecycle"),
     tab("messages", `Messages (${session.messages.length})`),
     tab("calls", `Calls from the view (${session.calls.length})`),
+    tab("csp", `CSP (${session.violations.length})`),
     tab("model", `For the model (${session.model.length})`),
     tab("host", "Host"),
     tab("compare", "Without MCP Apps"),
@@ -522,6 +531,8 @@ function renderPane() {
       h("div", { class: "note" }, "tools/call requests from the view. The inspector relays them as the host: a tool whose _meta.ui.visibility has no “app” is refused without a request. Each call has its own trace ID; the server's audit events with that ID are shown with it."),
       ...(session.calls.length ? session.calls.map((entry) => viewCallEntry(session, entry)) : [h("div", { class: "muted" }, "No calls from the view yet.")]),
     )
+  } else if (P.tab === "csp") {
+    pane.replaceChildren(...cspView(session))
   } else if (P.tab === "host") {
     pane.replaceChildren(...hostControls())
   } else if (P.tab === "compare") {
@@ -563,6 +574,33 @@ function viewCallEntry(session, entry) {
     ...events.map((e) => jsonBlock(auditLine(e))),
     h("details", {}, h("summary", {}, "Arguments · result sent to the view"), jsonBlock({ arguments: entry.arguments, result: entry.result })),
   )
+}
+
+/** CSP 점검 (§10.5): 적용한 CSP · allow · 렌더 전 정적 점검 (mext inspect app 과 같은 경고) · 위반 */
+function cspView(session) {
+  const resource = session.resource
+  if (!resource) return [h("div", { class: "muted" }, "The UI resource has not been read.")]
+  const since = (at) => `+${Math.round(at - session.started)} ms`
+  return [
+    h("div", { class: "note" }, "The view's CSP is built from the resource's _meta.ui.csp (none = the spec default: no external requests). It is never broader than declared."),
+    h("strong", {}, "Applied CSP"),
+    h("pre", {}, String(resource.csp || "").split("; ").join("\n")),
+    h("div", {}, "iframe allow: ", resource.allow ? h("code", {}, resource.allow) : h("span", { class: "muted" }, "none (no permissions declared)")),
+    h("strong", {}, `Static check before rendering (${(resource.warnings || []).length})`),
+    ...((resource.warnings || []).length ? resource.warnings.map((w) => h("div", { class: "bad" }, w)) : [h("div", { class: "muted" }, "No external URL outside the declared csp.")]),
+    h("strong", {}, `Violations (${session.violations.length})`),
+    ...(session.violations.length
+      ? session.violations.map((v) =>
+          h(
+            "div",
+            { class: "entry" },
+            h("div", {}, h("code", {}, v.directive || "?"), " blocked ", h("code", {}, v.blocked || "(inline)"), " ", h("small", { class: "muted" }, since(v.at))),
+            v.line ? h("small", { class: "muted" }, `at ${v.source && !/^about(:srcdoc)?$/.test(v.source) ? v.source : "the view HTML"}:${v.line}:${v.column}`) : "",
+            v.sample ? h("small", {}, v.sample) : "",
+          ),
+        )
+      : [h("div", { class: "muted" }, "No violation reported.")]),
+  ]
 }
 
 /** 호스트 환경 선택. 바꾸면 열린 화면에 host-context-changed */
