@@ -15,6 +15,8 @@ export type {
   CommandMap,
   CommandShape,
   CommandSummary,
+  ClientSchemas,
+  CommandSchemas,
   CommandTypes,
   VersionTypes,
   InputAnswer,

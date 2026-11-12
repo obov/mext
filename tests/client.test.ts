@@ -474,8 +474,10 @@ describe("createClient: 브라우저 번들", () => {
     assert.deepEqual(externals, [], "bare · node: import 가 없어야 한다")
     const code = output.map((o) => o.code ?? "").join("\n")
     assert.ok(code.includes("createClient"))
-    assert.doesNotMatch(code, /from\s*["']node:|require\(["']node:|process\.(env|versions|stderr)/)
-    assert.ok(code.length < 60_000, `bundle size ${code.length}`)
+    // process.env.NODE_ENV = 개발 판정 (번들러가 치환, try 안 · specs/http.md §11). 그 외 process 사용 없음
+    assert.doesNotMatch(code, /from\s*["']node:|require\(["']node:|process\.(env(?!\.NODE_ENV)|versions|stderr)/)
+    // 미압축 · 주석 포함. HTTP 모드 + 검사기 (specs/http.md §11) 포함 약 69K
+    assert.ok(code.length < 90_000, `bundle size ${code.length}`)
   })
 })
 
