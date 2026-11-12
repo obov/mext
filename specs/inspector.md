@@ -197,6 +197,7 @@ GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", 
 ```
 
 MCP Apps 화면 명령어가 있는 대상: Apps 패널 (/apps.js · /api/apps/* · sandbox 포트 = 페이지 포트 + 1, --sandbox-port). 사양 = specs/apps.md §10.
+화면발 호출 (POST /api/apps/call) 도 호출 기록에 남는다 (CallRecord.via = { kind "view", tool, parent?, note? }, apps.md §10.4).
 없는 대상 = 위 표 그대로 (페이지 · 포트 · API 가 지금과 같다). GET /api/state 에 apps { available, reason?, extAppsVersion? }
 
 ```text

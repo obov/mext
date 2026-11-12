@@ -9,7 +9,7 @@ import { VERSION } from "../version-constant.ts"
 import type { AgentClient } from "./agent.ts"
 import { isViewTool, readViewResource } from "./app.ts"
 import { startSandboxServer, type SandboxServer, type UiApps } from "./apps.ts"
-import { InspectUsageError, orderedBody, type ErrorBody, type Inspector, type InspectTarget } from "./inspector.ts"
+import { InspectUsageError, orderedBody, type ErrorBody, type InspectCallOptions, type Inspector, type InspectTarget } from "./inspector.ts"
 import { INSPECT_DIR } from "./profiles.ts"
 import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError, SCENARIOS_DIR, stepFromRecord } from "./scenario.ts"
 
@@ -67,6 +67,9 @@ class HttpError extends Error {
   }
 }
 
+/** 호출 스트림이 호출에 넘기는 것 (취소 · 진행 · 입력 요청 중계) */
+type StreamOptions = Required<Pick<InspectCallOptions, "signal" | "onProgress" | "onTask" | "onInput">>
+
 interface ActiveCall {
   controller: AbortController
   /** 대기 중인 입력 요청 → 답 */
@@ -112,6 +115,55 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       .map((s) => s.trim())
       .filter((s) => s !== "")
     return (names.length > 0 ? names : [inspector.profileSet.default]).map((name) => inspector.profile(name).name)
+  }
+
+  /**
+   * 호출 스트림 (NDJSON): start → progress · task · input (답 = POST /api/call/input) → run 이 보내는 끝 줄.
+   * 브라우저가 스트림을 닫음 = 취소
+   */
+  const streamCall = async (res: ServerResponse, run: (o: StreamOptions, send: (line: unknown) => void) => Promise<void>): Promise<void> => {
+    const call = String(++callSeq)
+    const active: ActiveCall = { controller: new AbortController(), inputs: new Map() }
+    calls.set(call, active)
+    let finished = false
+    let requestSeq = 0
+    const send = ndjson(res)
+    res.on("close", () => {
+      if (finished) return
+      active.controller.abort(new Error("Cancelled."))
+      for (const pending of active.inputs.values()) pending.reject(new Error("Cancelled."))
+      active.inputs.clear()
+    })
+    send({ type: "start", call })
+    try {
+      await run(
+        {
+          signal: active.controller.signal,
+          onProgress: (update) => send({ type: "progress", update }),
+          onTask: (task) => send({ type: "task", task }),
+          onInput: (request: InputRequestInfo) =>
+            new Promise<InputAnswer>((resolveAnswer, reject) => {
+              const id = String(++requestSeq)
+              active.inputs.set(id, { resolve: resolveAnswer, reject })
+              send({
+                type: "input",
+                request: {
+                  id,
+                  kind: request.kind,
+                  message: request.message,
+                  ...(request.schema ? { schema: request.schema } : {}),
+                  ...(request.url !== undefined ? { url: request.url } : {}),
+                },
+              })
+            }),
+        },
+        send,
+      )
+    } finally {
+      finished = true
+      calls.delete(call)
+      res.end()
+    }
   }
 
   const routes: Record<string, (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void> | void> = {
@@ -201,50 +253,37 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       if (typeof body.id !== "string" || body.id === "") throw new HttpError(400, "id must be a command ID")
       if (body.input !== undefined && !isRecord(body.input)) throw new HttpError(400, "input must be an object")
       const profile = inspector.profile(typeof body.as === "string" ? body.as : undefined).name
-      const call = String(++callSeq)
-      const active: ActiveCall = { controller: new AbortController(), inputs: new Map() }
-      calls.set(call, active)
-      let finished = false
-      let requestSeq = 0
-      const send = ndjson(res)
-      // 브라우저가 스트림을 닫음 = 취소
-      res.on("close", () => {
-        if (finished) return
-        active.controller.abort(new Error("Cancelled."))
-        for (const pending of active.inputs.values()) pending.reject(new Error("Cancelled."))
-        active.inputs.clear()
-      })
-      send({ type: "start", call })
-      try {
-        const record = await inspector.call(body.id, body.input ?? {}, {
+      const id = body.id
+      const input = isRecord(body.input) ? body.input : {}
+      await streamCall(res, async (o, send) => {
+        const record = await inspector.call(id, input, {
           profile,
           ...(body.confirmed === true ? { confirmed: true } : {}),
           ...(body.apps === true ? { apps: true } : {}),
-          signal: active.controller.signal,
-          onProgress: (update) => send({ type: "progress", update }),
-          onTask: (task) => send({ type: "task", task }),
-          onInput: (request: InputRequestInfo) =>
-            new Promise<InputAnswer>((resolveAnswer, reject) => {
-              const id = String(++requestSeq)
-              active.inputs.set(id, { resolve: resolveAnswer, reject })
-              send({
-                type: "input",
-                request: {
-                  id,
-                  kind: request.kind,
-                  message: request.message,
-                  ...(request.schema ? { schema: request.schema } : {}),
-                  ...(request.url !== undefined ? { url: request.url } : {}),
-                },
-              })
-            }),
+          ...o,
         })
         send({ type: "record", record })
-      } finally {
-        finished = true
-        calls.delete(call)
-        res.end()
-      }
+      })
+    },
+    // 화면발 tools/call (specs/apps.md §10.4): 패널이 화면의 요청을 넘긴다. 끝 = record + result (화면에 줄 CallToolResult)
+    "POST /api/apps/call": async (req, res) => {
+      const body = await readJson(req)
+      if (typeof body.tool !== "string" || body.tool === "") throw new HttpError(400, "tool must be a tool name")
+      if (body.arguments !== undefined && !isRecord(body.arguments)) throw new HttpError(400, "arguments must be an object")
+      if (body.parent !== undefined && !(Number.isInteger(body.parent) && (body.parent as number) > 0)) throw new HttpError(400, "parent must be a call record id")
+      const profile = inspector.profile(typeof body.as === "string" ? body.as : undefined).name
+      const tool = body.tool
+      const args = isRecord(body.arguments) ? body.arguments : {}
+      await streamCall(res, async (o, send) => {
+        const { record, result } = await inspector.viewCall(tool, args, {
+          profile,
+          ...(body.confirmed === true ? { confirmed: true } : {}),
+          ...(body.parent !== undefined ? { parent: body.parent as number } : {}),
+          ...o,
+        })
+        send({ type: "record", record })
+        send({ type: "result", result })
+      })
     },
     "POST /api/call/input": async (req, res) => {
       const body = await readJson(req)

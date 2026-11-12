@@ -1,6 +1,6 @@
 // mext inspect Apps 패널 (specs/apps.md §10.1 · §10.2). 브라우저 원본: mext inspect ui 가 시작할 때 도입 프로젝트의
 // @modelcontextprotocol/ext-apps/app-bridge 와 함께 묶어 /apps.js 로 준다 (대상에 화면 명령어가 있을 때만 페이지가 읽는다).
-// ui.html 의 페이지 스크립트 위에 얹는다: 전역 S · h · getJson · callOnce · readForm · renderCenter · toast · ask · jsonBlock 을 쓴다.
+// ui.html 의 페이지 스크립트 위에 얹는다: 전역 S · h · getJson · postJson · stream · callOnce · askInput · auditFor · auditLine · readForm · renderCenter · toast · ask · jsonBlock 을 쓴다.
 // 화면 = 신뢰하지 않는 코드: sandbox 출처 (다른 포트) 의 proxy 문서 안 불투명 출처 iframe. 화면 ↔ 패널 = postMessage (AppBridge) 만.
 // 서버가 준 값은 textContent 로만 넣는다 (innerHTML 없음)
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge"
@@ -159,12 +159,13 @@ async function openView(tool, view) {
   }
   await closeView()
   const profile = S.profile
-  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], open: true }
+  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], calls: [], relays: new AbortController(), open: true }
   P.session = session
   dock.hidden = false
   frameBox.replaceChildren(h("div", { class: "muted" }, "Reading the UI resource…"))
   render()
   const call = runCall(session)
+  session.callDone = call
   let resource
   try {
     resource = await getJson(`/api/apps/resource?uri=${encodeURIComponent(view.resourceUri)}&as=${encodeURIComponent(profile)}`)
@@ -218,7 +219,7 @@ async function mount(session) {
   const bridge = new AppBridge(
     null,
     { name: "mext inspect", version: S.state.version },
-    { openLinks: {}, downloadFile: {}, logging: {}, message: { text: {}, image: {}, resource: {}, resourceLink: {} }, updateModelContext: { text: {}, image: {}, resource: {}, resourceLink: {}, structuredContent: {} } },
+    { openLinks: {}, downloadFile: {}, logging: {}, serverTools: {}, message: { text: {}, image: {}, resource: {}, resourceLink: {} }, updateModelContext: { text: {}, image: {}, resource: {}, resourceLink: {}, structuredContent: {} } },
     { hostContext: hostContext() },
   )
   session.bridge = bridge
@@ -264,10 +265,8 @@ async function mount(session) {
     if (DISPLAY_MODES.includes(params.mode)) setHost({ displayMode: params.mode })
     return { mode: P.host.displayMode }
   }
-  // 화면발 tools/call 중계는 아직 없다 (specs/apps.md §10.4)
-  bridge.oncalltool = async (params) => {
-    throw new Error(`mext inspect does not relay tools/call from views yet (${params.name})`)
-  }
+  // 화면발 tools/call = inspector 가 호스트로서 중계 (visibility · 기록 via view · 감사 연결, specs/apps.md §10.4)
+  bridge.oncalltool = (params) => relay(session, params)
 
   const transport = new PostMessageTransport(iframe.contentWindow, iframe.contentWindow)
   const send = transport.send.bind(transport)
@@ -326,6 +325,7 @@ async function closeView() {
   const session = P.session
   if (!session || !session.open) return
   session.open = false
+  session.relays.abort()
   if (session.bridge) {
     const started = now()
     // 답 = 성공 · 오류 (예: 화면이 처리기를 두지 않음 = Method not found) · 시간 초과
@@ -342,6 +342,43 @@ async function closeView() {
   if (session.cleanup) session.cleanup()
   if (P.session === session) frameBox.replaceChildren(h("div", { class: "muted" }, "Closed."))
   render()
+}
+
+/**
+ * 화면의 tools/call → POST /api/apps/call (같은 프로필, 부모 = 화면을 띄운 호출). 입력 요청 = 입력 창, 승인 필요 (unconfirmed) = 확인 창 →
+ * 예 = 확인 표시로 다시. 화면에 주는 것 = 최종 CallToolResult (거부 · 오류 = isError)
+ */
+async function relay(session, params, confirmed = false) {
+  const entry = { at: now(), tool: params.name, arguments: params.arguments || {}, confirmed, record: null, result: null }
+  session.calls.push(entry)
+  renderPane()
+  // 화면을 띄운 호출이 아직 진행 중이면 끝날 때까지 (부모 기록 id)
+  await session.callDone
+  const parent = session.call && session.call.record ? session.call.record.id : undefined
+  try {
+    const body = { tool: entry.tool, arguments: entry.arguments, as: session.profile, confirmed, ...(parent !== undefined ? { parent } : {}) }
+    for await (const event of stream("/api/apps/call", body, session.relays.signal)) {
+      if (event.type === "start") entry.call = event.call
+      else if (event.type === "input") {
+        const answer = await askInput(session.profile, entry.tool, event.request)
+        await postJson("/api/call/input", { call: entry.call, request: event.request.id, answer })
+      } else if (event.type === "record") entry.record = event.record
+      else if (event.type === "result") entry.result = event.result
+    }
+  } catch (error) {
+    entry.failed = session.relays.signal.aborted ? "Cancelled: the view was closed." : error.message
+  }
+  renderPane()
+  const error = entry.record && !entry.record.ok ? entry.record.error : null
+  if (error && error.code === "APPROVAL_REQUIRED" && error.reason === "unconfirmed" && !confirmed && session.open) {
+    const yes = await ask({
+      title: "Confirmation required",
+      body: [h("p", {}, `The view calls ${entry.tool} as ${session.profile} with:`), jsonBlock(entry.arguments), h("p", { class: "muted" }, "The server asked for a person's confirmation. “Yes” sends the same call again with the confirmation mark; the view gets that result.")],
+      buttons: [{ label: "No", value: false }, { label: "Yes, run it", value: true, primary: true }],
+    })
+    if (yes) return relay(session, params, true)
+  }
+  return entry.result || { isError: true, content: [{ type: "text", text: entry.failed || "The inspector could not relay the call." }] }
 }
 
 /** CallToolResult 그대로 = 기록의 tools/call 응답 (마지막 라운드). 없으면 (task 등) 결과 값으로 만든다 */
@@ -446,6 +483,7 @@ function renderPane() {
   tabs.replaceChildren(
     tab("lifecycle", "Lifecycle"),
     tab("messages", `Messages (${session.messages.length})`),
+    tab("calls", `Calls from the view (${session.calls.length})`),
     tab("model", `For the model (${session.model.length})`),
     tab("host", "Host"),
     tab("compare", "Without MCP Apps"),
@@ -478,6 +516,12 @@ function renderPane() {
       ...(session.messages.length ? session.messages.map((m) => h("details", { class: "msg" }, h("summary", {}, h("span", { class: "dir" }, m.direction === "in" ? "← view" : "→ view"), `${since(m.at)} ${label(m.message)}`), jsonBlock(m.message))) : [h("div", { class: "muted" }, "No messages yet.")]),
       ...(session.messages.length >= MESSAGE_LIMIT ? [h("div", { class: "muted" }, `Only the first ${MESSAGE_LIMIT} messages are kept.`)] : []),
     )
+  } else if (P.tab === "calls") {
+    P.auditSeen = S.audit.length
+    pane.replaceChildren(
+      h("div", { class: "note" }, "tools/call requests from the view. The inspector relays them as the host: a tool whose _meta.ui.visibility has no “app” is refused without a request. Each call has its own trace ID; the server's audit events with that ID are shown with it."),
+      ...(session.calls.length ? session.calls.map((entry) => viewCallEntry(session, entry)) : [h("div", { class: "muted" }, "No calls from the view yet.")]),
+    )
   } else if (P.tab === "host") {
     pane.replaceChildren(...hostControls())
   } else if (P.tab === "compare") {
@@ -488,6 +532,37 @@ function renderPane() {
       ...(session.model.length ? session.model.map((e) => h("div", { class: "entry" }, h("div", {}, h("code", {}, e.kind), " ", h("small", { class: "muted" }, since(e.at))), jsonBlock(e.params))) : [h("div", { class: "muted" }, "Nothing yet.")]),
     )
   }
+}
+
+/** 화면발 호출 1건: 결과 · 거부 이유 · 부모 호출 · 감사 이벤트 (trace ID) · 화면에 준 CallToolResult */
+function viewCallEntry(session, entry) {
+  const r = entry.record
+  const since = `+${Math.round(entry.at - session.started)} ms`
+  const status = !r
+    ? h("span", { class: entry.failed ? "bad" : "muted" }, entry.failed || "calling…")
+    : r.ok
+      ? h("span", { class: "ok" }, "✓ ok")
+      : h("span", { class: "bad" }, `✗ ${r.error.reason === "visibility" && r.error.source === "host" ? "refused by visibility" : `${r.error.code}${typeof r.error.reason === "string" ? ` (${r.error.reason})` : ""}`}`)
+  const facts = r
+    ? [
+        r.command !== entry.tool ? `command ${r.command}` : null,
+        `call #${r.id}`,
+        r.via && r.via.parent !== undefined ? `parent #${r.via.parent}` : "no parent call",
+        r.exchanges.length ? `${r.durationMs} ms` : "not sent to the server",
+        r.confirmed ? "confirmed" : null,
+      ].filter(Boolean).join(" · ")
+    : ""
+  const events = r ? auditFor(r) : []
+  return h(
+    "div",
+    { class: "entry" },
+    h("div", {}, h("code", {}, entry.tool), " ", status, " ", h("small", { class: "muted" }, `${since}${facts ? ` · ${facts}` : ""}`)),
+    ...(r && !r.ok ? [h("small", {}, r.error.message)] : []),
+    ...(r && r.via && r.via.note ? [h("small", { class: "muted" }, r.via.note)] : []),
+    ...(r && r.exchanges.length ? [h("small", { class: "muted" }, events.length ? `Audit events (trace ${r.traceId.slice(0, 8)}…): ${events.length}` : `No audit event for trace ${r.traceId.slice(0, 8)}… yet`)] : []),
+    ...events.map((e) => jsonBlock(auditLine(e))),
+    h("details", {}, h("summary", {}, "Arguments · result sent to the view"), jsonBlock({ arguments: entry.arguments, result: entry.result })),
+  )
 }
 
 /** 호스트 환경 선택. 바꾸면 열린 화면에 host-context-changed */
@@ -579,4 +654,6 @@ const waiting = (session) => session.open && STEPS.some(([id]) => !session.steps
 // 대기 중 단계의 경과 시간 · 멈춤 표시
 setInterval(() => {
   if (P.session && waiting(P.session) && P.tab === "lifecycle" && !dock.hidden) renderPane()
+  // 화면발 호출의 감사 이벤트는 호출 뒤에 온다
+  else if (P.session && P.tab === "calls" && S.audit.length !== P.auditSeen && !dock.hidden) renderPane()
 }, 1000)

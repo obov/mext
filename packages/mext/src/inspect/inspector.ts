@@ -106,6 +106,19 @@ export interface CallRecord {
    */
   traceId: string
   exchanges: Exchange[]
+  /** 화면이 부른 호출 (specs/apps.md §10.4). 없음 = inspector 에서 부른 호출 */
+  via?: ViewOrigin
+}
+
+/** 화면발 호출의 출처 */
+export interface ViewOrigin {
+  kind: "view"
+  /** 화면이 부른 도구 이름 (dispatcher 경유 = execute · query · mutate) */
+  tool: string
+  /** 화면을 띄운 호출의 기록 id */
+  parent?: number
+  /** 패널 표시 (dispatcher 경유 = visibility 판정 기준) */
+  note?: string
 }
 
 /** 입력 요청의 답 (종류별). 적지 않은 종류 = INPUT_UNAVAILABLE */
@@ -131,6 +144,18 @@ export interface InspectCallOptions {
   onProgress?: (update: ProgressUpdate) => void
   onTask?: (task: TaskStatus) => void
   signal?: AbortSignal
+}
+
+/** 화면발 호출 = 항상 MCP Apps 선언 (apps 없음) */
+export interface ViewCallOptions extends Omit<InspectCallOptions, "apps"> {
+  /** 화면을 띄운 호출의 기록 id */
+  parent?: number
+}
+
+export interface ViewCallResult {
+  record: CallRecord
+  /** 화면에 줄 CallToolResult (거부 · 오류 = isError) */
+  result: Record<string, unknown>
 }
 
 export interface InspectorOptions {
@@ -171,6 +196,12 @@ export interface Inspector {
   apps(profile?: string, options?: { declare?: boolean }): AppsClient
   /** 호출. 호출 오류 · 프로필 값 없음 · 취소도 던지지 않고 기록 (ok: false) 으로 돌려준다 */
   call(id: string, input?: Record<string, unknown>, options?: InspectCallOptions): Promise<CallRecord>
+  /**
+   * 화면발 tools/call (specs/apps.md §10.4). inspector 가 호스트로서 visibility 를 지킨다: 그 프로필의 tools/list 에서
+   * _meta.ui.visibility 에 app 이 없는 도구 = 서버로 보내지 않고 거부 기록. 그 외 = call 과 같은 호출 (MCP Apps 선언, 새 trace ID).
+   * 기록 = via view. dispatcher (execute · query · mutate) = 인자의 command · args 로 호출
+   */
+  viewCall(tool: string, args?: Record<string, unknown>, options?: ViewCallOptions): Promise<ViewCallResult>
   /**
    * MCP Apps 를 선언하지 않은 클라이언트와 나란히 (specs/apps.md §10.3): 같은 프로필 · 같은 입력의 tools/list · tools/call.
    * 호출 기록에 남지 않는다 (명령어는 선언 · 미선언 각각 한 번 실행된다)
@@ -309,9 +340,12 @@ export function createInspector(options: InspectorOptions): Inspector {
     return profile
   }
 
-  /** 프로필별 client. 토큰 · 헤더는 요청마다 환경변수에서 읽는다 (저장하지 않는다) */
-  const clientOf = (profile: Profile, apps = false): MextClient => {
-    const key = apps ? `${profile.name}\0apps` : profile.name
+  /**
+   * 프로필별 client. 토큰 · 헤더는 요청마다 환경변수에서 읽는다 (저장하지 않는다).
+   * exact = 도구 이름 그대로 부르는 client (command 노출로 취급, 화면발 호출 §10.4: 화면이 부른 도구 · 인자 그대로)
+   */
+  const clientOf = (profile: Profile, apps = false, exact = false): MextClient => {
+    const key = `${profile.name}${apps ? "\0apps" : ""}${exact ? "\0exact" : ""}`
     let client = clients.get(key)
     if (!client) {
       client = createClient({
@@ -320,6 +354,7 @@ export function createInspector(options: InspectorOptions): Inspector {
         headers: () => resolveProfile(profile, env).headers,
         clientInfo: profile.clientInfo ?? DEFAULT_CLIENT_INFO,
         ...(apps ? { extensions: UI_EXTENSIONS } : {}),
+        ...(exact ? { tools: "command" as const } : {}),
         fetch: recordingFetch,
       })
       clients.set(key, client)
@@ -354,6 +389,131 @@ export function createInspector(options: InspectorOptions): Inspector {
     return record
   }
 
+  /**
+   * 호출 1건 → 기록. view = 화면발 호출 (§10.4): MCP Apps 선언. view.args 있음 = 요청은 화면이 부른 도구 · 인자 그대로 (기록은 id · input).
+   * 없음 (dispatcher 경유) = 명령어 id · input 을 서버의 노출 방식대로 (dispatcher 도구의 Mcp-Param-Command 헤더를 client 가 싣는다)
+   */
+  const call = async (
+    id: string,
+    input: Record<string, unknown>,
+    o: InspectCallOptions,
+    view?: { via: ViewOrigin; args?: Record<string, unknown> },
+  ): Promise<CallRecord> => {
+    const profile = profileOf(o.profile)
+    const started = Date.now()
+    const traceId = randomBytes(16).toString("hex")
+    const record: CallRecord = {
+      id: ++seq,
+      at: new Date(started).toISOString(),
+      profile: profile.name,
+      command: id,
+      input,
+      confirmed: o.confirmed === true,
+      ok: false,
+      durationMs: 0,
+      progress: [],
+      inputs: [],
+      traceId,
+      exchanges: [],
+      ...(view ? { via: view.via } : {}),
+    }
+    const fail = (error: ErrorBody): CallRecord => {
+      record.error = error
+      record.durationMs = Date.now() - started
+      return push(record)
+    }
+    // 가릴 값 = 이 프로필뿐 아니라 읽을 수 있는 모든 프로필의 비밀 값 (다른 프로필의 토큰이 입력 · 결과에 섞여도 가린다)
+    let secrets: readonly string[]
+    try {
+      secrets = [...new Set([...resolveProfile(profile, env).secrets, ...allSecrets()])]
+    } catch (error) {
+      if (!(error instanceof ProfileUnavailableError)) throw error
+      return fail({ code: error.code, message: error.message, profile: error.profile, missing: [...error.missing] })
+    }
+    // 입력에 비밀 값이 그대로 들어온 경우 (환경변수와 같은 값) 도 기록에서 가린다
+    record.input = redactValue(input, secrets) as Record<string, unknown>
+    const store: Recording = { exchanges: record.exchanges, traceparent: `00-${traceId}-${randomBytes(8).toString("hex")}-01`, secrets, pending: [] }
+    const callOptions: CallOptions = {
+      onProgress: (update) => {
+        record.progress.push(update)
+        o.onProgress?.(update)
+      },
+      onTask: (task) => {
+        record.task = task
+        o.onTask?.(task)
+      },
+      ...(o.confirmed === true ? { confirmed: true } : {}),
+      ...(o.signal ? { signal: o.signal } : {}),
+    }
+    const answer = inputAnswerer(id, o)
+    if (answer) {
+      callOptions.onInput = async (request) => {
+        const entry: InputRecord = { kind: request.kind, message: request.message }
+        record.inputs.push(entry)
+        entry.answer = await answer(request)
+        return entry.answer
+      }
+    }
+    try {
+      const value = await recording.run(store, () =>
+        view?.args ? clientOf(profile, true, true).call(view.via.tool, view.args, callOptions) : clientOf(profile, view !== undefined || o.apps === true).call(id, input, callOptions),
+      )
+      record.ok = true
+      record.value = redactValue(value, secrets)
+    } catch (error) {
+      record.error = redactValue(errorBodyOf(error, o.signal), secrets) as ErrorBody
+    }
+    await settle(store.pending)
+    record.durationMs = Date.now() - started
+    return push(record)
+  }
+
+  const viewCall = async (tool: string, args: Record<string, unknown> = {}, o: ViewCallOptions = {}): Promise<ViewCallResult> => {
+    const { parent, ...rest } = o
+    const via: ViewOrigin = { kind: "view", tool, ...(parent !== undefined ? { parent } : {}) }
+    const dispatcher = DISPATCHERS.has(tool) && typeof args.command === "string"
+    const command = dispatcher ? (args.command as string) : tool
+    const input = dispatcher ? (isRecord(args.args) ? args.args : {}) : args
+    let listed: unknown
+    try {
+      listed = (await appsOf(o.profile).tools()).find((t) => t.name === tool)
+    } catch {
+      // 목록을 못 읽음 (프로필 값 없음 · 연결 실패) = 판정 없이 호출 (호출 기록에 이유가 남는다)
+    }
+    const visibility = visibilityOf(listed)
+    if (visibility && !visibility.includes("app")) {
+      const profile = profileOf(o.profile)
+      // 호스트 (inspector) 의 거부: 서버로 보내지 않는다 = 요청 · trace ID · 감사 이벤트 없음
+      const record = push({
+        id: ++seq,
+        at: new Date().toISOString(),
+        profile: profile.name,
+        command,
+        input: redactValue(input, allSecrets()) as Record<string, unknown>,
+        confirmed: o.confirmed === true,
+        ok: false,
+        error: {
+          code: "PERMISSION_DENIED",
+          message: `${tool} is not callable from views: its _meta.ui.visibility is ${JSON.stringify(visibility)} (no "app"). The inspector, as the host, did not send the call.`,
+          reason: "visibility",
+          source: "host",
+          command,
+          visibility,
+        },
+        durationMs: 0,
+        progress: [],
+        inputs: [],
+        traceId: "",
+        exchanges: [],
+        via,
+      })
+      return { record, result: toolResultOf(record) }
+    }
+    if (dispatcher) via.note = `Called through ${tool}: visibility is checked on the ${tool} tool, not on ${command}.`
+    const record = await call(command, input, rest, dispatcher ? { via } : { via, args })
+    return { record, result: toolResultOf(record) }
+  }
+
   return {
     url: options.url,
     profileSet: options.profiles,
@@ -378,72 +538,8 @@ export function createInspector(options: InspectorOptions): Inspector {
     },
     apps: appsOf,
     compareApps: (tool, input = {}, name) => compareApps(tool, input, { declared: appsOf(name), plain: appsOf(name, { declare: false }) }),
-    async call(id, input = {}, o = {}) {
-      const profile = profileOf(o.profile)
-      const started = Date.now()
-      const traceId = randomBytes(16).toString("hex")
-      const record: CallRecord = {
-        id: ++seq,
-        at: new Date(started).toISOString(),
-        profile: profile.name,
-        command: id,
-        input,
-        confirmed: o.confirmed === true,
-        ok: false,
-        durationMs: 0,
-        progress: [],
-        inputs: [],
-        traceId,
-        exchanges: [],
-      }
-      const fail = (error: ErrorBody): CallRecord => {
-        record.error = error
-        record.durationMs = Date.now() - started
-        return push(record)
-      }
-      // 가릴 값 = 이 프로필뿐 아니라 읽을 수 있는 모든 프로필의 비밀 값 (다른 프로필의 토큰이 입력 · 결과에 섞여도 가린다)
-      let secrets: readonly string[]
-      try {
-        secrets = [...new Set([...resolveProfile(profile, env).secrets, ...allSecrets()])]
-      } catch (error) {
-        if (!(error instanceof ProfileUnavailableError)) throw error
-        return fail({ code: error.code, message: error.message, profile: error.profile, missing: [...error.missing] })
-      }
-      // 입력에 비밀 값이 그대로 들어온 경우 (환경변수와 같은 값) 도 기록에서 가린다
-      record.input = redactValue(input, secrets) as Record<string, unknown>
-      const store: Recording = { exchanges: record.exchanges, traceparent: `00-${traceId}-${randomBytes(8).toString("hex")}-01`, secrets, pending: [] }
-      const callOptions: CallOptions = {
-        onProgress: (update) => {
-          record.progress.push(update)
-          o.onProgress?.(update)
-        },
-        onTask: (task) => {
-          record.task = task
-          o.onTask?.(task)
-        },
-        ...(o.confirmed === true ? { confirmed: true } : {}),
-        ...(o.signal ? { signal: o.signal } : {}),
-      }
-      const answer = inputAnswerer(id, o)
-      if (answer) {
-        callOptions.onInput = async (request) => {
-          const entry: InputRecord = { kind: request.kind, message: request.message }
-          record.inputs.push(entry)
-          entry.answer = await answer(request)
-          return entry.answer
-        }
-      }
-      try {
-        const value = await recording.run(store, () => clientOf(profile, o.apps === true).call(id, input, callOptions))
-        record.ok = true
-        record.value = redactValue(value, secrets)
-      } catch (error) {
-        record.error = redactValue(errorBodyOf(error, o.signal), secrets) as ErrorBody
-      }
-      await settle(store.pending)
-      record.durationMs = Date.now() - started
-      return push(record)
-    },
+    call: (id, input = {}, o = {}) => call(id, input, o),
+    viewCall,
     history: () => [...records],
     clearHistory: () => void (records.length = 0),
     auditConnected: options.audit !== undefined,
@@ -460,6 +556,37 @@ export function createInspector(options: InspectorOptions): Inspector {
 /** 결과 요약 (기록 → 성공 값 또는 오류 본문) */
 export function outcomeOf(record: CallRecord): CallOutcome {
   return record.ok ? { ok: true, value: record.value } : { ok: false, error: record.error ?? { code: "UNKNOWN", message: "No result." } }
+}
+
+/**
+ * 기록 → 화면에 줄 CallToolResult: 기록의 tools/call 응답 그대로 (마지막 라운드, 오류 결과 포함).
+ * 응답이 없으면 (task · 서버로 보내지 않음 · JSON-RPC 오류) 값 · 오류 본문으로 만든다 (오류 = isError)
+ */
+export function toolResultOf(record: CallRecord): Record<string, unknown> {
+  for (const exchange of [...record.exchanges].reverse()) {
+    if (exchange.rpc !== "tools/call" || !exchange.response) continue
+    const body = exchange.response.body
+    for (const message of (Array.isArray(body) ? [...body] : [body]).reverse()) {
+      const result = isRecord(message) ? message.result : undefined
+      if (isRecord(result) && result.resultType !== "input_required" && result.resultType !== "task") return result
+    }
+  }
+  if (record.ok) {
+    const structured = isRecord(record.value)
+    return { content: [{ type: "text", text: JSON.stringify(record.value ?? null) }], ...(structured ? { structuredContent: record.value } : {}) }
+  }
+  // 서버의 오류 결과와 같은 모양 (code: message + 본문, structuredContent.error)
+  const error = record.error ?? { code: "UNKNOWN", message: "No result." }
+  return { content: [{ type: "text", text: `${error.code}: ${error.message}\n${JSON.stringify(error, null, 2)}` }], structuredContent: { error }, isError: true }
+}
+
+/** 화면이 dispatcher 로 부른 호출 = 인자의 command · args */
+const DISPATCHERS = new Set(["execute", "query", "mutate"])
+
+/** 도구의 _meta.ui.visibility (배열일 때만). 없음 = 사양 기본 (model · app) */
+function visibilityOf(tool: unknown): unknown[] | undefined {
+  if (!isRecord(tool) || !isRecord(tool._meta) || !isRecord(tool._meta.ui)) return undefined
+  return Array.isArray(tool._meta.ui.visibility) ? tool._meta.ui.visibility : undefined
 }
 
 /** answers · decline · onInput → 입력 요청 처리기. 셋 다 없음 = undefined (client 가 INPUT_UNAVAILABLE) */

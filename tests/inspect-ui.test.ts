@@ -624,8 +624,9 @@ describe("mext inspect ui (CLI)", () => {
   })
 })
 
-describe("Apps 패널 (specs/apps.md §10.1 · §10.2)", () => {
-  // 대상 = 화면 명령어 1개 (csp · permissions) + 화면 전용 명령어 1개. 도입 프로젝트 = ext-apps 있음 (저장소 패키지 링크) · 없음
+describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
+  // 대상 = 화면 명령어 1개 (csp · permissions) + 화면 전용 명령어 2개 (1개는 authorize 거부) + 모델 전용 표시 명령어 1개.
+  // 도입 프로젝트 = ext-apps 있음 (저장소 패키지 링크) · 없음
   let mext: McpHttpServer
   let inspector: Inspector
   let project: string
@@ -633,25 +634,29 @@ describe("Apps 패널 (specs/apps.md §10.1 · §10.2)", () => {
   const VIEW = "<!doctype html><html><body><p>sales view</p></body></html>"
 
   before(async () => {
-    const view = (description: string, ui: unknown) => defineCommand({ description, readOnly: true, input: z.object({}), ui, execute: () => ({ ok: true }) } as never)
+    const view = (description: string, ui: unknown, more: object = {}) => defineCommand({ description, readOnly: true, input: z.object({}), ui, execute: () => ({ ok: true }), ...more } as never)
+    const channel = auditChannel()
     mext = await startMcpHttpServer({
       registry: withViews(
         createRegistry({
           commands: [
             { id: "sales.report", file: "sales/report.ts", command: view("Sales report", { entry: "./v.html", csp: { connectDomains: ["https://api.example.com"] }, permissions: ["clipboardWrite"] }) },
             { id: "sales.refresh", file: "sales/refresh.ts", command: view("Refresh", { visibility: ["app"] }) },
+            { id: "sales.lock", file: "sales/lock.ts", command: view("Lock", { visibility: ["app"] }, { authorize: () => false }) },
+            { id: "sales.secret", file: "sales/secret.ts", command: view("Model only", { visibility: ["model"] }) },
           ],
         }),
         { html: async (id) => (id === "sales.report" ? VIEW : undefined) },
       ),
       name: "shop",
+      audit: { sink: (event) => channel.push(event), includeReadOnly: true, includeHidden: true },
       server: { port: 0 },
     })
     project = tmp("mext-inspect-apps-")
     mkdirSync(join(project, "node_modules"))
     for (const pkg of ["@modelcontextprotocol", "zod"]) symlinkSync(join(repo, "node_modules", pkg), join(project, "node_modules", pkg), "dir")
     bare = tmp("mext-inspect-apps-bare-")
-    inspector = createInspector({ url: mext.url, profiles: parseProfiles({ profiles: { anonymous: {} } }, "inline"), env: {} })
+    inspector = createInspector({ url: mext.url, profiles: parseProfiles({ profiles: { anonymous: {} } }, "inline"), env: {}, audit: channel })
   })
   after(async () => {
     inspector.close()
@@ -741,7 +746,7 @@ describe("Apps 패널 (specs/apps.md §10.1 · §10.2)", () => {
       const before = inspector.history().length
       const c = await (await post("/api/apps/compare", { tool: "sales.report", input: {} })).json()
       assert.equal(c.ok, true)
-      assert.deepEqual(c.onlyDeclared, ["sales.refresh", "sales.report"])
+      assert.deepEqual(c.onlyDeclared, ["sales.lock", "sales.refresh", "sales.report", "sales.secret"])
       assert.deepEqual([c.declared.listed, c.undeclared.listed], [true, false])
       assert.deepEqual(c.declared.ui, { resourceUri: "ui://shop/sales.report" })
       assert.equal(c.undeclared.ui, undefined)
@@ -774,8 +779,10 @@ describe("Apps 패널 (specs/apps.md §10.1 · §10.2)", () => {
         profile: "anonymous",
         ok: true,
         views: [
+          { tool: "sales.lock", visibility: ["app"] },
           { tool: "sales.refresh", visibility: ["app"] },
           { tool: "sales.report", resourceUri: "ui://shop/sales.report" },
+          { tool: "sales.secret", visibility: ["model"] },
         ],
       })
       assert.deepEqual(await get(`/api/apps/resource?uri=${encodeURIComponent("ui://shop/sales.report")}`), {
@@ -790,6 +797,75 @@ describe("Apps 패널 (specs/apps.md §10.1 · §10.2)", () => {
       assert.equal(missing.ok, false)
       assert.match(missing.errors[0], /^resources\/read ui:\/\/shop\/nope failed \(-32602\)/)
       assert.deepEqual((await get(`/api/apps/resource?uri=${encodeURIComponent("https://x.example/v")}`)).errors, ['_meta.ui.resourceUri must be a ui:// URI (got "https://x.example/v")'])
+    } finally {
+      await ui.close()
+    }
+  })
+
+  test("화면발 호출 (§10.4): visibility 에 app 없음 = 서버 요청 · 감사 이벤트 없음 + 기록 거부. via view + 부모 호출 + trace ID 감사 연결. 거부 · 오류 = isError", async () => {
+    const apps = await prepareApps({ inspector, cwd: project })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: project, port: 0, apps: apps! })
+    const post = (path: string, body: unknown): Promise<Response> =>
+      fetch(new URL(path, ui.url), { method: "POST", headers: { "X-Mext-Inspect": ui.token, "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    const relay = async (body: Record<string, unknown>): Promise<{ types: string[]; record: CallRecord; result: any }> => {
+      const lines = await ndjson(await post("/api/apps/call", body))
+      return { types: lines.map((l) => l.type), record: lines.find((l) => l.type === "record").record, result: lines.find((l) => l.type === "result").result }
+    }
+    const audited = async (traceId: string): Promise<AuditEvent> => {
+      const deadline = Date.now() + 5_000
+      for (;;) {
+        const event = inspector.auditEvents().find((e) => e.traceId === traceId)
+        if (event) return event
+        if (Date.now() > deadline) throw new Error(`no audit event for ${traceId}`)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
+    try {
+      const parent = (await ndjson(await post("/api/call", { id: "sales.report", input: {}, apps: true }))).at(-1).record as CallRecord
+      await audited(parent.traceId)
+      const auditBefore = inspector.auditEvents().length
+
+      // 모델 전용 도구 = 호스트 (inspector) 가 거부: 서버로 보내지 않는다
+      const denied = await relay({ tool: "sales.secret", arguments: {}, parent: parent.id })
+      assert.deepEqual(denied.types, ["start", "record", "result"])
+      assert.deepEqual(denied.record.via, { kind: "view", tool: "sales.secret", parent: parent.id })
+      assert.deepEqual([denied.record.ok, denied.record.error?.code, denied.record.error?.reason, denied.record.error?.source], [false, "PERMISSION_DENIED", "visibility", "host"])
+      assert.deepEqual([denied.record.exchanges, denied.record.traceId], [[], ""])
+      assert.equal(denied.result.isError, true)
+      assert.deepEqual([denied.result.structuredContent.error.reason, denied.result.content[0].text.split("\n")[0]], ["visibility", `PERMISSION_DENIED: ${denied.record.error?.message}`])
+
+      // 화면 전용 도구 = 중계: 새 trace ID → 서버 감사 이벤트의 traceId
+      const ok = await relay({ tool: "sales.refresh", parent: parent.id })
+      assert.deepEqual(ok.record.via, { kind: "view", tool: "sales.refresh", parent: parent.id })
+      assert.ok(ok.record.ok && ok.record.traceId !== parent.traceId)
+      assert.deepEqual([ok.result.isError, ok.result.structuredContent], [undefined, { ok: true }])
+      const okEvent = await audited(ok.record.traceId)
+      assert.deepEqual([okEvent.command, okEvent.outcome], ["sales.refresh", "success"])
+      // 요청 = 화면이 부른 도구 그대로 (dispatcher 로 바꾸지 않는다) + MCP Apps 선언
+      const call = ok.record.exchanges.find((x) => x.rpc === "tools/call")!
+      assert.equal((call.request.body as any).params.name, "sales.refresh")
+      assert.ok((call.request.body as any).params._meta["io.modelcontextprotocol/clientCapabilities"].extensions["io.modelcontextprotocol/ui"])
+
+      // dispatcher 경유 = 도구 (execute) visibility 기준. 기록 = 인자의 command · args, 요청 = 서버의 노출 방식 (execute)
+      const viaExecute = await relay({ tool: "execute", arguments: { command: "sales.refresh", args: {} }, parent: parent.id })
+      assert.deepEqual([viaExecute.record.ok, viaExecute.record.command, viaExecute.record.input], [true, "sales.refresh", {}])
+      assert.match(viaExecute.record.via?.note ?? "", /^Called through execute/)
+      assert.equal((viaExecute.record.exchanges.find((x) => x.rpc === "tools/call")!.request.body as any).params.name, "execute")
+
+      // 서버의 거부 (authorize) = 서버의 isError CallToolResult 그대로
+      const lock = await relay({ tool: "sales.lock", parent: parent.id })
+      assert.deepEqual([lock.record.ok, lock.record.error?.code, lock.record.error?.reason], [false, "PERMISSION_DENIED", "authorize"])
+      assert.equal(lock.result.isError, true)
+      assert.equal(lock.result.structuredContent.error.code, "PERMISSION_DENIED")
+      assert.deepEqual([(await audited(lock.record.traceId)).outcome], ["denied"])
+
+      // 거부한 호출은 서버에 닿지 않았다. 기록 = 호출 기록 (via view)
+      assert.ok(!inspector.auditEvents().slice(auditBefore).some((e) => e.command === "sales.secret"))
+      const history = inspector.history()
+      for (const r of [denied.record, ok.record, lock.record]) assert.deepEqual(history.find((h) => h.id === r.id)?.via?.parent, parent.id)
+
+      assert.equal((await (await post("/api/apps/call", {})).json()).message, "tool must be a tool name")
+      assert.equal((await (await post("/api/apps/call", { tool: "sales.refresh", parent: "x" })).json()).message, "parent must be a call record id")
     } finally {
       await ui.close()
     }

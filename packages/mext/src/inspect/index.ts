@@ -23,7 +23,7 @@ export { auditChannel, devAuditSource, resolveAudit } from "./audit.ts"
 export type { AuditAvailability, AuditChannel, AuditSource, DevAuditCredentials, DevAuditSourceOptions } from "./audit.ts"
 export { startUiServer, UI_DEFAULT_PORT, UI_TOKEN_HEADER } from "./ui-server.ts"
 export type { UiServer, UiServerOptions } from "./ui-server.ts"
-export { createInspector, InspectUsageError, outcomeOf, redactValue, resolveTarget } from "./inspector.ts"
+export { createInspector, InspectUsageError, outcomeOf, redactValue, resolveTarget, toolResultOf } from "./inspector.ts"
 export type {
   Answers,
   CallOutcome,
@@ -36,6 +36,9 @@ export type {
   InspectorEvent,
   InspectorOptions,
   InspectTarget,
+  ViewCallOptions,
+  ViewCallResult,
+  ViewOrigin,
 } from "./inspector.ts"
 export {
   DEFAULT_PROFILE,
