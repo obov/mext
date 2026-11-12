@@ -255,17 +255,118 @@ build 출력        명령어 표에 UI 열 (화면 · app · model)
 
 미결: P7 mext serve 의 화면 번들. 제안 = 시작 시 메모리 번들 (rolldown 필요). 대안 = mext serve 에서는 미리 번들한 HTML 만 (entry 가 .html 단일 파일일 때만 허용)
 
-## 10. 인스펙터 미리보기 (후속)
+## 10. 인스펙터 (`mext inspect`)
 
-`mext inspect ui` (inspector.md §5) 에서 화면 명령어를 호출하면 결과 옆에 화면을 그린다.
+`mext inspect` (inspector.md) 가 화면 명령어를 호스트처럼 그리고 점검한다. inspector 는 이때 MCP Apps 호스트 역할이다:
+화면을 sandbox iframe 에 띄우고, 화면의 요청 (tools/call · resources/read) 을 선택한 프로필로 중계하고, 호스트 규칙 (visibility · CSP) 을 적용한다.
+대상 · 프로필 · 중계 · 감사 연결은 inspector.md 그대로. 이 절은 화면에 필요한 것만 더한다.
 
 ```text
-렌더              @modelcontextprotocol/ext-apps/app-bridge 로 화면 iframe 을 띄우고 tools/call · resources/read 를 inspector 중계 API 로 보낸다
-                  호출 = 선택한 호출자 프로필 그대로 (화면의 호출도 그 프로필의 토큰)
-sandbox           화면 iframe = inspector 페이지와 다른 origin (loopback 의 별도 포트). CSP = 자원 _meta.ui.csp 로 만든다
-의존              app-bridge = inspector 웹 UI 전용 선택 의존. mext 본체 · 서버 실행은 import 하지 않는다
-범위              이 문서의 구현 단계 밖. inspector.md 에 별도 계획
+inspector 페이지 (127.0.0.1:<port>)                                    sandbox (127.0.0.1:<sandbox port>)
+  Apps 패널 ─ AppBridge ─ postMessage ─────────────────────────────►  proxy 문서 ─► 화면 iframe (CSP = 자원 _meta.ui.csp)
+     │  화면의 tools/call · resources/read                                 세션 토큰 없음 · /api 접근 없음
+     └─ 같은 출처 /api/* ─► mext inspect ui (프로필 · trace) ─► POST /mcp ─► 대상 서버 ─► 감사 tap ─► 호출 옆 감사 이벤트
 ```
+
+### 10.1 위치 · 의존
+
+```text
+화면 렌더 코드    @modelcontextprotocol/ext-apps/app-bridge (AppBridge · sandbox proxy). mext 본체 · 서버 실행 · 고객 CLI 는 import 하지 않는다
+충돌              inspector 페이지 = 의존성 · 빌드 단계 없는 단일 HTML (inspector.md §5). app-bridge 는 브라우저용 번들이 필요하다
+제안              ui.html 은 그대로 두고 Apps 패널 스크립트를 따로 둔다. 대상 서버가 화면 명령어를 가질 때만 페이지가 그 스크립트를 읽는다
+                  스크립트 = 도입 프로젝트에 설치된 @modelcontextprotocol/ext-apps 를 mext inspect ui 시작 시 rolldown 으로 번들 (.mext/inspect/apps.js)
+                  화면 명령어 프로젝트는 이미 rolldown (§9) 과 ext-apps (화면 코드의 App) 를 가진다
+없음              ext-apps 또는 rolldown 이 없음 = Apps 패널 "사용 불가" + 설치 안내. 다른 기능은 지금과 같다
+대상              화면 명령어를 가진 서버 (tools/list 의 _meta.ui.resourceUri). mext 서버가 아니어도 같다 (표준 MCP Apps)
+```
+
+미결: P9 app-bridge 의존 방식. 제안 = 위 (프로젝트 의존을 inspector 시작 시 번들, ui.html 무변경). 대안 = @obov/mext 패키지 빌드 때 app-bridge 를 번들해 dist 에 싣는다 (설치 불필요, 패키지 크기 · ext-apps 버전 고정) · 호스트 쪽 프로토콜을 ui.html 안에 직접 구현 (의존 없음, 사양 추적 비용)
+
+### 10.2 화면 미리보기 · 생명주기
+
+```text
+열기              명령어 화면에서 "화면으로 호출" = 입력 폼 값으로 호출 + UI 자원 read (같은 프로필) → sandbox 에 렌더
+sandbox           별도 포트 (기본 = 페이지 포트 + 1, --sandbox-port). 127.0.0.1 만. Host 검사 = 페이지와 같다
+                  sandbox 출처에는 세션 토큰 · /api 가 없다 (화면 = 신뢰하지 않는 코드). 화면 ↔ inspector = postMessage 로만
+                  _meta.ui.domain 선언 = 따르지 않고 sandbox 출처에 렌더, 선언값 · 미적용 표시 (호스트별 형식이라 흉내 내지 않는다)
+전달              ui/notifications/tool-input (입력) → tool-result (CallToolResult 그대로) · 취소 = tool-cancelled
+생명주기 표시     ui/initialize (appInfo · appCapabilities) → hostContext 응답 → ui/notifications/initialized → tool-input → tool-result →
+                  상호작용 → ui/resource-teardown (닫기 · 다시 열기). 단계마다 시각 · 소요. 멈춘 단계 = 강조 (예: initialized 없음)
+메시지 기록       화면 ↔ inspector JSON-RPC 전부 (방향 · method · 본문 · 시간). 접을 수 있는 원시 보기
+모델 쪽 요청      ui/message · ui/update-model-context = "모델에게 갈 내용" 패널에 표시만 (보내지 않는다)
+                  ui/open-link = URL 표시 → 확인 후 새 탭. ui/download-file = 내용 표시 → 확인 후 저장
+                  size-changed = iframe 크기 반영 + 기록
+결과 없음 호출    UI 자원 read 실패 · mimeType 불일치 · ui:// 아님 = 렌더하지 않고 이유 표시
+```
+
+### 10.3 호스트 환경 전환
+
+```text
+hostContext       theme (light · dark) · displayMode (inline · fullscreen · pip) · containerDimensions (폭 · 높이 또는 최대값 프리셋) ·
+                  locale · timeZone · platform (web · desktop · mobile). 바꾸면 ui/notifications/host-context-changed 로 전달 (다시 렌더하지 않는다)
+                  styles = 기본 변수 세트 (밝음 · 어두움). 화면이 변수 없이도 그려지는지 = "변수 없음" 선택
+미지원 호스트     같은 입력 · 같은 프로필로 MCP Apps 를 선언하지 않은 요청을 함께 보낸다 → 나란히 표시:
+                  모델이 받을 내용 (content 블록 · 값 text) · tools/list 차이 (_meta.ui · 화면 전용 도구 유무, §7)
+선언 제어         inspector 의 타입 client 요청에 MCP Apps 확장 선언을 켜고 끈다 (client.md 의 클라이언트 capability 옵션 추가)
+```
+
+### 10.4 화면발 도구 호출 추적
+
+```text
+기록              화면의 tools/call = 호출 기록 (inspector.md §5) 에 via "view" + 부모 호출 (화면을 띄운 호출) 로 남긴다. 모델 쪽 호출과 구분은 inspector 만 안다
+                  (서버는 구분하지 못한다, §8)
+trace             화면 호출마다 새 trace ID (inspector.md §6 호출과 잇기). 감사 이벤트를 그 호출 옆에 표시
+visibility        inspector 가 호스트로서 강제: 화면이 visibility 에 app 이 없는 도구를 부름 = 서버로 보내지 않고 거부 (JSON-RPC 오류) + 기록 "visibility 거부"
+                  다른 서버의 도구 = 해당 없음 (대상 서버 하나)
+                  dispatcher (execute · split) 경유 호출 = 도구 visibility 기준 (dispatcher = 기본 둘 다, §5). 화면 전용이 아닌 명령어를 이렇게 부르면 표시만
+결과              거부 · 오류 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) 는 화면에 CallToolResult (isError) 로 전달, 패널에 code · reason
+승인              화면 호출의 APPROVAL_REQUIRED · 입력 요청 = inspector 의 확인 창 · 입력 창 (inspector.md §5) 그대로. 화면에 나가는 결과는 최종 결과
+```
+
+### 10.5 CSP 점검
+
+```text
+적용              화면 iframe 의 CSP = 자원 _meta.ui.csp 로 만든 값. 없음 = 사양 기본 (§2). 선언보다 넓히지 않는다
+위반              sandbox 의 securitypolicyviolation 이벤트를 postMessage 로 받아 표시 (지시어 · 막힌 URL · 위치). 위반 수 = 패널 배지
+정적 점검         렌더 전 HTML 의 외부 URL (script · link · img · iframe) 을 csp 와 대조 = 경고 (§9 빌드 경고와 같은 규칙. 빌드 산출물이 아닌 서버에도 적용)
+permissions       선언된 permissions 만 iframe allow 에 넣는다. 선언 밖 기능 요청 = 브라우저 거부 그대로 (표시는 메시지 기록)
+```
+
+### 10.6 프로필별 미리보기
+
+```text
+비교              호출 프로필 + 비교 프로필 (inspector.md §5) 마다 화면을 나란히 렌더. 같은 입력 · 같은 hostContext
+                  화면마다 자기 AppBridge · 자기 iframe. 화면의 호출 = 그 화면의 프로필로
+표시              프로필별 차이 = 도구 · UI 자원 보임 (expose) · 첫 결과 (authorize · scopes 거부 = isError 결과) · 화면발 호출 결과
+                  숨겨진 프로필 = 렌더 없이 "없는 도구"
+격리              화면끼리 저장소 · 쿠키를 공유하지 않는다 (불투명 출처 sandbox 또는 화면마다 다른 sandbox 출처)
+```
+
+### 10.7 CLI 점검 (브라우저 없음)
+
+```text
+명령              mext inspect app [<명령어 ID>] [--as <프로필>] [--json]
+내용              화면 명령어마다 resourceUri · visibility · UI 자원 read 결과 (mimeType · 크기 · _meta.ui) · csp origin 형식 · 외부 URL 대조 (10.5 정적 점검)
+                  화면 전용 명령어 목록. 렌더 · 화면발 호출은 하지 않는다
+exit code         0 = 문제 없음 · 1 = 오류 (read 실패 · mimeType · URI) · 경고만 = 0 (--strict = 1)
+```
+
+### 10.8 공식 Inspector · MCPJam 으로 먼저 검증
+
+mext inspector 의 화면 기능보다 먼저, 표준 호스트로 서버 쪽 구현 (§3 ~ §7) 을 확인한다.
+
+```text
+공식 Inspector    CLI: npx @modelcontextprotocol/inspector --cli --transport http --server-url <url> --method tools/list --app-info
+                    = 도구마다 JSON 한 줄 (hasApp · resourceUri · csp · permissions · prefersBorder). 화면 도구 있음 = exit 0
+                  웹: --web 의 Apps 탭에서 렌더 (sandbox 포트 6275 · domain 선언 화면 = 포트 6278).
+                    deep link ?openApp=<도구>&appArgs=<base64url JSON> + data-app-status="ready" 대기 (Playwright)
+                  출처 = modelcontextprotocol/inspector docs/mcp-app-review.md (원문 확인)
+MCPJam            MCP Apps 지원 호스트 (§11). 렌더 · 화면발 호출을 수동 확인
+위치              examples/10-apps README 의 검증 절차. CLI --app-info 는 CI e2e 에 넣는다 (npx 내려받기)
+mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 비교 · 감사 이벤트 연결 · 시나리오 · expose · authorize 결과
+```
+
+미결: P10 화면 시나리오 (inspect/scenarios 에 화면 단계). 브라우저 자동화가 필요해 inspector 의 의존 없음 원칙과 충돌. 제안 = 이번 범위 밖 (10.7 CLI 점검만 시나리오 · CI 대상)
 
 ## 11. 호스트 지원
 
@@ -292,6 +393,8 @@ ui 없음           tools/list · resources/list · capabilities · server/disco
 새 선택 필드      defineCommand ui · manifest commands[].ui (schemaVersion 1 유지)
 manifestHash      불변 (ui 는 해시 입력이 아니다)
 고객 CLI          변경 없음 (화면 없음, 원격 경로 = dispatcher 그대로)
+mext inspect      화면 명령어가 없는 대상 = 지금과 같다 (Apps 패널 · sandbox 포트 · 추가 스크립트 없음). ui.html 무변경 (§10.1 제안)
+타입 client       클라이언트 capability 옵션 (§10.3) = 선택. 주지 않으면 지금 요청과 같다
 http.md           영향 없음. 화면은 HTTP API 를 직접 부르지 않는다 (호스트가 /mcp 로 중계. HTTP API 는 CORS 를 보내지 않는다, http.md §4.3)
 ```
 
