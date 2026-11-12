@@ -1123,7 +1123,7 @@ ctx              params · app · signal · resourceUpdated(uri) · principal (e
 Origin           기본 = 검사 없음. export const origin = true = /mcp 와 같은 규칙 (server.allowedOrigins, §6 보안)
                  밖 = 403 { "error": { code: "REQUEST_REJECTED", message, reason: "origin" } }. Origin 헤더 없는 요청 = 통과
 본문 상한        기본 = 없음 (핸들러가 request 본문을 직접 읽는다. server.maxBodyBytes 는 POST /mcp 만)
-                 export const maxBodyBytes = <바이트> (양의 정수) · true (= server.maxBodyBytes, 기본 4 MiB)
+                 export const maxBodyBytes = <바이트> (양의 정수) · true (= server.maxBodyBytes, 기본 4 MiB) · false (= 상한 없음)
                  Content-Length 가 넘으면 핸들러 실행 전 413, 스트림 본문이 넘으면 본문 읽기가 실패하고 응답 = 413 (핸들러 반환값 무시)
                  413 본문 = { "error": { code: "REQUEST_REJECTED", message, reason: "too_large", limit } }
 순서             경로 일치 → 405 (manifest 의 메서드) → 모듈 import → Origin → 본문 상한 → auth → 핸들러

@@ -98,7 +98,7 @@ prompts · completion        prompts/**/*.ts (definePrompt)                     
 outputSchema                tools: "command" (명령어 1개 = 도구 1개) + output        06
 URL 모드 ctx.ask            ctx.ask({ kind: "url", message, url }) → boolean       07
 routes                      routes/**/*.ts (GET · POST … export, [name] 동적)      07
-  route 인증 · Origin       route 모듈 export const auth = true | "optional" · export const origin = true · export const maxBodyBytes = <n> | true (설정 auth · allowedOrigins · server.maxBodyBytes 재사용. 기본 = 없음)
+  route 인증 · Origin       route 모듈 export const auth = true | "optional" · export const origin = true · export const maxBodyBytes = <n> | true | false (true = server.maxBodyBytes. 설정 auth · allowedOrigins · server.maxBodyBytes 재사용. 기본 = 없음)
 subscriptions/listen        state + subscribe: true 자원, 갱신 = ctx.resourceUpdated(uri)   07
 tasks 확장                  state.store + defineCommand({ task: true })             07
 ```
