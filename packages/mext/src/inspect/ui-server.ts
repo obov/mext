@@ -10,7 +10,7 @@ import type { AgentClient } from "./agent.ts"
 import { isViewTool, readViewResource, resourceWarnings } from "./app.ts"
 import { startSandboxServer, viewCsp, type SandboxServer, type UiApps } from "./apps.ts"
 import { permissionsAllow } from "./apps-sandbox.ts"
-import { InspectUsageError, orderedBody, type ErrorBody, type InspectCallOptions, type Inspector, type InspectTarget } from "./inspector.ts"
+import { InspectUsageError, orderedBody, toolResultOf, type ErrorBody, type InspectCallOptions, type Inspector, type InspectTarget } from "./inspector.ts"
 import { INSPECT_DIR } from "./profiles.ts"
 import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError, SCENARIOS_DIR, stepFromRecord } from "./scenario.ts"
 
@@ -167,6 +167,24 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     }
   }
 
+  /** UI 자원 read + 렌더 전 정적 점검 (mext inspect app 과 같은 경고) · 적용할 CSP · iframe allow (§10.5) */
+  const viewResource = async (profile: string, uri: unknown): Promise<Record<string, unknown>> => {
+    let read
+    try {
+      read = await readViewResource(inspector.apps(profile), uri)
+    } catch (error) {
+      read = { errors: [listErrorBody(error).message] }
+    }
+    const meta = read.content?.meta
+    return {
+      ok: read.errors.length === 0,
+      errors: read.errors,
+      ...read.content,
+      ...(read.html !== undefined ? { html: read.html } : {}),
+      ...(read.content ? { warnings: resourceWarnings(meta, read.html), csp: viewCsp(meta?.csp), allow: permissionsAllow(meta?.permissions) } : {}),
+    }
+  }
+
   const routes: Record<string, (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void> | void> = {
     "GET /api/state": async (_req, res) => {
       let server: unknown
@@ -212,22 +230,38 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     },
     "GET /api/apps/resource": async (_req, res, url) => {
       const profile = inspector.profile(url.searchParams.get("as") ?? undefined).name
-      let read
-      try {
-        read = await readViewResource(inspector.apps(profile), url.searchParams.get("uri") ?? "")
-      } catch (error) {
-        read = { errors: [listErrorBody(error).message] }
+      json(res, 200, { profile, ...(await viewResource(profile, url.searchParams.get("uri") ?? "")) })
+    },
+    // 프로필별 미리보기 (specs/apps.md §10.6): 프로필마다 tools/list → 없음 = "없는 도구" (호출 · 렌더 없음), 있음 = 호출 (기록) + UI 자원
+    "POST /api/apps/preview": async (req, res) => {
+      const body = await readJson(req)
+      if (typeof body.tool !== "string" || body.tool === "") throw new HttpError(400, "tool must be a tool name")
+      if (body.input !== undefined && !isRecord(body.input)) throw new HttpError(400, "input must be an object")
+      if (body.as !== undefined && !(typeof body.as === "string" || (Array.isArray(body.as) && body.as.every((n) => typeof n === "string")))) {
+        throw new HttpError(400, "as must be a profile name or a list of profile names")
       }
-      // 렌더 전 정적 점검 (mext inspect app 과 같은 경고) · 적용할 CSP · iframe allow (§10.5)
-      const meta = read.content?.meta
-      json(res, 200, {
-        profile,
-        ok: read.errors.length === 0,
-        errors: read.errors,
-        ...read.content,
-        ...(read.html !== undefined ? { html: read.html } : {}),
-        ...(read.content ? { warnings: resourceWarnings(meta, read.html), csp: viewCsp(meta?.csp), allow: permissionsAllow(meta?.permissions) } : {}),
-      })
+      const tool = body.tool
+      const input = isRecord(body.input) ? body.input : {}
+      const previews: Record<string, unknown>[] = []
+      for (const profile of profileNames(Array.isArray(body.as) ? body.as.join(",") : (body.as ?? null))) {
+        let listed
+        try {
+          listed = (await inspector.apps(profile).tools()).find((t) => t.name === tool)
+        } catch (error) {
+          previews.push({ profile, listed: false, error: listErrorBody(error) })
+          continue
+        }
+        if (!listed) {
+          previews.push({ profile, listed: false, reason: `No tool named ${tool} in tools/list for ${profile}: hidden from this caller. Nothing to render.` })
+          continue
+        }
+        const ui = isRecord(listed._meta?.ui) ? listed._meta.ui : undefined
+        const record = await inspector.call(tool, input, { profile, apps: true, ...(body.confirmed === true ? { confirmed: true } : {}) })
+        const preview: Record<string, unknown> = { profile, listed: true, ...(ui ? { ui } : {}), record, result: toolResultOf(record) }
+        if (ui?.resourceUri !== undefined) preview.resource = await viewResource(profile, ui.resourceUri)
+        previews.push(preview)
+      }
+      json(res, 200, { tool, previews })
     },
     "GET /api/commands": async (_req, res, url) => {
       const out: ({ profile: string; ok: true; list: CommandList } | { profile: string; ok: false; error: ErrorBody })[] = []

@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §10.6 (inspector 웹 UI 의 프로필별 미리보기). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 ~ 10.5 (Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교 · 화면발 호출 · CSP 점검) · §10.7 (mext inspect app).
+구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10 (inspector: Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교 · 화면발 호출 · CSP 점검 · 프로필별 미리보기 · mext inspect app). 미결 = 끝의 P8 (호스트 실측).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -430,6 +430,17 @@ API               GET /api/apps/resource 에 warnings (정적 점검 = mext insp
 표시              프로필별 차이 = 도구 · UI 자원 보임 (expose) · 첫 결과 (authorize · scopes 거부 = isError 결과) · 화면발 호출 결과
                   숨겨진 프로필 = 렌더 없이 "없는 도구"
 격리              화면끼리 저장소 · 쿠키를 공유하지 않는다 (불투명 출처 sandbox 또는 화면마다 다른 sandbox 출처)
+```
+
+```text
+API               POST /api/apps/preview { tool, input?, as? (이름 배열 · 쉼표 문자열, 생략 = default), confirmed? } → { tool, previews: [...] } (프로필 순서)
+                  각 프로필 = MCP Apps 선언 tools/list 에 도구 없음 → { profile, listed false, reason } (호출 · UI 자원 read 없음) · 목록 실패 = error
+                  있음 → { profile, listed true, ui (_meta.ui), record (호출 기록, MCP Apps 선언), result (CallToolResult), resource? (GET /api/apps/resource 와 같은 모양) }
+                  입력 요청 = 답 없음 (INPUT_UNAVAILABLE), APPROVAL_REQUIRED = isError 결과 그대로 (비교라 다시 묻지 않는다)
+격리 (구현)       화면 iframe = 불투명 출처 (sandbox 에 allow-same-origin 없음). proxy 문서는 sandbox 출처 하나를 같이 쓰고 저장소를 쓰지 않는다
+패널              비교 프로필이 있으면 "Open views as <프로필들>" = 화면을 나란히 (열마다 프로필 · 첫 결과 ok · code (reason) · "no tool").
+                  열 머리를 누르면 탭 (생명주기 · 메시지 · 화면발 호출 · CSP …) 이 그 화면을 보여 준다. Host 탭의 변경 = 열린 화면 모두에 host-context-changed
+                  Reopen = 같은 프로필들로 다시. 한 프로필 "Open view" = 지금과 같다 (가운데 결과 카드 · 확인 창 · 입력 창)
 ```
 
 ### 10.7 CLI 점검 (브라우저 없음)
