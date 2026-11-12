@@ -146,6 +146,17 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         json(res, 200, { profile, ok: false, error: listErrorBody(error) })
       }
     },
+    "POST /api/apps/compare": async (req, res) => {
+      const body = await readJson(req)
+      if (typeof body.tool !== "string" || body.tool === "") throw new HttpError(400, "tool must be a tool name")
+      if (body.input !== undefined && !isRecord(body.input)) throw new HttpError(400, "input must be an object")
+      const profile = inspector.profile(typeof body.as === "string" ? body.as : undefined).name
+      try {
+        json(res, 200, { profile, ok: true, ...inspector.redact(await inspector.compareApps(body.tool, body.input ?? {}, profile)) })
+      } catch (error) {
+        json(res, 200, { profile, ok: false, error: listErrorBody(error) })
+      }
+    },
     "GET /api/apps/resource": async (_req, res, url) => {
       const profile = inspector.profile(url.searchParams.get("as") ?? undefined).name
       let read
@@ -208,6 +219,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         const record = await inspector.call(body.id, body.input ?? {}, {
           profile,
           ...(body.confirmed === true ? { confirmed: true } : {}),
+          ...(body.apps === true ? { apps: true } : {}),
           signal: active.controller.signal,
           onProgress: (update) => send({ type: "progress", update }),
           onTask: (task) => send({ type: "task", task }),

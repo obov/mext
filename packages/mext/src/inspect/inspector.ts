@@ -5,7 +5,7 @@ import { readDevLock } from "../cli/dev-lock.ts"
 import { VERSION } from "../version-constant.ts"
 import { CallError, createClient, type MextClient } from "../client/typed.ts"
 import type { CallOptions, CommandInfo, CommandList, InputAnswer, InputRequestInfo, ProgressUpdate, ServerInfo, TaskStatus } from "../client/types.ts"
-import { createAppsClient, type AppsClient } from "./app.ts"
+import { compareApps, createAppsClient, UI_EXTENSIONS, type AppsClient, type AppsComparison } from "./app.ts"
 import type { AuditSource } from "./audit.ts"
 import {
   describeProfiles,
@@ -124,6 +124,8 @@ export interface InspectCallOptions {
   answers?: Answers
   /** 입력 · 확인 요청을 모두 거절 */
   decline?: boolean
+  /** 이 호출의 요청에 MCP Apps 확장을 선언한다 (specs/apps.md §10.3 선언 제어). 기본 = 선언하지 않음 */
+  apps?: boolean
   /** 입력 요청을 직접 처리 (웹 UI). answers · decline 보다 먼저 */
   onInput?: (request: InputRequestInfo) => InputAnswer | Promise<InputAnswer>
   onProgress?: (update: ProgressUpdate) => void
@@ -166,9 +168,14 @@ export interface Inspector {
    * MCP Apps 를 선언한 그 프로필의 클라이언트 (specs/apps.md §10): 화면 도구 목록 · UI 자원 read. 호출 기록에 남지 않는다.
    * 프로필 값 없음 = ProfileUnavailableError
    */
-  apps(profile?: string): AppsClient
+  apps(profile?: string, options?: { declare?: boolean }): AppsClient
   /** 호출. 호출 오류 · 프로필 값 없음 · 취소도 던지지 않고 기록 (ok: false) 으로 돌려준다 */
   call(id: string, input?: Record<string, unknown>, options?: InspectCallOptions): Promise<CallRecord>
+  /**
+   * MCP Apps 를 선언하지 않은 클라이언트와 나란히 (specs/apps.md §10.3): 같은 프로필 · 같은 입력의 tools/list · tools/call.
+   * 호출 기록에 남지 않는다 (명령어는 선언 · 미선언 각각 한 번 실행된다)
+   */
+  compareApps(tool: string, input?: Record<string, unknown>, profile?: string): Promise<AppsComparison>
   /** 오래된 것부터 */
   history(): CallRecord[]
   clearHistory(): void
@@ -303,17 +310,38 @@ export function createInspector(options: InspectorOptions): Inspector {
   }
 
   /** 프로필별 client. 토큰 · 헤더는 요청마다 환경변수에서 읽는다 (저장하지 않는다) */
-  const clientOf = (profile: Profile): MextClient => {
-    let client = clients.get(profile.name)
+  const clientOf = (profile: Profile, apps = false): MextClient => {
+    const key = apps ? `${profile.name}\0apps` : profile.name
+    let client = clients.get(key)
     if (!client) {
       client = createClient({
         url: options.url,
         token: () => resolveProfile(profile, env).token,
         headers: () => resolveProfile(profile, env).headers,
         clientInfo: profile.clientInfo ?? DEFAULT_CLIENT_INFO,
+        ...(apps ? { extensions: UI_EXTENSIONS } : {}),
         fetch: recordingFetch,
       })
-      clients.set(profile.name, client)
+      clients.set(key, client)
+    }
+    return client
+  }
+
+  const appsOf = (name?: string, o: { declare?: boolean } = {}): AppsClient => {
+    const profile = profileOf(name)
+    resolveProfile(profile, env)
+    const declare = o.declare !== false
+    const key = declare ? profile.name : `${profile.name}\0plain`
+    let client = appsClients.get(key)
+    if (!client) {
+      client = createAppsClient({
+        url: options.url,
+        token: () => resolveProfile(profile, env).token,
+        headers: () => resolveProfile(profile, env).headers,
+        fetch: baseFetch,
+        declare,
+      })
+      appsClients.set(key, client)
     }
     return client
   }
@@ -348,21 +376,8 @@ export function createInspector(options: InspectorOptions): Inspector {
       resolveProfile(profile, env)
       return clientOf(profile).server()
     },
-    apps(name) {
-      const profile = profileOf(name)
-      resolveProfile(profile, env)
-      let client = appsClients.get(profile.name)
-      if (!client) {
-        client = createAppsClient({
-          url: options.url,
-          token: () => resolveProfile(profile, env).token,
-          headers: () => resolveProfile(profile, env).headers,
-          fetch: baseFetch,
-        })
-        appsClients.set(profile.name, client)
-      }
-      return client
-    },
+    apps: appsOf,
+    compareApps: (tool, input = {}, name) => compareApps(tool, input, { declared: appsOf(name), plain: appsOf(name, { declare: false }) }),
     async call(id, input = {}, o = {}) {
       const profile = profileOf(o.profile)
       const started = Date.now()
@@ -419,7 +434,7 @@ export function createInspector(options: InspectorOptions): Inspector {
         }
       }
       try {
-        const value = await recording.run(store, () => clientOf(profile).call(id, input, callOptions))
+        const value = await recording.run(store, () => clientOf(profile, o.apps === true).call(id, input, callOptions))
         record.ok = true
         record.value = redactValue(value, secrets)
       } catch (error) {

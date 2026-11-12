@@ -37,14 +37,21 @@ export interface AppsClientOptions {
   token?: () => string | undefined
   headers?: () => Record<string, string>
   fetch?: typeof fetch
+  /** false = MCP Apps 를 선언하지 않는 클라이언트 (미지원 호스트 비교, §10.3). 기본 true */
+  declare?: boolean
 }
 
-/** MCP Apps 를 선언한 클라이언트 (extensions["io.modelcontextprotocol/ui"].mimeTypes) */
+/** 클라이언트의 MCP Apps 선언 (clientCapabilities.extensions, specs/apps.md §7) */
+export const UI_EXTENSIONS: Readonly<Record<string, unknown>> = Object.freeze({ [UI_EXTENSION]: { mimeTypes: [UI_MIME_TYPE] } })
+
+/** MCP Apps 를 선언한 클라이언트 (extensions["io.modelcontextprotocol/ui"].mimeTypes). declare false = 선언 없음 */
 export interface AppsClient {
   /** tools/list 전체 */
   tools(): Promise<RemoteTool[]>
   /** resources/read (Mcp-Name = uri). 실패 = 던진다 */
   readResource(uri: string): Promise<Record<string, unknown>>
+  /** tools/call (CallToolResult 그대로). 입력 요청 (MRTR) · JSON-RPC 오류 = 던진다 */
+  callTool(tool: RemoteTool, args: Record<string, unknown>): Promise<Record<string, unknown>>
 }
 
 export function createAppsClient(options: AppsClientOptions): AppsClient {
@@ -58,9 +65,56 @@ export function createAppsClient(options: AppsClientOptions): AppsClient {
       return baseFetch(input, { ...init, headers: merged })
     },
     clientInfo: { name: "mext-inspect", version: VERSION },
-    extensions: { [UI_EXTENSION]: { mimeTypes: [UI_MIME_TYPE] } },
+    ...(options.declare === false ? {} : { extensions: { ...UI_EXTENSIONS } }),
   })
-  return { tools: () => client.listTools(), readResource: (uri) => client.readResource(uri) }
+  return {
+    tools: () => client.listTools(),
+    readResource: (uri) => client.readResource(uri),
+    callTool: (tool, args) => client.callTool(tool, args),
+  }
+}
+
+/** 선언 · 미선언 한쪽의 결과 */
+export interface AppsSide {
+  /** tools/list 의 도구 이름 */
+  tools: string[]
+  /** 그 도구의 _meta.ui (목록에 있고 _meta.ui 가 있을 때) */
+  ui?: Record<string, unknown>
+  /** 목록에 그 도구가 있는지 (없어도 이름으로 부른다, §7) */
+  listed: boolean
+  /** tools/call 결과 (CallToolResult). 실패 = error */
+  result?: Record<string, unknown>
+  error?: { message: string; code?: number }
+}
+
+/** MCP Apps 선언 · 미선언 비교 (specs/apps.md §10.3) */
+export interface AppsComparison {
+  tool: string
+  declared: AppsSide
+  undeclared: AppsSide
+  /** 선언한 쪽에만 있는 도구 (화면 도구 · 화면 전용 도구, §7) */
+  onlyDeclared: string[]
+  /** 모델이 받을 내용 (content · structuredContent · isError) 이 같은지 */
+  sameResult: boolean
+}
+
+export async function compareApps(tool: string, input: Record<string, unknown>, clients: { declared: AppsClient; plain: AppsClient }): Promise<AppsComparison> {
+  const side = async (client: AppsClient): Promise<AppsSide> => {
+    const tools = await client.tools()
+    const found = tools.find((t) => t.name === tool)
+    const out: AppsSide = { tools: tools.map((t) => t.name), listed: found !== undefined }
+    if (found && isRecord(found._meta?.ui)) out.ui = found._meta.ui
+    try {
+      out.result = await client.callTool(found ?? { name: tool }, input)
+    } catch (error) {
+      out.error = { message: error instanceof Error ? error.message : String(error), ...(error instanceof RemoteRpcError ? { code: error.code } : {}) }
+    }
+    return out
+  }
+  const declared = await side(clients.declared)
+  const undeclared = await side(clients.plain)
+  const model = (s: AppsSide): string => JSON.stringify(s.result ? [s.result.content, s.result.structuredContent, s.result.isError === true] : s.error)
+  return { tool, declared, undeclared, onlyDeclared: declared.tools.filter((name) => !undeclared.tools.includes(name)), sameResult: model(declared) === model(undeclared) }
 }
 
 /** _meta.ui 가 있는 도구 */

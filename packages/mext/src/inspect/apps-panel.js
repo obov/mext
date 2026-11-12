@@ -22,7 +22,58 @@ const STUCK_MS = 5000
 const MESSAGE_LIMIT = 500
 const TEARDOWN_MS = 2000
 
-const P = { views: new Map(), session: null, tab: "lifecycle" }
+const P = { views: new Map(), session: null, tab: "lifecycle", viewCall: false }
+
+/* ---------------------------------------------------------------- 호스트 환경 (§10.3) */
+
+/** containerDimensions 프리셋. panel = 패널 폭 · 최대 높이 */
+const SIZES = {
+  panel: { label: "Panel width", dims: () => ({ width: Math.max(200, frameBox.clientWidth - 20), maxHeight: 2000 }) },
+  phone: { label: "Phone 375 × max 667", dims: () => ({ width: 375, maxHeight: 667 }) },
+  tablet: { label: "Tablet 768 × max 1024", dims: () => ({ width: 768, maxHeight: 1024 }) },
+  fixed: { label: "Fixed 600 × 400", dims: () => ({ width: 600, height: 400 }) },
+}
+const DISPLAY_MODES = ["inline", "fullscreen", "pip"]
+const PLATFORMS = ["web", "desktop", "mobile"]
+/** "" = 브라우저 값 */
+const LOCALES = ["", "en-US", "ko-KR", "ja-JP", "de-DE"]
+const ZONES = ["", "UTC", "Asia/Seoul", "America/New_York", "Europe/Berlin"]
+/** styles 기본 변수 세트 (사양 McpUiStyleVariableKey 중 색 · 글꼴 · 모서리). theme 를 따른다, none = 변수 없음 */
+const STYLE_SETS = {
+  light: {
+    "--color-background-primary": "#ffffff", "--color-background-secondary": "#f6f7f9", "--color-background-tertiary": "#eef1f5", "--color-background-inverse": "#1c2128",
+    "--color-background-info": "#e3edff", "--color-background-danger": "#fdecea", "--color-background-success": "#e7f5ea", "--color-background-warning": "#fff4d6",
+    "--color-text-primary": "#1c2128", "--color-text-secondary": "#4b5563", "--color-text-tertiary": "#667085", "--color-text-inverse": "#ffffff",
+    "--color-text-info": "#2f6feb", "--color-text-danger": "#c62828", "--color-text-success": "#1a7f37", "--color-text-warning": "#9a6700",
+    "--color-border-primary": "#dfe3e8", "--color-border-secondary": "#eef1f5", "--color-ring-primary": "#2f6feb",
+    "--font-sans": "system-ui, -apple-system, 'Segoe UI', sans-serif", "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "--border-radius-sm": "4px", "--border-radius-md": "6px", "--border-radius-lg": "10px", "--border-radius-full": "9999px",
+  },
+  dark: {
+    "--color-background-primary": "#171b21", "--color-background-secondary": "#0f1216", "--color-background-tertiary": "#222830", "--color-background-inverse": "#e6e9ee",
+    "--color-background-info": "#1d2a44", "--color-background-danger": "#3a1d1d", "--color-background-success": "#16301f", "--color-background-warning": "#3a2f12",
+    "--color-text-primary": "#e6e9ee", "--color-text-secondary": "#b3bcc8", "--color-text-tertiary": "#8b96a5", "--color-text-inverse": "#0b1220",
+    "--color-text-info": "#5b93ff", "--color-text-danger": "#ff7b72", "--color-text-success": "#4cc26b", "--color-text-warning": "#e3b341",
+    "--color-border-primary": "#2a313a", "--color-border-secondary": "#222830", "--color-ring-primary": "#5b93ff",
+    "--font-sans": "system-ui, -apple-system, 'Segoe UI', sans-serif", "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "--border-radius-sm": "4px", "--border-radius-md": "6px", "--border-radius-lg": "10px", "--border-radius-full": "9999px",
+  },
+}
+P.host = {
+  theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+  displayMode: "inline",
+  size: "panel",
+  locale: "",
+  timeZone: "",
+  platform: "web",
+  styles: "theme",
+  /** 화면을 띄우는 호출 (tools/call) 에 MCP Apps 선언 (선언 제어) */
+  declare: true,
+}
+
+// 선언 제어: 화면을 띄우는 호출만 /api/call 에 apps 를 싣는다 (페이지의 stream 을 감싼다. 다른 호출 = 그대로)
+const pageStream = window.stream
+window.stream = (path, body, signal) => pageStream(path, P.viewCall && path === "/api/call" ? { ...body, apps: P.host.declare } : body, signal)
 
 /* ---------------------------------------------------------------- 뼈대 */
 
@@ -108,7 +159,7 @@ async function openView(tool, view) {
   }
   await closeView()
   const profile = S.profile
-  const session = { tool, profile, input, view, started: now(), steps: new Map(), messages: [], model: [], open: true }
+  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], open: true }
   P.session = session
   dock.hidden = false
   frameBox.replaceChildren(h("div", { class: "muted" }, "Reading the UI resource…"))
@@ -141,9 +192,11 @@ async function runCall(session) {
   S.running = new AbortController()
   const signal = S.running.signal
   renderCenter()
+  P.viewCall = true
   try {
     await callOnce(session.tool, session.input, session.profile, S.confirmed, signal)
   } finally {
+    P.viewCall = false
     S.running = null
     renderCenter()
   }
@@ -181,7 +234,8 @@ async function mount(session) {
     })
   })
   bridge.addEventListener("sizechange", ({ height }) => {
-    if (typeof height === "number" && height > 0) iframe.style.height = `${Math.ceil(height)}px`
+    session.height = height
+    applySize(session)
   })
   bridge.addEventListener("requestteardown", () => {
     note(session, "ui/notifications/request-teardown", {})
@@ -204,7 +258,12 @@ async function mount(session) {
     if (yes) for (const file of files) save(file.resource)
     return yes ? {} : { isError: true }
   }
-  bridge.onrequestdisplaymode = async () => ({ mode: "inline" })
+  // 화면이 요청한 표시 방식 = 지원하는 값이면 바꾸고 알린다
+  bridge.onrequestdisplaymode = async (params) => {
+    note(session, "ui/request-display-mode", params)
+    if (DISPLAY_MODES.includes(params.mode)) setHost({ displayMode: params.mode })
+    return { mode: P.host.displayMode }
+  }
   // 화면발 tools/call 중계는 아직 없다 (specs/apps.md §10.4)
   bridge.oncalltool = async (params) => {
     throw new Error(`mext inspect does not relay tools/call from views yet (${params.name})`)
@@ -221,7 +280,34 @@ async function mount(session) {
   }
   window.addEventListener("message", listener)
   session.cleanup = () => window.removeEventListener("message", listener)
+  applySize(session)
   await bridge.connect(transport)
+}
+
+/** iframe 크기 = 표시 방식 · containerDimensions · 화면이 알린 높이 (size-changed) */
+function applySize(session) {
+  const iframe = session.iframe
+  if (!iframe) return
+  const dims = SIZES[P.host.size].dims()
+  const mode = P.host.displayMode
+  iframe.style.width = mode === "pip" ? "320px" : mode === "fullscreen" || P.host.size === "panel" ? "100%" : `${dims.width}px`
+  let height = typeof session.height === "number" && session.height > 0 ? Math.ceil(session.height) : 320
+  if (dims.height !== undefined) height = dims.height
+  else if (mode === "fullscreen") height = Math.max(height, frameBox.clientHeight - 24)
+  else if (dims.maxHeight !== undefined) height = Math.min(height, dims.maxHeight)
+  if (mode === "pip") height = Math.min(height, 240)
+  iframe.style.height = `${height}px`
+}
+
+/** 호스트 환경을 바꾼다 → 크기 반영 + ui/notifications/host-context-changed (바뀐 값만, 다시 렌더하지 않는다) */
+function setHost(change) {
+  Object.assign(P.host, change)
+  const session = P.session
+  if (session && session.open && session.bridge) {
+    applySize(session)
+    session.bridge.setHostContext(hostContext())
+  }
+  renderPane()
 }
 
 /** 호출 결과 → 화면 (initialized · tool-input 뒤) */
@@ -277,14 +363,16 @@ function toolResultOf(record) {
 }
 
 function hostContext() {
+  const host = P.host
   return {
-    theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
-    displayMode: "inline",
-    availableDisplayModes: ["inline"],
-    platform: "web",
-    locale: navigator.language,
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    containerDimensions: { width: Math.max(200, frameBox.clientWidth - 20), maxHeight: 2000 },
+    theme: host.theme,
+    displayMode: host.displayMode,
+    availableDisplayModes: DISPLAY_MODES,
+    platform: host.platform,
+    locale: host.locale || navigator.language,
+    timeZone: host.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+    containerDimensions: SIZES[host.size].dims(),
+    ...(host.styles === "none" ? {} : { styles: { variables: STYLE_SETS[host.theme] } }),
   }
 }
 
@@ -352,9 +440,16 @@ function render() {
 /** 탭 · 내용 (대기 중 단계의 경과 시간은 이것만 다시 그린다) */
 function renderPane() {
   const session = P.session
+  if (!session) return
   const since = (at) => `+${Math.round(at - session.started)} ms`
   const tab = (id, label) => h("button", { class: P.tab === id ? "on" : "", onclick: () => ((P.tab = id), renderPane()) }, label)
-  tabs.replaceChildren(tab("lifecycle", "Lifecycle"), tab("messages", `Messages (${session.messages.length})`), tab("model", `For the model (${session.model.length})`))
+  tabs.replaceChildren(
+    tab("lifecycle", "Lifecycle"),
+    tab("messages", `Messages (${session.messages.length})`),
+    tab("model", `For the model (${session.model.length})`),
+    tab("host", "Host"),
+    tab("compare", "Without MCP Apps"),
+  )
 
   if (P.tab === "lifecycle") {
     const rows = []
@@ -383,12 +478,92 @@ function renderPane() {
       ...(session.messages.length ? session.messages.map((m) => h("details", { class: "msg" }, h("summary", {}, h("span", { class: "dir" }, m.direction === "in" ? "← view" : "→ view"), `${since(m.at)} ${label(m.message)}`), jsonBlock(m.message))) : [h("div", { class: "muted" }, "No messages yet.")]),
       ...(session.messages.length >= MESSAGE_LIMIT ? [h("div", { class: "muted" }, `Only the first ${MESSAGE_LIMIT} messages are kept.`)] : []),
     )
+  } else if (P.tab === "host") {
+    pane.replaceChildren(...hostControls())
+  } else if (P.tab === "compare") {
+    pane.replaceChildren(...compareView(session))
   } else {
     pane.replaceChildren(
       h("div", { class: "note" }, "What the view asked the host to give the model or the user. The inspector shows it here and sends nothing."),
       ...(session.model.length ? session.model.map((e) => h("div", { class: "entry" }, h("div", {}, h("code", {}, e.kind), " ", h("small", { class: "muted" }, since(e.at))), jsonBlock(e.params))) : [h("div", { class: "muted" }, "Nothing yet.")]),
     )
   }
+}
+
+/** 호스트 환경 선택. 바꾸면 열린 화면에 host-context-changed */
+function hostControls() {
+  const host = P.host
+  const select = (key, values, text = (v) => v) =>
+    h("select", { onchange: (event) => setHost({ [key]: event.target.value }) }, values.map((v) => h("option", { value: v, selected: host[key] === v }, text(v))))
+  const row = (name, control) => h("div", { class: "field" }, h("label", {}, name), h("div", {}, control))
+  return [
+    h("div", { class: "note" }, "Changes are sent to the open view as ui/notifications/host-context-changed (the view is not reloaded)."),
+    row("theme", select("theme", ["light", "dark"])),
+    row("styles", select("styles", ["theme", "none"], (v) => (v === "theme" ? "Default variables for the theme" : "No variables"))),
+    row("displayMode", select("displayMode", DISPLAY_MODES)),
+    row("containerDimensions", select("size", Object.keys(SIZES), (v) => SIZES[v].label)),
+    row("platform", select("platform", PLATFORMS)),
+    row("locale", select("locale", LOCALES, (v) => v || `Browser (${navigator.language})`)),
+    row("timeZone", select("timeZone", ZONES, (v) => v || `Browser (${Intl.DateTimeFormat().resolvedOptions().timeZone})`)),
+    row(
+      "MCP Apps",
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: host.declare, onchange: (event) => setHost({ declare: event.target.checked }) }), "Declare the extension on the call that opens the view"),
+    ),
+  ]
+}
+
+/** 같은 프로필 · 같은 입력을 MCP Apps 를 선언하지 않은 호스트로 (POST /api/apps/compare) */
+async function compare(session) {
+  if (session.readOnly !== true) {
+    const yes = await ask({
+      title: "Call it twice?",
+      body: [h("p", {}, `${session.tool} is not read-only. The comparison calls it twice as ${session.profile}: once declaring MCP Apps, once without.`)],
+      buttons: [{ label: "Cancel", value: false }, { label: "Call twice", value: true, primary: true }],
+    })
+    if (!yes) return
+  }
+  session.compare = { running: true }
+  renderPane()
+  try {
+    session.compare = await postJson("/api/apps/compare", { tool: session.tool, input: session.input, as: session.profile })
+  } catch (error) {
+    session.compare = { ok: false, error: { message: error.message } }
+  }
+  if (P.session === session) renderPane()
+}
+
+function compareView(session) {
+  const c = session.compare
+  const out = [
+    h("div", { class: "note" }, "A host without MCP Apps: the same call as the same profile, from a client that does not declare the extension. Shows what the model gets and how tools/list differs."),
+    h("div", { class: "row" }, h("button", { disabled: Boolean(c && c.running), onclick: () => void compare(session) }, c && c.running ? "Calling…" : "Compare")),
+  ]
+  if (!c || c.running) return out
+  if (!c.ok) return [...out, h("div", { class: "bad" }, c.error.message)]
+  out.push(
+    h("div", { class: c.sameResult ? "ok" : "bad" }, c.sameResult ? "✓ The model gets the same result" : "✗ The results differ"),
+    h("div", {}, "Only with MCP Apps in tools/list: ", c.onlyDeclared.length ? c.onlyDeclared.join(", ") : h("span", { class: "muted" }, "none")),
+  )
+  const side = (title, s) =>
+    h(
+      "div",
+      { class: "entry" },
+      h("strong", {}, title),
+      h("small", { class: "muted" }, `${s.listed ? "listed in tools/list" : "not in tools/list (called by name)"}${s.ui ? ` · _meta.ui ${JSON.stringify(s.ui)}` : ""}`),
+      ...(s.error ? [h("div", { class: "bad" }, s.error.message)] : modelContent(s.result)),
+    )
+  out.push(side("With MCP Apps", c.declared), side("Without MCP Apps", c.undeclared))
+  return out
+}
+
+/** 모델이 받을 내용: content 블록 (text = 글) · structuredContent · isError */
+function modelContent(result) {
+  const blocks = Array.isArray(result.content) ? result.content : []
+  return [
+    ...(result.isError ? [h("div", { class: "bad" }, "isError")] : []),
+    ...blocks.map((b) => (b && b.type === "text" ? h("pre", {}, b.text) : jsonBlock(b))),
+    ...(result.structuredContent !== undefined ? [h("small", { class: "muted" }, "structuredContent"), jsonBlock(result.structuredContent)] : []),
+  ]
 }
 
 function label(message) {

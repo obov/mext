@@ -15,8 +15,8 @@ export type {
   AgentToolCall,
   InstructOptions,
 } from "./agent.ts"
-export { checkApps, createAppsClient, isViewTool, readViewResource } from "./app.ts"
-export type { AppReport, AppsClient, AppsClientOptions, AppView, CheckAppsOptions, ViewResource } from "./app.ts"
+export { checkApps, compareApps, createAppsClient, isViewTool, readViewResource, UI_EXTENSIONS } from "./app.ts"
+export type { AppReport, AppsClient, AppsClientOptions, AppsComparison, AppsSide, AppView, CheckAppsOptions, ViewResource } from "./app.ts"
 export { APPS_SCRIPT_FILE, AppsUnavailableError, bundleAppsScript, prepareApps, viewCsp } from "./apps.ts"
 export type { PrepareAppsOptions, UiApps } from "./apps.ts"
 export { auditChannel, devAuditSource, resolveAudit } from "./audit.ts"
