@@ -6,6 +6,7 @@ import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
 import { withDeprecation } from "../http/definition.ts"
+import { isAppOnly, uiToolMeta, withoutAppOnly } from "../ui.ts"
 import { COMMAND_META_KEY } from "./constants.ts"
 import { formatHelp, help, HELP_COMMAND } from "./help.ts"
 import {
@@ -55,8 +56,17 @@ export interface DispatcherTool {
   command?: string
   /** command 노출: output 의 JSON Schema 2020-12 (output 이 있을 때) */
   outputSchema?: JsonSchema
-  /** command 노출: tools/list 도구 _meta (COMMAND_META_KEY = CLI 원격의 help · 플래그 파싱용 메타데이터) */
+  /** command 노출: tools/list 도구 _meta (COMMAND_META_KEY = CLI 원격의 help · 플래그 파싱용 메타데이터 · ui = MCP Apps 도구 _meta.ui) */
   _meta?: Record<string, unknown>
+  /** 화면 전용 명령어 (visibility 에 model 없음) 의 도구. MCP Apps 미지원 클라이언트의 tools/list 에서 뺀다 (specs/apps.md §7) */
+  appOnly?: true
+  /** execute · split 에 ui 명령어마다 더 등록한 도구 (specs/apps.md §5). 미지원 클라이언트의 tools/list 에서 뺀다 */
+  added?: true
+}
+
+export interface DispatcherToolOptions {
+  /** mcp.name (UI 자원 URI, specs/apps.md §4) */
+  serverName?: string | undefined
 }
 
 export interface TextContent {
@@ -79,13 +89,22 @@ export const EXECUTION_ERROR = "EXECUTION_ERROR"
 /** 도구 설명에 나열할 명령어 수 상한. 넘으면 help 안내만 */
 const DESCRIPTION_COMMAND_LIMIT = 50
 
-/** 노출 방식별 도구 (정렬 순서 고정: execute · query, mutate · 명령어 ID 순) */
-export function dispatcherTools(registry: Registry, exposure: ToolExposure = "execute"): DispatcherTool[] {
+/**
+ * 노출 방식별 도구 (정렬 순서 고정: execute · query, mutate · 명령어 ID 순).
+ * execute · split = dispatcher 뒤에 ui 명령어마다 명령어 도구 1개 (specs/apps.md §5). dispatcher 설명에 화면 전용 명령어는 없다
+ */
+export function dispatcherTools(registry: Registry, exposure: ToolExposure = "execute", options: DispatcherToolOptions = {}): DispatcherTool[] {
   const all = [...registry.commands.values()]
-  if (exposure === "command") return all.map(commandTool)
+  if (exposure === "command") return all.map((e) => commandTool(e, options))
+  const added = all.filter((e) => e.ui !== undefined).map((e): DispatcherTool => ({ ...commandTool(e, options), added: true }))
+  return [...dispatchers(all, exposure), ...added]
+}
+
+function dispatchers(all: readonly RegisteredCommand[], exposure: "execute" | "split"): DispatcherTool[] {
+  const listed = all.filter((e) => !isAppOnly(e.ui))
   if (exposure === "split") {
-    const reads = all.filter((e) => e.command.readOnly)
-    const writes = all.filter((e) => !e.command.readOnly)
+    const reads = listed.filter((e) => e.command.readOnly)
+    const writes = listed.filter((e) => !e.command.readOnly)
     return [
       {
         name: "query",
@@ -112,7 +131,7 @@ export function dispatcherTools(registry: Registry, exposure: ToolExposure = "ex
   return [
     {
       name: "execute",
-      description: describeTool("execute", "Run a command.", all),
+      description: describeTool("execute", "Run a command.", listed),
       inputSchema: dispatcherInputSchema(),
       // 단일 dispatcher 는 최악값 (researches/others.md 9)
       annotations: readOnly
@@ -127,7 +146,7 @@ export function dispatcherTools(registry: Registry, exposure: ToolExposure = "ex
  * command 노출의 명령어별 도구 (§12.2). 이름 = 정식 ID (별칭은 도구 아님), annotations = execute 와 같은 계산을 명령어 하나에.
  * _meta[COMMAND_META_KEY] = tools/list 만으로 CLI 원격의 help · 별칭 · positional 을 만들 메타데이터
  */
-function commandTool(entry: RegisteredCommand): DispatcherTool {
+function commandTool(entry: RegisteredCommand, options: DispatcherToolOptions): DispatcherTool {
   const { id, description: _d, inputSchema: _i, outputSchema: _o, file: _f, ...meta } = describeCommand(entry)
   const c = entry.command
   const tool: DispatcherTool = {
@@ -140,9 +159,10 @@ function commandTool(entry: RegisteredCommand): DispatcherTool {
       : { title: id, readOnlyHint: false, destructiveHint: c.destructive },
     readOnly: false,
     command: id,
-    _meta: { [COMMAND_META_KEY]: meta },
+    _meta: { [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? { ui: uiToolMeta(entry.ui, options.serverName, id) } : {}) },
   }
   if (entry.outputSchema !== undefined) tool.outputSchema = entry.outputSchema
+  if (isAppOnly(entry.ui)) tool.appOnly = true
   return tool
 }
 
@@ -188,8 +208,9 @@ export async function callDispatcher(
         })
       }
       const toolFor = splitToolFor(options.tools)
-      // help = 주체의 표면에서 보이는 명령어만 (§4 expose). 실행은 invoke 가 같은 판정을 한다
-      const view = exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local"))
+      // help = 주체의 표면에서 보이는 명령어만 (§4 expose). 실행은 invoke 가 같은 판정을 한다.
+      // 화면 전용 명령어 = 목록 · 대상 모두 없다 (호스트가 거를 수 없는 목록, specs/apps.md §5). 호출은 된다
+      const view = withoutAppOnly(exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local")))
       const value = help(view, target, toolFor ? { toolFor } : {})
       return { content: [{ type: "text", text: formatHelp(value, tool.name) }], structuredContent: value }
     }

@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §5 ~ §7 (도구 연결 · 확장 협상) · §10. 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start).
+미구현: §10. 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -204,6 +204,8 @@ app 표면          없다. 화면의 호출은 서버에 모델의 호출과 �
 
 ```text
 미지원 처리       화면 전용 도구가 모델 목록에 섞이지 않게 뺀다 (visibility 를 모르는 클라이언트는 그대로 모델에게 보인다)
+                  execute · split 에 더한 ui 명령어 도구 (§5) 도 목록에서 뺀다 (화면 없이는 dispatcher 와 겹치는 도구). 이름으로 부르면 실행
+                  판정 시점 = tools/list 요청마다 (2025 stdio = initialize 이후 연결 동안 같다)
 판정 불가 처리    지원으로 간주한다. 아니면 2025 세대 HTTP 호스트는 화면을 전혀 쓸 수 없다 (서버가 선언을 볼 방법이 없다)
 trade-off         판정 불가 클라이언트가 실제로 MCP Apps 를 모르면 (2025 HTTP 에이전트) 화면 전용 도구가 그 모델에게 보이고 불릴 수 있다
                   막는 수단 = §6 authorize (화면 전용 명령어도 모델이 불러도 안전하게). mext 는 이 경우를 따로 막지 않는다
