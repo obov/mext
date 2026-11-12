@@ -1,6 +1,7 @@
 # 변경 기록
 
 `@obov/mext` 릴리스별 변경. 사양 원본: [specs/mext.md](specs/mext.md) · [specs/client.md](specs/client.md) · [specs/inspector.md](specs/inspector.md). 0.5.0 이전 = git log.
+이 파일 = 사람이 정리한 요약. 커밋 단위 기록 = [packages/mext/CHANGELOG.md](packages/mext/CHANGELOG.md) (release-please 가 Release PR 에서 생성).
 
 ## 0.6.0 — 2026-11-12
 
