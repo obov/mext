@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §10.3 ~ 10.6 (inspector 웹 UI 의 호스트 환경 · 화면발 호출 · CSP 위반 · 프로필별). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 · 10.2 (Apps 패널 · sandbox · 생명주기) · §10.7 (mext inspect app).
+미구현: §10.4 ~ 10.6 (inspector 웹 UI 의 화면발 호출 · CSP 위반 · 프로필별). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 ~ 10.3 (Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교) · §10.7 (mext inspect app).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -356,6 +356,19 @@ hostContext       theme (light · dark) · displayMode (inline · fullscreen · 
 미지원 호스트     같은 입력 · 같은 프로필로 MCP Apps 를 선언하지 않은 요청을 함께 보낸다 → 나란히 표시:
                   모델이 받을 내용 (content 블록 · 값 text) · tools/list 차이 (_meta.ui · 화면 전용 도구 유무, §7)
 선언 제어         inspector 의 타입 client 요청에 MCP Apps 확장 선언을 켜고 끈다 (client.md 의 클라이언트 capability 옵션 추가)
+```
+
+```text
+패널              Host 탭 = theme · styles · displayMode · containerDimensions · platform · locale · timeZone 선택. 바꾸면 setHostContext (바뀐 값만 알림)
+크기 프리셋       Panel width (패널 폭 · maxHeight 2000) · Phone 375 × max 667 · Tablet 768 × max 1024 · Fixed 600 × 400
+                  iframe 크기 = 프리셋 · 표시 방식 (fullscreen = 패널 높이, pip = 320 × max 240) · 화면이 알린 높이 (size-changed, max 안에서)
+styles            theme 를 따르는 기본 변수 세트 (색 · 글꼴 · 모서리, 사양 McpUiStyleVariableKey 일부) · none = 변수 없음
+표시 방식 요청    ui/request-display-mode = 세 가지 중 하나면 바꾸고 알린다. 응답 = 지금 표시 방식
+비교 API          POST /api/apps/compare { tool, input?, as? } → { profile, ok, tool, declared, undeclared, onlyDeclared, sameResult }
+                  각 쪽 = { tools (tools/list 이름), listed, ui? (_meta.ui), result? (CallToolResult) | error? }
+                  sameResult = content · structuredContent · isError 가 같음. 명령어는 두 번 실행된다 (readOnly 아님 = 패널이 먼저 확인)
+                  호출 기록에 남지 않는다 (서버의 감사 이벤트는 남는다)
+선언 제어 (패널)  Host 탭 체크 = 화면을 띄우는 호출 (POST /api/call { apps: true }) 에 MCP Apps 선언. 기본 켬. 그 외 호출 = 선언 없음 (지금과 같다)
 ```
 
 ### 10.4 화면발 도구 호출 추적

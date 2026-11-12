@@ -103,6 +103,11 @@ export interface ClientOptions {
   clientInfo?: { name: string; version: string }
   /** 서버 도구 노출 방식. 지정하면 server/discover 왕복을 생략한다 */
   tools?: ToolExposure
+  /**
+   * 요청 clientCapabilities.extensions 에 더할 확장 선언 (MCP 모드). 예: MCP Apps
+   * { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } (specs/apps.md §7). 없음 = 지금 요청 그대로
+   */
+  extensions?: Record<string, unknown>
   /** 기본 = 전역 fetch */
   fetch?: typeof fetch
   /**

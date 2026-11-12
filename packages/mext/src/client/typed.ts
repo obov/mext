@@ -128,6 +128,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
   const remote = createRemoteClient({
     url: options.url,
     clientInfo: options.clientInfo ?? { name: "mext-client", version: VERSION },
+    ...(options.extensions ? { extensions: options.extensions } : {}),
     ...(tokenOf !== undefined ? { token: typeof tokenOf === "function" ? tokenOf : () => tokenOf } : {}),
     fetch: (async (input, init) => {
       const extra = typeof headersOf === "function" ? await headersOf() : headersOf

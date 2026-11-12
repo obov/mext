@@ -10,6 +10,7 @@ import {
   memoryState,
   startMcpHttpServer,
   unauthenticated,
+  VERSION,
   type Command,
   type McpHttpServer,
   type Principal,
@@ -386,6 +387,27 @@ for (const tools of ["execute", "split", "command"] as const) {
       assert.deepEqual(confirmed.body.params._meta[APPROVAL_META_KEY], { confirmed: true })
       // 입력 (arguments) 에는 싣지 않는다
       assert.ok(!JSON.stringify(confirmed.body.params.arguments).includes("confirmed"))
+    })
+
+    test("클라이언트 capability 옵션 (extensions): 없음 = 요청 _meta 그대로, 있음 = clientCapabilities.extensions 에 더한다 (MCP Apps)", async () => {
+      const plain = recordingFetch()
+      await createClient({ url: server.url, token: "writer", tools, fetch: plain.fetch }).call("users.get", { id: "a" })
+      const meta = plain.requests.find((r) => r.method === "tools/call")!.body.params._meta
+      assert.equal(
+        JSON.stringify(meta),
+        JSON.stringify({
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": { name: "mext-client", version: VERSION },
+          "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {}, url: {} }, extensions: { "io.modelcontextprotocol/tasks": {} } },
+        }),
+      )
+      const ui = { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } }
+      const declared = recordingFetch()
+      const client = createClient({ url: server.url, token: "writer", tools, fetch: declared.fetch, extensions: ui })
+      assert.deepEqual(await client.call("users.get", { id: "a" }), await createClient({ url: server.url, token: "writer", tools }).call("users.get", { id: "a" }))
+      for (const request of declared.requests) {
+        assert.deepEqual(request.body.params._meta["io.modelcontextprotocol/clientCapabilities"].extensions, { "io.modelcontextprotocol/tasks": {}, ...ui }, request.method)
+      }
     })
 
     test("task: CreateTaskResult = 종료까지 폴링, onTask · onProgress, 반환 = 동기 실행과 같은 값", async () => {

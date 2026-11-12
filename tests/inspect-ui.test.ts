@@ -732,6 +732,38 @@ describe("Apps 패널 (specs/apps.md §10.1 · §10.2)", () => {
     }
   })
 
+  test("Apps 미지원 비교 (§10.3): tools/list 차이 (_meta.ui · 화면 전용 도구) · 같은 tools/call 결과. /api/call apps = 그 호출만 MCP Apps 선언", async () => {
+    const apps = await prepareApps({ inspector, cwd: project })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: project, port: 0, apps: apps! })
+    const post = (path: string, body: unknown): Promise<Response> =>
+      fetch(new URL(path, ui.url), { method: "POST", headers: { "X-Mext-Inspect": ui.token, "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    try {
+      const before = inspector.history().length
+      const c = await (await post("/api/apps/compare", { tool: "sales.report", input: {} })).json()
+      assert.equal(c.ok, true)
+      assert.deepEqual(c.onlyDeclared, ["sales.refresh", "sales.report"])
+      assert.deepEqual([c.declared.listed, c.undeclared.listed], [true, false])
+      assert.deepEqual(c.declared.ui, { resourceUri: "ui://shop/sales.report" })
+      assert.equal(c.undeclared.ui, undefined)
+      assert.equal(c.sameResult, true)
+      assert.deepEqual(c.undeclared.result.structuredContent, { ok: true })
+      assert.deepEqual([c.declared.result.content, c.declared.result.structuredContent], [c.undeclared.result.content, c.undeclared.result.structuredContent])
+      // 비교 호출은 기록에 남지 않는다
+      assert.equal(inspector.history().length, before)
+      assert.equal((await (await post("/api/apps/compare", {})).json()).message, "tool must be a tool name")
+
+      const extensionsOf = (record: CallRecord): unknown[] =>
+        record.exchanges.map((x) => (x.request.body as any)?.params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.extensions ?? {})
+      const declared = (await ndjson(await post("/api/call", { id: "sales.report", input: {}, apps: true }))).at(-1).record as CallRecord
+      assert.ok(declared.ok && extensionsOf(declared).length > 0)
+      for (const e of extensionsOf(declared)) assert.deepEqual((e as any)["io.modelcontextprotocol/ui"], { mimeTypes: ["text/html;profile=mcp-app"] })
+      const plain = (await ndjson(await post("/api/call", { id: "sales.report", input: {} }))).at(-1).record as CallRecord
+      for (const e of extensionsOf(plain)) assert.equal((e as any)["io.modelcontextprotocol/ui"], undefined)
+    } finally {
+      await ui.close()
+    }
+  })
+
   test("/api/state apps · /api/apps/views (프로필의 화면 도구) · /api/apps/resource (UI 자원 · 렌더하지 않을 이유)", async () => {
     const apps = await prepareApps({ inspector, cwd: project })
     const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: project, port: 0, apps: apps! })

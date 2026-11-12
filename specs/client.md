@@ -34,6 +34,7 @@ const client = createClient<Commands>({
   headers: () => ({ "X-Tenant": tenant }),   // 선택. 추가 요청 헤더. 함수 = 요청마다 호출 (Promise 가능). 객체도 가능
   clientInfo: { name: "studio-web", version: "1.0.0" },   // 선택. 자가 신고 (ctx.caller.client). 기본 { name: "mext-client" }
   tools: "execute",                          // 선택. 서버 노출 방식을 알면 지정 (server/discover 왕복 생략)
+  extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },   // 선택. clientCapabilities.extensions 에 더할 선언 (MCP 모드). 없음 = 지금 요청 그대로
   fetch,                                     // 선택. 기본 = 전역 fetch
   version: "v2",                             // 선택. 있으면 HTTP 모드 (url = HTTP API 기준, http.md §11). 없음 = MCP 모드 (이 문서)
   schemas,                                   // 선택. 런타임 검사용 JSON Schema (mext.schemas.gen.ts, http.md §10)
