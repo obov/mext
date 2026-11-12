@@ -20,6 +20,16 @@
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"
     },
+    "./action": {
+      "src": "./src/action/index.ts",
+      "types": "./dist/action/index.d.ts",
+      "default": "./dist/action/index.js"
+    },
+    "./react": {
+      "src": "./src/react/index.ts",
+      "types": "./dist/react/index.d.ts",
+      "default": "./dist/react/index.js"
+    },
     "./inspect": {
       "src": "./src/inspect/index.ts",
       "types": "./dist/inspect/index.d.ts",
@@ -46,13 +56,17 @@
   },
   "peerDependencies": {
     "@opentelemetry/api": "^1.9.0",
-    "rolldown": "^1.2.16"
+    "rolldown": "^1.2.16",
+    "react": ">=18"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
       "optional": true
     },
     "rolldown": {
+      "optional": true
+    },
+    "react": {
       "optional": true
     }
   },

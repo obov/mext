@@ -57,7 +57,7 @@ export function createHttpMode(options: HttpModeOptions): HttpMode {
       if (o.onContent) headers["Mext-Content"] = "blocks"
       if (Object.keys(answers).length > 0) headers["Mext-Input-Responses"] = base64url(JSON.stringify(answers))
       if (state !== undefined) headers["Mext-Input-State"] = state
-      const response = await options.fetch(`${base}/actions/${id}`, {
+      const response = await send(id, o, `${base}/actions/${id}`, {
         method: "POST",
         headers,
         body: JSON.stringify(input),
@@ -85,6 +85,17 @@ export function createHttpMode(options: HttpModeOptions): HttpMode {
     throw new CallError({ code: "REMOTE_ERROR", message: `${id}: more than ${MAX_INPUT_ROUNDS} input request rounds.` }, id)
   }
 
+  /** fetch 실패 (네트워크 · CORS) = CallError REMOTE_ERROR. 취소 = signal.reason 그대로 */
+  const send = async (id: string, o: RequestOptions, url: string, init: RequestInit): Promise<Response> => {
+    try {
+      return await options.fetch(url, init)
+    } catch (error) {
+      if (o.signal?.aborted) throw o.signal.reason
+      const message = error instanceof Error ? error.message : "fetch failed"
+      throw new CallError({ code: "REMOTE_ERROR", message: `Request to ${url} failed: ${message}` }, id, { cause: error })
+    }
+  }
+
   /** Deprecation · Sunset (§6) = 개발 모드 경고 1회 (버전 · 명령어별) */
   const deprecation = (id: string, headers: Headers): void => {
     const deprecated = headers.get("deprecation")
@@ -101,7 +112,7 @@ export function createHttpMode(options: HttpModeOptions): HttpMode {
   const openapi = (o: RequestOptions): Promise<Record<string, unknown>> => {
     if (!doc) {
       const p = (async () => {
-        const response = await options.fetch(`${base}/openapi.json`, { headers: { Accept: "application/json" }, ...(o.signal ? { signal: o.signal } : {}) })
+        const response = await send("", o, `${base}/openapi.json`, { headers: { Accept: "application/json" }, ...(o.signal ? { signal: o.signal } : {}) })
         const body = await readJson(response)
         if (response.status !== 200 || !isRecord(body)) throw errorOf("", response.status, body)
         return body
