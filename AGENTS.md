@@ -38,4 +38,5 @@ npx gnam status    # 설치 · 문제 · 인계 메모 · 요청 · plan 진행 
 main        직접 push 금지 (.githooks/pre-push 가 차단). 작업 브랜치 push → PR → CI (ci.yml) 통과 → gh pr merge (squash 금지)
 사전 검사    push 전 npm run verify:release (새 clone · Node 22 · Bun · pack smoke)
 hook 우회    --no-verify 금지 (commit-msg · pre-push)
+병합 방식    plan · Supersedes 체인 (Plan: 참조 포함) 이 있는 PR = merge 커밋 (gh pr merge --merge --subject "chore: … 병합 (#n)"). rebase 병합은 hash 를 바꿔 gnam verify 가 깨진다
 ```
