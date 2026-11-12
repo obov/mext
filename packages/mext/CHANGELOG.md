@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.8.0](https://github.com/obov/mext/compare/v0.7.2...v0.8.0) (2026-11-12)
+
+
+### Features
+
+* **apps:** defineCommand ui 필드 · INVALID_UI 빌드 검사 · manifest commands[].ui · 승인 빌드 경고 ([d44b236](https://github.com/obov/mext/commit/d44b23617f8af99aa3551df99813f5fdcb76db77))
+* **apps:** 단계 1 ui 필드 · INVALID_UI · manifest ui + 인스펙터 plan ([f461b08](https://github.com/obov/mext/commit/f461b085e664dc1de1d766e0c17d79dc0e83304b))
+* **http:** API 버전 상태 헤더 · retired 410 · 변환 파일 (defineVersion) · up · down 체인 ([2adc9c2](https://github.com/obov/mext/commit/2adc9c2bae97a883dd598e5ac9ca563925b8bcfe))
+* **http:** HTTP API 단계 6 — mext api snapshot · diff · check · bump · deprecated 표시 ([c4dcb42](https://github.com/obov/mext/commit/c4dcb428024b252ab9409125fdfc0881aaafc912))
+* **http:** HTTP API 단계 7 · 루트 메타 · /health · release 주입 ([55a0424](https://github.com/obov/mext/commit/55a0424d2ee741d877f350831a9d3dbe52278a3c))
+* **http:** HTTP API 단계 8a · 버전별 타입 · 클라이언트 검사용 스키마 생성 ([b3ba42c](https://github.com/obov/mext/commit/b3ba42c497a090d3006c6c366a4605dbdbabfc89))
+* **http:** HTTP API 어댑터 · 상태 표 · Origin · CSRF · 428 승인 · 입력 요청 · SSE · 감사 apiVersion ([d0db75f](https://github.com/obov/mext/commit/d0db75f237eb4a8df7091193e32bbd1db5987578))
+* **http:** HTTP 모드 fetch 실패 = CallError REMOTE_ERROR (TypeError 로 나가던 문제) ([ed3d63a](https://github.com/obov/mext/commit/ed3d63a4af6323d449ce1e0b59971c7e790628d7))
+* **http:** mext api snapshot · diff · check · bump · deprecated 의 MCP · CLI 표시 ([eb02c9c](https://github.com/obov/mext/commit/eb02c9c5f67021022b185397f814cbc1df2256e0))
+* **http:** OpenAPI 3.1 문서 · Mext-Contract · Scalar docs · mext openapi ([fa71b43](https://github.com/obov/mext/commit/fa71b430a847839190f54c4768bcebf039364470))
+* **http:** UI 코어 @obov/mext/action · @obov/mext/react (단계 9) ([59d0f62](https://github.com/obov/mext/commit/59d0f62392f37f8605f84e0a686c77299fe11a88))
+* **http:** UI 코어 @obov/mext/action (createAction) · @obov/mext/react (useAction) ([ba48b05](https://github.com/obov/mext/commit/ba48b0531b226176099a5c4a3e874cd6da867885))
+* **http:** 루트 메타 (/.well-known/mext · GET /) · /health · release 주입 ([839b3d2](https://github.com/obov/mext/commit/839b3d2d2c9647acb6bed45e9a9152523790c53d))
+* **http:** 버전별 타입 (CommandsByVersion · VersionTypes) · 클라이언트 검사용 스키마 생성 ([8f8261b](https://github.com/obov/mext/commit/8f8261bd613ac0d536e93ef7624ef85d9d2ef2f1))
+* **http:** 타입 client HTTP 모드 · 런타임 검사 (단계 8b) ([3f632a5](https://github.com/obov/mext/commit/3f632a5669978cc706f24310312c299378860de4))
+* **http:** 타입 client HTTP 모드 · 런타임 입력 · 출력 검사 · 불일치 경고 ([2671efc](https://github.com/obov/mext/commit/2671efc5be22465698c4b54ff18b862cfe837615))
+
 ## [0.7.2](https://github.com/obov/mext/compare/v0.7.1...v0.7.2) (2026-11-12)
 
 
