@@ -1,0 +1,13 @@
+{
+  "default": "host",
+  "profiles": {
+    "host": {
+      "description": "MCP Apps 호스트 (모델 · 화면 한 토큰, 행위자 미지정: 승인 = 확인 요청)",
+      "token": { "env": "TODO_HOST_TOKEN" },
+      "clientInfo": { "name": "todo-host", "version": "1.0.0" }
+    },
+    "viewer": { "description": "읽기 전용 (scopes 없음)", "token": { "env": "TODO_VIEWER_TOKEN" } },
+    "other": { "description": "다른 사람 ada (web 표면, 자기 목록만)", "token": { "env": "TODO_OTHER_TOKEN" } },
+    "anonymous": { "description": "토큰 없음 (목록만)" }
+  }
+}

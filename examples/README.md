@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-예제 10개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
+예제 11개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
 
 ## 준비 (저장소 루트, 1회)
 
@@ -47,6 +47,9 @@ npm run dev                                     # http://127.0.0.1:3290/ 웹 앱
 
 cd ../10-apps
 npm run build                                   # .mext/ui/sales/report.html (화면 단일 HTML). 호스트 연결 = README
+
+cd ../11-todo-app
+npm run dev                                     # 할 일 화면 (MCP Apps 호스트 실측용). 다른 터미널 npm run inspect -- ui
 ```
 
 ## 서버로 실행 (원격 CLI · MCP)
@@ -72,3 +75,4 @@ npx mext run --url http://127.0.0.1:3100/mcp greet Ada   # 터미널 2
 | [08-actions](08-actions/README.md) | 호출자 (`ctx.caller`) · `expose` · `authorize` · 승인 (`needsApproval`) · 감사 · 타입 client · `mext inspect` 데모 (`npm run demo`) |
 | [09-http-api](09-http-api/README.md) | 버전 있는 HTTP API (`api`) · 쿠키 세션 · 변환 파일 (`versions/v1`) · OpenAPI · 타입 client HTTP 모드 · `@obov/mext/action` 웹 앱 |
 | [10-apps](10-apps/README.md) | MCP Apps 화면 (`ui`) · 화면 전용 명령어 (`authorize`) · 도메인 상태 승인 · 공식 MCP Inspector `--app-info` |
+| [11-todo-app](11-todo-app/README.md) | MCP Apps 호스트 실측: 할 일 화면 · 화면 전용 명령어 2개 · `needsApproval` 경로 · 감사 NDJSON · 요청 기록 프록시 · 시험 L1 ~ L4 |

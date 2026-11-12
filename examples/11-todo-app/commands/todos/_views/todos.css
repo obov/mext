@@ -1,0 +1,114 @@
+/* 색 · 글꼴 = 호스트 변수 (ui/initialize hostContext.styles), 없으면 아래 기본값. theme = <html data-theme> (applyDocumentTheme) */
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, #ffffff);
+  --fg: var(--color-text-primary, #1f2328);
+  --muted: var(--color-text-secondary, #59636e);
+  --line: var(--color-border-primary, #d0d7de);
+  --accent: var(--color-ring-primary, #0969da);
+  --radius: var(--border-radius-md, 6px);
+  --font: var(--font-sans, system-ui, sans-serif);
+}
+[data-theme="dark"] {
+  --bg: var(--color-background-primary, #0d1117);
+  --fg: var(--color-text-primary, #e6edf3);
+  --muted: var(--color-text-secondary, #9198a1);
+  --line: var(--color-border-primary, #3d444d);
+  --accent: var(--color-ring-primary, #4493f8);
+}
+body {
+  font: 14px/1.4 var(--font);
+  margin: 0;
+  padding: 12px;
+  color: var(--fg);
+  background: var(--bg);
+}
+[data-display-mode="fullscreen"] body {
+  padding: 24px;
+  font-size: 16px;
+}
+header,
+footer,
+form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+header {
+  justify-content: space-between;
+}
+h1 {
+  font-size: 18px;
+  margin: 0;
+}
+#count {
+  color: var(--muted);
+  font-weight: normal;
+  font-size: 14px;
+}
+form {
+  margin: 10px 0;
+}
+#text {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+button {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+li label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+li.done span {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.remove {
+  border: none;
+  color: var(--muted);
+}
+footer {
+  margin-top: 10px;
+  justify-content: space-between;
+}
+#status {
+  margin: 0;
+  color: var(--muted);
+}
+#status.error {
+  color: var(--color-text-danger, #cf222e);
+}

@@ -467,7 +467,10 @@ mext inspector 의 화면 기능보다 먼저, 표준 호스트로 서버 쪽 �
                     deep link ?openApp=<도구>&appArgs=<base64url JSON> + data-app-status="ready" 대기 (Playwright)
                   출처 = modelcontextprotocol/inspector docs/mcp-app-review.md (원문 확인)
 MCPJam            MCP Apps 지원 호스트 (§11). 렌더 · 화면발 호출을 수동 확인
-위치              examples/10-apps README 의 검증 절차. CLI --app-info 는 CI e2e 에 넣는다 (npx 내려받기)
+위치              examples/10-apps · examples/11-todo-app README 의 검증 절차. CLI --app-info 는 CI e2e 에 넣는다 (npx 내려받기)
+실측 예제         examples/11-todo-app = 호스트 실측 (P8) 대상. 화면 명령어 3 (목록 · 추가 · 완료 일괄 삭제 needsApproval) · 화면 전용 2 (authorize)
+                  감사 sink = NDJSON 파일 (명령어 호출) · 요청 기록 프록시 = NDJSON (clientInfo · capabilities · _meta 키 · 승인 표시, 입력 · 토큰 원문 없음)
+                  감사 이벤트 (mext.md §11.1) 에는 clientInfo (client) 만 있다. capabilities · _meta 는 요청 기록이 남긴다
 mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 비교 · 감사 이벤트 연결 · 시나리오 · expose · authorize 결과
 ```
 
@@ -488,7 +491,7 @@ mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 
   일부 클라이언트 라이브러리: visibility 를 무시하고 화면 전용 도구를 모델에게 보인다는 보고 (§6)
 ```
 
-미결: P8 지원 표 확정 (ChatGPT · Claude Code · Codex CLI). 구현 후 Claude Desktop · VS Code · MCPJam 실측으로 채운다. 구현 단계를 막지 않는다 (§7 판정은 클라이언트 선언 기준)
+미결: P8 지원 표 확정 (ChatGPT · Claude Code · Codex CLI). 구현 후 Claude Desktop · VS Code · MCPJam 실측으로 채운다. 구현 단계를 막지 않는다 (§7 판정은 클라이언트 선언 기준). 실측 대상 = examples/11-todo-app (§10.8)
 
 ## 12. 기존 도입 프로젝트 호환
 

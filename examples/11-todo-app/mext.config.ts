@@ -1,0 +1,56 @@
+import { ANONYMOUS, defineConfig, localPrincipal, unauthenticated, type Principal } from "@obov/mext"
+import { createStore } from "./data.ts"
+import { DEMO_TOKENS } from "./demo-tokens.ts"
+import { logFile, ndjson } from "./log.ts"
+
+const todos = createStore()
+
+const PRINCIPALS: Record<string, Principal> = {
+  // 호스트. 모델의 호출 · 화면의 호출 · 사람의 승인 응답이 한 토큰으로 온다 (specs/apps.md §6). 행위자를 정하지 않는다:
+  // needsApproval = ask (MRTR 확인 요청). 호스트가 사람에게 묻는지가 실측 항목 (§8). agent 로 두면 늘 human_required
+  [DEMO_TOKENS.host]: { id: "demo-host", kind: "token", scopes: ["todos:write"] },
+  // 읽기 전용 (scopes 없음): 목록만. 추가 · 체크 · 삭제 = PERMISSION_DENIED (프로필 비교용)
+  [DEMO_TOKENS.viewer]: { id: "demo-viewer", kind: "token", scopes: [] },
+  // 다른 사람 (web 표면, 사람). 자기 목록만 바꾼다 (authorize). 승인 = 클라이언트 확인 표시 (원격 CLI --yes)
+  [DEMO_TOKENS.other]: { id: "ada", kind: "token", scopes: ["todos:write"], surface: "web", actor: { kind: "human", id: "ada" } },
+}
+
+/** 쉼표 목록 환경변수 (L4 터널 주소). 없음 = [] */
+const list = (name: string): string[] => (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean)
+
+export default defineConfig({
+  app: () => ({ todos }),
+
+  // UI 자원 URI = ui://todo/<명령어 ID>
+  mcp: { name: "todo" },
+
+  // 기본 = 이 PC 만 (loopback). 공개 터널 = TODO_ALLOWED_HOSTS (터널 호스트 이름) · TODO_ALLOWED_ORIGINS (README L4)
+  server: {
+    allowedHosts: ["loopback", ...list("TODO_ALLOWED_HOSTS")],
+    allowedOrigins: ["loopback", ...list("TODO_ALLOWED_ORIGINS")],
+  },
+
+  auth({ authorization }) {
+    if (authorization === undefined) return ANONYMOUS
+    const principal = PRINCIPALS[authorization.replace(/^Bearer\s+/i, "")]
+    if (principal === undefined) throw unauthenticated("invalid_token")
+    return principal
+  },
+
+  // mext run (cli) = 이 PC 의 사람. stdio (화면을 띄우는 MCP 호스트) = host 토큰과 같은 권한 · 행위자 미지정
+  localPrincipal: ({ surface }) => {
+    const local = localPrincipal()
+    return surface === "cli" ? { ...local, actor: { kind: "human", id: local.id } } : { ...local, scopes: ["todos:write"] }
+  },
+
+  // web (other) = 클라이언트 확인 표시. 그 외 (mcp · stdio · cli) = mext 가 묻는다 (MRTR · 프롬프트)
+  approval: { surfaces: { web: "client" } },
+
+  // 실측 기록: 모든 호출 (readOnly · 숨긴 명령어 포함). client = 호스트의 clientInfo (자가 신고), approval = 승인 판정
+  // capabilities · 요청 _meta 는 감사 이벤트에 없다 → request-log.ts (요청 기록 프록시)
+  audit: {
+    sink: ndjson(logFile("audit.ndjson")),
+    includeReadOnly: true,
+    includeHidden: true,
+  },
+})
