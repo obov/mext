@@ -4,6 +4,7 @@ import { isDeclaredError } from "../errors.ts"
 import { observeSpan, reportCommandError, type Instrumentation, type Transport } from "../instrumentation.ts"
 import { hasScope, type Principal } from "../principal.ts"
 import { matchResource, type RegisteredResource, type ResourceContext, type ResourceListItem, type ResourceSet } from "../resource.ts"
+import { UI_MIME_TYPE, type UiResourceEntry, type UiViews } from "../ui.ts"
 
 /**
  * MCP resources (§12.3): resources/list · resources/templates/list · resources/read.
@@ -20,7 +21,10 @@ export const PERMISSION_DENIED_RPC_CODE = -32_001
 export const DECLARED_ERROR_RPC_CODE = -32_000
 
 export interface ResourceHandlerOptions {
-  resources: ResourceSet
+  /** resources/ 자원. 없음 = UI 자원만 */
+  resources?: ResourceSet
+  /** mext 생성 UI 자원 (specs/apps.md §4). 없음 = 없다 */
+  ui?: UiResourceSource
   principal: Principal
   /** ctx.app (memoized) */
   app: () => Promise<MextApp>
@@ -30,30 +34,67 @@ export interface ResourceHandlerOptions {
   traceContext?: (ctx: ServerContext) => Record<string, string> | undefined
 }
 
-/** server 에 resources capability { subscribe: false, listChanged: false } 선언 + 핸들러 3개 (자원 없음 = 아무것도 안 함). transport 연결 전에 호출 */
+/**
+ * mext 생성 UI 자원 (specs/apps.md §4): uri = ui://<mcp.name>/<명령어 ID>, 내용 = 번들 HTML. scopes 검사 없음 (정적 템플릿).
+ * entries = 호출자에게 보이는 명령어만 (expose). 그 외 uri = 없는 자원
+ */
+export interface UiResourceSource {
+  /** uri → 자원 (uri 순) */
+  entries: ReadonlyMap<string, UiResourceEntry>
+  views: UiViews
+  /** read 결과 캐시 필드 (2026-07-28 만). 없음 = 다른 자원과 같다 (resources/read 기본 힌트) */
+  cache?: { ttlMs: number; cacheScope: "public" | "private" }
+}
+
+/**
+ * server 에 resources capability { subscribe: false, listChanged: false } 선언 + 핸들러 3개 (자원 · UI 자원 없음 = 아무것도 안 함).
+ * transport 연결 전에 호출
+ */
 export function installResourceHandlers(server: McpServer, options: ResourceHandlerOptions): void {
-  if (options.resources.fixed.size === 0 && options.resources.templates.length === 0) return
+  const resources = options.resources
+  const hasResources = resources !== undefined && (resources.fixed.size > 0 || resources.templates.length > 0)
+  if (!hasResources && options.ui === undefined) return
   const inner = server.server
   inner.registerCapabilities({ resources: { subscribe: false, listChanged: false } })
   inner.setRequestHandler("resources/list", async (_request, ctx) => ({ resources: await listResources(options, ctx) }))
   inner.setRequestHandler("resources/templates/list", () => ({
-    resourceTemplates: options.resources.templates
+    resourceTemplates: (resources?.templates ?? [])
       .filter((entry) => permitted(entry, options.principal))
       .map((entry) => ({ uriTemplate: entry.uri, name: entry.uri, ...describe(entry) }))
       .sort((a, b) => compare(a.uriTemplate, b.uriTemplate)),
   }))
-  inner.setRequestHandler("resources/read", async (request, ctx) => ({
-    contents: [await readResource(options, request.params.uri, ctx)],
-  }))
+  inner.setRequestHandler("resources/read", async (request, ctx) => {
+    const view = options.ui?.entries.get(request.params.uri)
+    if (view) return readUiResource(options, options.ui!, view, ctx)
+    return { contents: [await readResource(options, request.params.uri, ctx)] }
+  })
+}
+
+/** UI 자원 read: contents[0] = { uri, mimeType, text, _meta.ui } + 캐시 필드. span = mext.resource <uri> */
+async function readUiResource(
+  options: ResourceHandlerOptions,
+  ui: UiResourceSource,
+  entry: UiResourceEntry,
+  ctx: ServerContext,
+): Promise<{ contents: ResourceContents[]; ttlMs?: number; cacheScope?: "public" | "private" }> {
+  const target = { span: `mext.resource ${entry.uri}`, attributes: { "mext.resource.uri": entry.uri }, name: entry.uri, info: { resource: entry.uri } }
+  const html = await runHandler(options, target, ctx, () => ui.views.html(entry.id))
+  if (html === undefined) throw new ResourceNotFoundError(entry.uri)
+  const content: ResourceContents = { uri: entry.uri, mimeType: UI_MIME_TYPE, text: html, ...(entry.meta ? { _meta: { ui: entry.meta } } : {}) }
+  return { contents: [content], ...ui.cache }
 }
 
 /** 고정 URI 자원 + 템플릿 list 결과. scopes 없는 자원 제외, uri 순 */
-async function listResources(options: ResourceHandlerOptions, ctx: ServerContext): Promise<ResourceListItem[]> {
-  const items: ResourceListItem[] = []
-  for (const entry of options.resources.fixed.values()) {
+async function listResources(options: ResourceHandlerOptions, ctx: ServerContext): Promise<(ResourceListItem & { _meta?: Record<string, unknown> })[]> {
+  const items: (ResourceListItem & { _meta?: Record<string, unknown> })[] = []
+  // UI 자원: name = 명령어 ID. scopes 검사 없음 (specs/apps.md §4)
+  for (const entry of options.ui?.entries.values() ?? []) {
+    items.push({ uri: entry.uri, name: entry.id, description: entry.description, mimeType: UI_MIME_TYPE, ...(entry.meta ? { _meta: { ui: entry.meta } } : {}) })
+  }
+  for (const entry of options.resources?.fixed.values() ?? []) {
     if (permitted(entry, options.principal)) items.push({ uri: entry.uri, name: entry.uri, ...describe(entry) })
   }
-  for (const entry of options.resources.templates) {
+  for (const entry of options.resources?.templates ?? []) {
     if (!entry.list || !permitted(entry, options.principal)) continue
     const listed = await runResourceHandler(options, entry, ctx, async (rctx) => {
       const resource = await entry.load()
@@ -69,10 +110,10 @@ async function listResources(options: ResourceHandlerOptions, ctx: ServerContext
   return items.sort((a, b) => compare(a.uri, b.uri))
 }
 
-type ResourceContents = { uri: string; mimeType?: string } & ({ text: string } | { blob: string })
+type ResourceContents = { uri: string; mimeType?: string; _meta?: Record<string, unknown> } & ({ text: string } | { blob: string })
 
 async function readResource(options: ResourceHandlerOptions, uri: string, ctx: ServerContext): Promise<ResourceContents> {
-  const matched = matchResource(options.resources, uri)
+  const matched = options.resources ? matchResource(options.resources, uri) : undefined
   if (!matched) throw new ResourceNotFoundError(uri)
   const { entry, variables } = matched
   const missing = entry.scopes.filter((s) => !hasScope(options.principal, s))
@@ -115,7 +156,7 @@ export function runResourceHandler<T>(
 }
 
 /** runHandler 의 옵션 (자원 · 프롬프트 핸들러 공통) */
-export type HandlerRunOptions = Omit<ResourceHandlerOptions, "resources">
+export type HandlerRunOptions = Omit<ResourceHandlerOptions, "resources" | "ui">
 
 /**
  * MCP 핸들러 (자원 · 프롬프트, §12.3) 1회: span + 오류 변환.

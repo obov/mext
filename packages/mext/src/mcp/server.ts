@@ -25,6 +25,7 @@ import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
 import { resourceEntries } from "../resource.ts"
+import { UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
 import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
@@ -118,19 +119,31 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
    * expose (§4): 요청 주체의 표면에서 보이는 Registry 와 그 도구 · manifestHash (보기별 1회 계산).
    * 숨긴 명령어가 없으면 보기 = options.registry (expose 없는 프로젝트 = 항상 같은 목록 · 같은 해시)
    */
-  const perView = new WeakMap<Registry, { tools: DispatcherTool[]; meta: Record<string, unknown>; tasks: boolean }>()
+  const perView = new WeakMap<
+    Registry,
+    { tools: DispatcherTool[]; meta: Record<string, unknown>; tasks: boolean; ui: ReadonlyMap<string, UiResourceEntry> | undefined }
+  >()
+  // UI 자원 (specs/apps.md §4): 화면 있는 ui 명령어가 하나라도 있으면 모든 호출자에게 resources 핸들러 (숨긴 화면 read = 없는 자원)
+  const views = options.registry.views && uiResourceEntries(options.registry, options.name).length > 0 ? options.registry.views : undefined
   const viewOf = (principal: Principal) => {
     const registry = exposedRegistry(options.registry, surfaceOf(principal, transport))
     let cached = perView.get(registry)
     if (!cached) {
       const hash = registry === options.registry && options.manifestHash !== undefined ? options.manifestHash : registryManifestHash(registry)
-      cached = { tools: dispatcherTools(registry, exposure), meta: { [MANIFEST_HASH_META_KEY]: hash }, tasks: hasTaskCommands(registry) }
+      cached = {
+        tools: dispatcherTools(registry, exposure),
+        meta: { [MANIFEST_HASH_META_KEY]: hash },
+        tasks: hasTaskCommands(registry),
+        ui: views ? new Map(uiResourceEntries(registry, options.name).map((e) => [e.uri, e])) : undefined,
+      }
       perView.set(registry, cached)
     }
     return { registry, ...cached }
   }
   // 목록이 호출자별이면 공유 캐시 금지
   const toolsListCache = hasExposure(options.registry) ? EXPOSED_TOOLS_LIST_CACHE : TOOLS_LIST_CACHE
+  // UI 자원 read = 빌드 결과 하나뿐 (specs/apps.md §4). 범위 = tools/list 와 같은 판정, mext dev = ttlMs 0
+  const uiReadCache = { ttlMs: views?.ttlMs ?? UI_READ_TTL_MS, cacheScope: toolsListCache.cacheScope }
   const getApp = memoizeApp(options.app)
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
@@ -179,7 +192,12 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
       ...(options.instrumentation ? { instrumentation: options.instrumentation, traceContext: traceCarrier } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
     }
-    if (options.registry.resources) installResourceHandlers(server, { ...handlerOptions, resources: options.registry.resources })
+    installResourceHandlers(server, {
+      ...handlerOptions,
+      ...(options.registry.resources ? { resources: options.registry.resources } : {}),
+      // 캐시 필드 = 2026-07-28 만 (2025 응답은 바꾸지 않는다)
+      ...(views && view.ui ? { ui: { entries: view.ui, views, ...(requestContext.era === "modern" ? { cache: uiReadCache } : {}) } } : {}),
+    })
     if (options.registry.prompts) installPromptHandlers(server, { ...handlerOptions, prompts: options.registry.prompts })
     installCompletionHandler(server, {
       ...handlerOptions,

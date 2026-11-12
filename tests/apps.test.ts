@@ -7,19 +7,30 @@ import { z } from "zod"
 import {
   buildProject,
   collectRegistry,
+  createRegistry,
+  createResourceSet,
   defineCommand,
+  defineResource,
   formatBuildSummary,
+  localPrincipal,
   manifestHash,
   MextBuildError,
+  serveMcpStdio,
   uiApprovalWarnings,
   uiProjectIssues,
+  withResources,
+  withViews,
   type BuildManifest,
   type Command,
+  type Principal,
+  type Registry,
+  type UiViews,
 } from "@obov/mext"
 import { loadBuild } from "@obov/mext/start"
+import { legacyRpc, readRpc, result, rpc, StdioClient, withHttp, type RpcOptions } from "./support/boundary.ts"
 
 // MCP Apps 화면 (specs/apps.md) 단계 1: defineCommand ui 형식 검사 (INVALID_UI) · 프로젝트 검사 (entry · 예약 접두 · dispatcher 이름) ·
-// 승인 빌드 경고 · manifest commands[].ui · build 표 UI 열
+// 승인 빌드 경고 · manifest commands[].ui · build 표 UI 열. 단계 3: UI 자원 (resources/list · read · expose · 캐시 힌트 · capability)
 
 const root = join(import.meta.dirname, "..")
 let tmp: string
@@ -269,5 +280,131 @@ export default defineResource({ uri: "ui://mext/custom", description: "Custom vi
         ["INVALID_UI", "sales.lost"],
       ],
     )
+  })
+})
+
+/* ---------------------------------------------------------------- 단계 3: UI 자원 */
+
+describe("UI 자원 (resources/list · read)", () => {
+  const view = (html: string) => `<!doctype html><title>${html}</title>`
+  const commands = (extra: { expose?: boolean } = {}) =>
+    createRegistry({
+      commands: [
+        {
+          id: "sales.report",
+          file: "sales/report.ts",
+          command: cmd({ description: "Sales report", readOnly: true, scopes: ["sales:read"], ui: { entry: "./_report/view.html", csp: { connectDomains: ["https://api.example.com"] }, prefersBorder: true } }),
+        },
+        { id: "sales.chart", file: "sales/chart.ts", command: cmd({ description: "Chart", readOnly: true, ui: "./_chart.html" }) },
+        // 화면 없는 ui (visibility 만) = UI 자원 없음
+        { id: "sales.refresh", file: "sales/refresh.ts", command: cmd({ description: "Refresh", ui: { visibility: ["app"] } }) },
+        {
+          id: "admin.panel",
+          file: "admin/panel.ts",
+          command: cmd({ description: "Admin panel", readOnly: true, ui: "./_panel.html", ...(extra.expose ? { expose: { mcp: false } } : {}) }),
+        },
+        { id: "ping", file: "ping.ts", command: cmd({ description: "Ping", readOnly: true }) },
+      ],
+    })
+  const views = (ttlMs?: number): UiViews => ({
+    ...(ttlMs !== undefined ? { ttlMs } : {}),
+    async html(id) {
+      return id === "ping" || id === "sales.refresh" ? undefined : view(id)
+    },
+  })
+  const TOKENS: Record<string, Principal> = {
+    web: { id: "u1", kind: "token", scopes: [], surface: "web" },
+    bot: { id: "b1", kind: "token", scopes: [] },
+  }
+  const auth = ({ authorization }: { authorization: string | undefined }): Principal => TOKENS[(authorization ?? "").replace(/^Bearer\s+/i, "")] ?? (() => { throw new Error("unknown token") })()
+  /** 2026-07-28 resources/read (Mcp-Name = uri 헤더) */
+  const readUi = (url: string, uri: string, who: RpcOptions = {}) => rpc(url, "resources/read", { uri }, { ...who, headers: { "Mcp-Name": uri } })
+  const REPORT_META = { ui: { csp: { connectDomains: ["https://api.example.com"] }, prefersBorder: true } }
+
+  test("목록 = 화면 있는 ui 명령어 (name = ID · mimeType · _meta.ui) · read = HTML · 캐시 public 300000 · scopes 없음 (anonymous) · capability", async () => {
+    const registry = withViews(commands(), views())
+    await withHttp({ registry, name: "shop" }, async (server) => {
+      const list = await result<{ resources: unknown[]; ttlMs: number; cacheScope: string }>(await rpc(server.url, "resources/list"))
+      assert.deepEqual(list.resources, [
+        { uri: "ui://shop/admin.panel", name: "admin.panel", description: "Admin panel", mimeType: "text/html;profile=mcp-app" },
+        { uri: "ui://shop/sales.chart", name: "sales.chart", description: "Chart", mimeType: "text/html;profile=mcp-app" },
+        { uri: "ui://shop/sales.report", name: "sales.report", description: "Sales report", mimeType: "text/html;profile=mcp-app", _meta: REPORT_META },
+      ])
+      // 목록 캐시 = mext.md §12.3 그대로
+      assert.deepEqual([list.ttlMs, list.cacheScope], [300_000, "private"])
+      const read = await result<{ contents: unknown[]; ttlMs: number; cacheScope: string }>(await readUi(server.url, "ui://shop/sales.report"))
+      assert.deepEqual(read.contents, [{ uri: "ui://shop/sales.report", mimeType: "text/html;profile=mcp-app", text: view("sales.report"), _meta: REPORT_META }])
+      assert.deepEqual([read.ttlMs, read.cacheScope], [300_000, "public"])
+      const discover = await result<{ capabilities: Record<string, unknown> }>(await rpc(server.url, "server/discover"))
+      assert.deepEqual(discover.capabilities.resources, { subscribe: false, listChanged: false })
+      // 화면 없는 명령어 · 모르는 uri = 없는 자원 (-32602)
+      for (const uri of ["ui://shop/sales.refresh", "ui://shop/ping", "ui://shop/nope", "ui://mext/sales.report"]) {
+        const body = await readRpc(await readUi(server.url, uri))
+        assert.equal(body.error?.code, -32602, uri)
+      }
+    })
+  })
+
+  test("expose 로 숨긴 명령어 = 목록 없음 · read -32602. 보이는 호출자 = 읽음. expose 를 쓰면 read 캐시 private", async () => {
+    const registry = withViews(commands({ expose: true }), views())
+    await withHttp({ registry, name: "shop", auth }, async (server) => {
+      const uris = async (who: RpcOptions) =>
+        (await result<{ resources: { uri: string }[] }>(await rpc(server.url, "resources/list", {}, who))).resources.map((r) => r.uri)
+      assert.deepEqual(await uris({ token: "bot" }), ["ui://shop/sales.chart", "ui://shop/sales.report"])
+      assert.deepEqual(await uris({ token: "web" }), ["ui://shop/admin.panel", "ui://shop/sales.chart", "ui://shop/sales.report"])
+      const hidden = await readRpc(await readUi(server.url, "ui://shop/admin.panel", { token: "bot" }))
+      assert.equal(hidden.error?.code, -32602)
+      assert.equal(JSON.stringify(hidden).includes("Admin panel"), false)
+      const seen = await result<{ contents: { text: string }[]; cacheScope: string }>(await readUi(server.url, "ui://shop/admin.panel", { token: "web" }))
+      assert.equal(seen.contents[0]!.text, view("admin.panel"))
+      assert.equal(seen.cacheScope, "private")
+    })
+  })
+
+  test("mext dev 공급 (ttlMs 0) = read ttlMs 0. 2025 요청 = 캐시 필드 없음", async () => {
+    await withHttp({ registry: withViews(commands(), views(0)), name: "shop" }, async (server) => {
+      const read = await result<{ ttlMs: number; cacheScope: string }>(await readUi(server.url, "ui://shop/sales.chart"))
+      assert.deepEqual([read.ttlMs, read.cacheScope], [0, "public"])
+      const legacy = await readRpc(await legacyRpc(server.url, "resources/read", { uri: "ui://shop/sales.chart" }))
+      assert.deepEqual(legacy.result, { contents: [{ uri: "ui://shop/sales.chart", mimeType: "text/html;profile=mcp-app", text: view("sales.chart") }] })
+    })
+  })
+
+  test("resources/ 자원과 함께: 목록 uri 순 · 자원 read 는 그대로 (ttlMs 0 · private)", async () => {
+    const resources = createResourceSet([{ resource: defineResource({ uri: "config://app", description: "App config", read: () => "cfg" }) }])
+    await withHttp({ registry: withViews(withResources(commands(), resources), views()), name: "shop" }, async (server) => {
+      const list = await result<{ resources: { uri: string }[] }>(await rpc(server.url, "resources/list"))
+      assert.deepEqual(list.resources.map((r) => r.uri), ["config://app", "ui://shop/admin.panel", "ui://shop/sales.chart", "ui://shop/sales.report"])
+      const read = await result<{ contents: { text: string }[]; ttlMs: number; cacheScope: string }>(await readUi(server.url, "config://app"))
+      assert.deepEqual([read.contents[0]!.text, read.ttlMs, read.cacheScope], ["cfg", 0, "private"])
+    })
+  })
+
+  test("stdio = HTTP 와 같은 목록 · read", async () => {
+    const registry = withViews(commands(), views())
+    let http: { list: unknown; read: unknown } | undefined
+    await withHttp({ registry, name: "shop" }, async (server) => {
+      http = {
+        list: await result(await rpc(server.url, "resources/list")),
+        read: await result(await readUi(server.url, "ui://shop/sales.report")),
+      }
+    })
+    const client = new StdioClient()
+    const server = serveMcpStdio({ registry, name: "shop", principal: localPrincipal("tester"), stdin: client.stdin, stdout: client.stdout })
+    try {
+      assert.deepEqual(await client.request("resources/list"), http!.list)
+      assert.deepEqual(await client.request("resources/read", { uri: "ui://shop/sales.report" }), http!.read)
+    } finally {
+      client.stdin.end()
+      await server.closed
+    }
+  })
+
+  test("화면 있는 ui 명령어가 없으면 resources 핸들러 없음 (지금과 같다)", async () => {
+    const registry: Registry = withViews(createRegistry({ commands: [{ id: "ping", file: "ping.ts", command: cmd({ description: "Ping", ui: { visibility: ["app"] } }) }] }), views())
+    await withHttp({ registry, name: "shop" }, async (server) => {
+      const discover = await result<{ capabilities: Record<string, unknown> }>(await rpc(server.url, "server/discover"))
+      assert.equal(discover.capabilities.resources, undefined)
+    })
   })
 })
