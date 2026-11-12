@@ -9,6 +9,7 @@ import { devCommand } from "./dev.ts"
 import { runLogout } from "./logout.ts"
 import { mcpCommand } from "./mcp.ts"
 import { runCommand } from "./run.ts"
+import { serveCommand } from "./serve.ts"
 import { startCommand } from "./start.ts"
 import { typesCommand } from "./types.ts"
 
@@ -28,6 +29,7 @@ export interface CliSubcommand {
 export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "run", summary: "Run a command locally, or remotely with --url (mext run help)", run: runCommand },
   { name: "dev", summary: "Development MCP server with file watching (mext dev, mext dev --stdio)", run: devCommand },
+  { name: "serve", summary: "Production MCP server from source, no build, no file watching (mext serve --help)", run: serveCommand },
   { name: "mcp", summary: "Print MCP client registration commands (mext mcp install)", run: mcpCommand },
   { name: "login", summary: "Log in to a remote server (mext login --url <url>)", run: runLogin },
   { name: "logout", summary: "Revoke and remove stored credentials (mext logout --url <url>)", run: runLogout },

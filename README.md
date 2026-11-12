@@ -57,11 +57,14 @@ MCP = content 블록 (image · audio · resource_link), CLI = 파일 저장 (`ME
 npx mext run users get usr_123 --json   # 로컬 실행 (핸들러를 이 프로세스에서)
 npx mext dev                            # 개발 MCP 서버. 파일 감시 · 변경 시 서버 자식 교체. POST http://127.0.0.1:3100/mcp
 npx mext dev --stdio                    # 개발 MCP 서버 (stdio, 감시 없음)
+npx mext serve                          # 운영 MCP 서버 (빌드 없이 소스). 시작 시 1회 로드, 감시 · 잠금 · 타입 생성 없음. --stdio · --port · PORT
 npx mext build                          # .mext/ 생성. 검증 오류는 한 번에 출력, 성공 시 명령어 표
 npx mext start                          # 운영 MCP 서버. .mext/ 만 사용 (소스 스캔 · TypeScript 없음). --stdio · --port · PORT
 node .mext/server.js                    # = mext start
 npx mext mcp install                    # claude mcp add … 안내 (설정 파일은 쓰지 않음)
 ```
+
+`mext dev` = 소스 + 감시 · 재시작 (개발). `mext serve` = 소스, 감시 없음, 프로세스 1개 (빌드 없는 배포). `mext start` = `.mext/` 만, 명령어는 호출할 때 import (TypeScript · 소스 없음).
 
 `.mext/` 는 산출물 (dev 잠금 `.mext/dev/lock` 포함) 이라 `.gitignore` 에 넣는다.
 

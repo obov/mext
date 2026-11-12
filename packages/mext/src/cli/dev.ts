@@ -49,7 +49,7 @@ export async function devCommand(argv: readonly string[], io: CliIo): Promise<nu
     io.stdout.write(devHelp())
     return EXIT.ok
   }
-  if (parsed.stdio) return stdio(io)
+  if (parsed.stdio) return sourceStdio(io)
   return supervise(parsed, io)
 }
 
@@ -92,11 +92,11 @@ export function parseDevArgs(argv: readonly string[]): DevArgs | string {
 /* ---------------------------------------------------------------- stdio */
 
 /**
- * stdio: stdout = MCP 메시지만. D4: 이 프로세스의 그 외 stdout 쓰기 (console.log · process.stdout.write) 는
+ * stdio (mext dev --stdio · mext serve --stdio): stdout = MCP 메시지만. D4: 이 프로세스의 그 외 stdout 쓰기 (console.log · process.stdout.write) 는
  * 명령어 import 전부터 종료까지 stderr 로 돌린다. stdin EOF = 연결 종료 → 바로 반환 (bin 이 exit).
  * 감시 · 잠금 없음: MCP 클라이언트가 프로세스를 소유 · 재실행한다
  */
-async function stdio(io: CliIo): Promise<number> {
+export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<number> {
   const redirect = io.stdout === process.stdout ? redirectStdout() : undefined
   const wire = redirect?.wire ?? writerStream(io.stdout)
   try {
@@ -128,7 +128,7 @@ async function stdio(io: CliIo): Promise<number> {
     if (redirect) process.off("SIGTERM", onAbort)
     return io.signal?.aborted ? EXIT.interrupted : EXIT.ok
   } catch (error) {
-    io.stderr.write(formatError(error, DEV_PROG))
+    io.stderr.write(formatError(error, prog))
     return exitCodeOf(error)
   }
   // redirect 는 원복하지 않는다: 종료 중 남은 핸들러 출력도 stdout 에 섞이지 않게 (프로세스는 곧 exit)

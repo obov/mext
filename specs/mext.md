@@ -747,7 +747,6 @@ mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 �
 mext serve [--stdio]     운영 (빌드 없이). 소스 (commands/ · resources/ · prompts/ · routes/ · mext.config.ts · instrumentation.ts) 를 시작 시 1회 스캔 · import
                          감시 · 재시작 · 잠금 · 감사 tap · 타입 생성 없음. 프로세스 1개. 로드 오류 (빌드 오류 포함) = 시작 실패 (exit 1)
                          HTTP 포트 · 호스트 · secret 경고 = mext start 와 같다. 종료 = SIGINT · SIGTERM (진행 중 요청 · task 정리 후 exit 0)
-                         미구현: mext serve 전체
 ```
 
 ```text
