@@ -2000,7 +2000,8 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
   })
 
   test("감사 NDJSON: 모든 호출 · client · approval · 할 일 문장 가림. 요청 기록 프록시: capabilities · _meta · 응답 요약, 토큰 · 인자 값 없음", async () => {
-    const secret = "call my bank at 555"
+    // 기록에 없어야 하는 문장 (시각 · trace ID 와 겹치지 않는 문자열 전체로 찾는다)
+    const secret = "call my bank about the loan"
     const init = { protocolVersion: "2025-11-25", capabilities: UI_CLIENT, clientInfo: { name: "old-host", version: "1" } }
     const proxy = await startRequestLog({ target: http.url, port: 0, write: ndjson(join(logs, "requests.ndjson")) })
     try {
@@ -2011,7 +2012,7 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
       await proxy.close()
     }
     const raw = readFileSync(join(logs, "requests.ndjson"), "utf8")
-    assert.doesNotMatch(raw, new RegExp(`${TODO_TOKENS.host}|555|bank`))
+    assert.doesNotMatch(raw, new RegExp(`${TODO_TOKENS.host}|${secret}`))
     const [add, clear, initialize] = lines("requests.ndjson") as [any, any, any]
     assert.equal(add.headers.authorization, "Bearer [redacted]")
     assert.deepEqual([add.rpc, add.tool, add.argumentKeys], ["tools/call", "todos.add", ["text"]])
@@ -2027,7 +2028,7 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
     )
 
     const audit = lines("audit.ndjson")
-    assert.doesNotMatch(readFileSync(join(logs, "audit.ndjson"), "utf8"), new RegExp(`${TODO_TOKENS.host}|555|bank|Buy milk`))
+    assert.doesNotMatch(readFileSync(join(logs, "audit.ndjson"), "utf8"), new RegExp(`${TODO_TOKENS.host}|${secret}|Buy milk`))
     const added = audit.findLast((e) => e.command === "todos.add" && e.outcome === "success")
     assert.deepEqual([added.input, added.summary, added.client], [{ text: `[${secret.length} chars]` }, "Added a todo", clientInfo])
     // 승인 대상 = approval. MRTR 대기 라운드 = 기록 없음 (답을 받아 끝난 라운드 1건)
