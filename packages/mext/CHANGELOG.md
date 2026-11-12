@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.0](https://github.com/obov/mext/compare/v0.6.0...v0.7.0) (2026-11-12)
+
+
+### Features
+
+* **client:** client.subscribe — 자원 갱신 알림 구독 (subscriptions/listen) ([53537d6](https://github.com/obov/mext/commit/53537d67cd63a5fc6a8549916811ed461786ef25))
+* **mext:** CLI 입력 z.unknown · z.any = JSON 문자열 플래그 ([be4db12](https://github.com/obov/mext/commit/be4db1233950d1ee4d62dd54b75a85f3604491b1))
+* **mext:** Host 검사 (server.allowedHosts · DNS rebinding 방어) ([0494e35](https://github.com/obov/mext/commit/0494e35f3c0cd864b523c0a9f4e2ee1d5079f3be))
+* **mext:** mext serve (빌드 없이 소스로 운영 서버 · 감시 없음) ([1885d49](https://github.com/obov/mext/commit/1885d49cbe1d52e2c6356958ec675e16ab129de7))
+* **mext:** route 기본값 설정 (routes: { auth · origin · maxBodyBytes }) · 빌드 표시 ([b5133ed](https://github.com/obov/mext/commit/b5133ed9f7faeb06a37a1f20b02db01745511605))
+* **mext:** route 단위 선택 인증 · Origin 검사 (export auth · origin) ([7dbead2](https://github.com/obov/mext/commit/7dbead23b5a587a964f6f7ffbdffab1394224a49))
+* **mext:** 명령어 결과 콘텐츠 (image · audio · resourceLink · withContent) ([f2f7f4a](https://github.com/obov/mext/commit/f2f7f4a820070b8e5590d9e7d87a219ca162018f))
+* **mext:** 본문 상한 설정 (server.maxBodyBytes · route export maxBodyBytes) ([6f63651](https://github.com/obov/mext/commit/6f636515c9ff19db5b63a5dcb4681deafdd72341))
+
 ## [0.6.0](https://github.com/obov/mext/compare/v0.5.0...v0.6.0) (2026-11-12)
 
 
