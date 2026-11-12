@@ -275,6 +275,172 @@ describe("route 처리 (createMcpFetchHandler + loadRoutes)", () => {
   })
 })
 
+/* ---------------------------------------------------------------- export auth · origin */
+
+const g2 = globalThis as { __guardRoute?: unknown; __hookCalls?: number }
+
+const GUARD_FILES: Record<string, string> = {
+  "package.json": FILES["package.json"]!,
+  "mext.config.ts": `import { ANONYMOUS, unauthenticated } from "@obov/mext"
+export default {
+  server: { allowedOrigins: ["loopback", "https://app.example.com"] },
+  async auth({ authorization, route }) {
+    globalThis.__guardRoute = route
+    if (authorization === undefined) return ANONYMOUS
+    if (authorization === "Bearer good") return { id: "user_1", kind: "token", scopes: ["reports:read"], actor: { kind: "human" } }
+    if (authorization === "Bearer boom") throw new Error("auth exploded")
+    throw unauthenticated("invalid_token")
+  },
+}
+`,
+  "commands/ping.ts": PING,
+  "routes/me.ts": `export const auth = true
+export const GET = (request, ctx) => Response.json({ principal: ctx.principal })
+`,
+  "routes/maybe.ts": `export const auth = "optional"
+export const GET = (request, ctx) => Response.json({ id: ctx.principal.id, kind: ctx.principal.kind })
+`,
+  "routes/hook.ts": `export const origin = true
+export const POST = (request, ctx) => {
+  globalThis.__hookCalls = (globalThis.__hookCalls ?? 0) + 1
+  return Response.json({ principal: ctx.principal ?? null })
+}
+`,
+  "routes/both.ts": `export const origin = true
+export const auth = true
+export const GET = (request, ctx) => Response.json({ id: ctx.principal.id })
+`,
+  "routes/open.ts": `export const auth = false
+export const GET = (request, ctx) => Response.json({ principal: ctx.principal ?? null })
+`,
+}
+
+describe("route export auth · origin (§12.4)", () => {
+  let dir: string
+  let handler: McpFetchHandler
+  const errors: string[] = []
+  const bearer = (token: string): RequestInit => ({ headers: { Authorization: `Bearer ${token}` } })
+  before(async () => {
+    dir = writeProject("guard", GUARD_FILES)
+    const config = (await import(pathToFileURL(join(dir, "mext.config.ts")).href)) as { default: Parameters<typeof createMcpFetchHandler>[0] }
+    handler = createMcpFetchHandler({
+      registry: createRegistry({ commands: [] }),
+      routes: await loadRoutes(join(dir, "routes")),
+      ...(config.default.auth ? { auth: config.default.auth } : {}),
+      server: { allowedOrigins: ["loopback", "https://app.example.com"] },
+      oauth: { authorizationServers: ["https://auth.example.com"] },
+      onerror: (error) => void errors.push(error.message),
+    })
+  })
+  after(() => handler.close())
+
+  test("auth = true: 토큰 없음 · 잘못된 토큰 = 401 + WWW-Authenticate, 올바른 토큰 = ctx.principal. auth 인자 route", async () => {
+    const none = await send(handler, "/me")
+    assert.equal(none.status, 401)
+    assert.equal(none.headers.get("www-authenticate"), 'Bearer resource_metadata="http://mext.test/.well-known/oauth-protected-resource/mcp"')
+    assert.deepEqual(await none.json(), { error: { code: "UNAUTHENTICATED", message: "Authentication required.", reason: "missing_token" } })
+    const bad = await send(handler, "/me", bearer("nope"))
+    assert.equal(bad.status, 401)
+    assert.match(bad.headers.get("www-authenticate")!, /^Bearer error="invalid_token", resource_metadata=/)
+    assert.equal(((await bad.json()) as { error: { reason: string } }).error.reason, "invalid_token")
+    const good = await send(handler, "/me", bearer("good"))
+    assert.equal(good.status, 200)
+    assert.deepEqual(await good.json(), {
+      principal: { id: "user_1", kind: "token", scopes: ["reports:read"], actor: { kind: "human" } },
+    })
+    assert.deepEqual(g2.__guardRoute, { method: "GET", path: "/me" })
+    const head = await send(handler, "/me", { method: "HEAD" })
+    assert.deepEqual([head.status, await head.text()], [401, ""])
+  })
+
+  test('auth = "optional": 토큰 없음 = anonymous 주체, 잘못된 토큰 = 401. auth 예외 = 500 + onerror', async () => {
+    assert.deepEqual(await (await send(handler, "/maybe")).json(), { id: "anonymous", kind: "anonymous" })
+    assert.deepEqual(await (await send(handler, "/maybe", bearer("good"))).json(), { id: "user_1", kind: "token" })
+    assert.equal((await send(handler, "/maybe", bearer("nope"))).status, 401)
+    errors.length = 0
+    const boom = await exchange(handler, "/me", bearer("boom"))
+    assert.deepEqual([boom.status, boom.body], [500, "Internal Server Error\n"])
+    assert.deepEqual(errors, ["auth exploded"])
+  })
+
+  test("origin = true: 허용 밖 Origin = 403 (핸들러 미실행), loopback · 허용 출처 · Origin 없음 = 통과. 순서 Origin → auth", async () => {
+    g2.__hookCalls = 0
+    const post = (origin?: string): RequestInit => ({ method: "POST", body: "{}", headers: origin ? { Origin: origin } : {} })
+    const evil = await send(handler, "/hook", post("https://evil.example"))
+    assert.equal(evil.status, 403)
+    assert.deepEqual(await evil.json(), {
+      error: { code: "REQUEST_REJECTED", message: "Forbidden: origin https://evil.example is not allowed.", reason: "origin" },
+    })
+    assert.equal(g2.__hookCalls, 0)
+    for (const origin of [undefined, "http://localhost:5173", "https://app.example.com"]) {
+      const res = await send(handler, "/hook", post(origin))
+      assert.equal(res.status, 200, String(origin))
+      assert.deepEqual(await res.json(), { principal: null })
+    }
+    assert.equal(g2.__hookCalls, 3)
+    // Origin 이 auth 보다 먼저: 올바른 토큰이어도 403
+    assert.equal((await send(handler, "/both", { headers: { Origin: "https://evil.example", Authorization: "Bearer good" } })).status, 403)
+    assert.equal((await send(handler, "/both", { headers: { Origin: "https://evil.example" } })).status, 403)
+    assert.deepEqual(await (await send(handler, "/both", bearer("good"))).json(), { id: "user_1" })
+    // export 없음 · false = 지금과 같다 (Origin · auth 없음, principal 없음)
+    const open = await send(handler, "/open", { headers: { Origin: "https://evil.example", Authorization: "Bearer nope" } })
+    assert.deepEqual([open.status, await open.json()], [200, { principal: null }])
+  })
+
+  test("설정 auth 없음: auth = true = 모든 요청 401 + 경고 1회 (route 마다), optional = anonymous", async () => {
+    const warnings: string[] = []
+    const bare = createMcpFetchHandler({
+      registry: createRegistry({ commands: [] }),
+      routes: await loadRoutes(join(dir, "routes")),
+      onerror: (error) => void warnings.push(error.message),
+    })
+    try {
+      assert.equal((await send(bare, "/me", bearer("good"))).status, 401)
+      assert.equal((await send(bare, "/me")).status, 401)
+      assert.equal((await send(bare, "/me")).headers.get("www-authenticate"), "Bearer")
+      assert.deepEqual(await (await send(bare, "/maybe", bearer("good"))).json(), { id: "anonymous", kind: "anonymous" })
+      assert.deepEqual(warnings, ["route /me: export auth = true but mext.config.ts has no auth. Every request is 401"])
+    } finally {
+      await bare.close()
+    }
+  })
+
+  test("export auth · origin 형식 오류 = 빌드 오류 INVALID_ROUTE", async () => {
+    const bad = writeProject("guard-invalid", {
+      "package.json": FILES["package.json"]!,
+      "commands/ping.ts": PING,
+      "routes/a.ts": "export const auth = 1\nexport const GET = () => new Response('x')\n",
+      "routes/b.ts": "export const origin = 'yes'\nexport const GET = () => new Response('x')\n",
+      "routes/c.ts": "export const auth = 'required'\nexport const GET = () => new Response('x')\n",
+    })
+    const error = await buildProject({ cwd: bad, outDir: join(bad, ".mext") }).then(
+      () => assert.fail("build succeeded"),
+      (e: unknown) => e,
+    )
+    assert.ok(error instanceof MextBuildError, String(error))
+    assert.deepEqual(
+      error.issues.map((i) => `${i.code} ${i.file} ${i.message}`).sort(),
+      [
+        'INVALID_ROUTE a.ts export auth must be true, false or "optional"',
+        "INVALID_ROUTE b.ts export origin must be a boolean",
+        'INVALID_ROUTE c.ts export auth must be true, false or "optional"',
+      ],
+    )
+  })
+
+  test("mext build → handler.js (lazy 모듈) = 같은 판정", async () => {
+    const outDir = join(dir, ".mext")
+    await buildProject({ cwd: dir, outDir })
+    const built = ((await import(pathToFileURL(join(outDir, "handler.js")).href)) as { default: FetchHandler }).default
+    assert.equal((await send(built, "/me")).status, 401)
+    assert.deepEqual(await (await send(built, "/me", bearer("good"))).json(), {
+      principal: { id: "user_1", kind: "token", scopes: ["reports:read"], actor: { kind: "human" } },
+    })
+    assert.equal((await send(built, "/hook", { method: "POST", headers: { Origin: "https://evil.example" } })).status, 403)
+    assert.equal((await send(built, "/hook", { method: "POST", headers: { Origin: "https://app.example.com" } })).status, 200)
+  })
+})
+
 /* ---------------------------------------------------------------- mext build → handler.js · mext start */
 
 describe("mext build → handler.js · mext start (server.js)", () => {

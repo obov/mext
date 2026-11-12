@@ -1069,11 +1069,11 @@ export           GET · POST · PUT · PATCH · DELETE 함수 = (request: Reques
                  export 없는 메서드 = 405. HEAD = GET 의 본문 제거
 ctx              params · app · signal · resourceUpdated(uri) · principal (export auth 가 있을 때만, 없으면 undefined)
 인증             기본 = mext 가 하지 않음. 브라우저 세션 · 웹훅 서명 · URL 모드 사용자 일치 확인 (MCP 사양 MUST) = 도입 프로젝트
-                 route 모듈의 export auth 로 설정 auth (§4) 를 재사용한다 (route 단위 선택). 미구현: export auth · origin 전체
+                 route 모듈의 export auth 로 설정 auth (§4) 를 재사용한다 (route 단위 선택)
                    export const auth = true          설정 auth 로 주체 생성. UNAUTHENTICATED · anonymous 주체 = 401. ctx.principal = 그 주체
                    export const auth = "optional"    설정 auth 로 주체 생성. UNAUTHENTICATED = 401, anonymous 허용. 설정 auth 없음 = ANONYMOUS
                  auth 인자     /mcp 와 같은 req (authorization · headers · surface "mcp" · client 없음) + route { method, path } (path = 파일 패턴)
-                 설정 auth 없음 + auth = true = 모든 요청 401 + stderr 경고 (route 마다 1회)
+                 설정 auth 없음 + auth = true = 모든 요청 401 + 경고 1회 (route 마다. onerror = mext dev · start 의 stderr)
                  401 본문      { "error": { code: "UNAUTHENTICATED", message, reason } } + WWW-Authenticate (/mcp 와 같은 값. oauth 가 있으면 resource_metadata)
                  auth 예외 · principal 형식 오류 = 500 + onerror (/mcp 와 같음). scopes · actor 판정 = 핸들러 (ctx.principal)
 Origin           기본 = 검사 없음. export const origin = true = /mcp 와 같은 규칙 (server.allowedOrigins, §6 보안)

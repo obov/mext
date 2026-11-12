@@ -4,12 +4,12 @@ import { Readable } from "node:stream"
 import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
 import { auditHidden } from "../audit.ts"
 import type { MextApp } from "../command.ts"
-import { isMextError, type MextError } from "../errors.ts"
+import { isMextError, unauthenticated, type MextError } from "../errors.ts"
 import { defaultSurface, reportedClient, surfaceOf, type BuiltinSurface, type ReportedClient } from "../caller.ts"
 import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
-import { createRouteDispatcher, onceApp, type RouteEntry } from "../route.ts"
+import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod } from "../route.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
@@ -30,6 +30,8 @@ export interface McpAuthRequest {
   surface: BuiltinSurface
   /** 요청 _meta 의 clientInfo (2026-07-28). 자가 신고 값: 주체 · 행위자 · 표면 판정에 쓰지 않는다 */
   client: ReportedClient | undefined
+  /** routes/ 요청 (export auth, §12.4) 만. method = 요청 메서드 (HEAD = GET), path = route 파일 패턴 ("/items/[id]"). POST /mcp = 없음 */
+  route?: { method: RouteMethod; path: string }
 }
 
 export interface McpHttpOptions {
@@ -74,7 +76,10 @@ export interface McpHttpOptions {
    * 클라이언트 (mext login · MCP 클라이언트) 가 인가 서버를 찾는 데 쓴다
    */
   oauth?: OAuthResourceOptions
-  /** routes/ (§12.4). MCP 엔드포인트 밖 경로. Origin 검사 · auth 없음. ctx.app = MCP 와 같은 인스턴스 */
+  /**
+   * routes/ (§12.4). MCP 엔드포인트 밖 경로. ctx.app = MCP 와 같은 인스턴스.
+   * Origin 검사 · auth = 기본 없음. 모듈의 export origin · auth 가 있으면 allowedOrigins · auth 를 /mcp 와 같은 규칙으로
+   */
   routes?: readonly RouteEntry[]
   /** 주입 state (§12.1). 자원 구독 · ctx.resourceUpdated (§12.5) */
   state?: MextState
@@ -131,8 +136,10 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   // ctx.app = 프로세스당 1회. 명령어 · route 가 공유
   const app = options.app ? onceApp(options.app) : undefined
   const resourceUpdated = resourceUpdatedFn(options.state)
+  const report = reporter(options.onerror)
+  const allowedOrigins = options.server?.allowedOrigins
   const routes = options.routes?.length
-    ? createRouteDispatcher({ routes: options.routes, app: onceApp(app), resourceUpdated })
+    ? createRouteDispatcher({ routes: options.routes, app: onceApp(app), resourceUpdated, guard: routeGuard(options, report) })
     : undefined
   const factory = createMcpServerFactory({
     registry: options.registry,
@@ -153,7 +160,6 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     transport: "http",
   })
   const tasks = options.state?.store !== undefined && hasTaskCommands(options.registry)
-  const report = reporter(options.onerror)
   const sdkOptions = options.onerror ? { onerror: report } : {}
   // subscriptions/listen (§12.5) = 전용 SDK handler (ack · 15초 keepalive · 완료 result). 갱신 = state 허브 → SDK bus
   const listenBus = new InMemoryServerEventBus(report)
@@ -165,7 +171,6 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   // 진행률 없는 요청 = JSON (auto: 관련 메시지가 없으면 단일 JSON), 진행률 있는 요청 = SSE
   const jsonHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "auto" })
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
-  const allowedOrigins = options.server?.allowedOrigins
 
   const handle = async (request: Request, context: McpFetchContext | undefined): Promise<Response> => {
     const url = new URL(request.url)
@@ -339,6 +344,52 @@ function reporter(onerror: ((error: Error) => void) | undefined): (error: unknow
   }
 }
 
+/**
+ * routes/ 의 export origin · auth 판정 (§12.4). /mcp 와 같은 allowedOrigins · auth · WWW-Authenticate.
+ * 본문 = { error: { code, message, ...details } } (specs/http.md §3.3 오류 본문 모양)
+ */
+function routeGuard(options: McpHttpOptions, report: (error: unknown) => void): RouteGuard {
+  const warned = new Set<string>()
+  const challenge = (error: MextError<"UNAUTHENTICATED">, request: Request): Response => {
+    const metadata = options.oauth ? resourceMetadataUrl(options.oauth, new URL(request.url)) : undefined
+    return jsonResponse(401, { error: error.toJSON() }, { "WWW-Authenticate": bearerChallenge(error, metadata) })
+  }
+  return {
+    origin(request) {
+      const origin = request.headers.get("origin") ?? undefined
+      if (origin === undefined || origin === "" || originAllowed(origin, options.server?.allowedOrigins)) return undefined
+      return jsonResponse(403, { error: { code: "REQUEST_REJECTED", message: `Forbidden: origin ${origin} is not allowed.`, reason: "origin" } })
+    },
+    async authenticate(request, mode, route) {
+      if (!options.auth) {
+        if (mode === "optional") return ANONYMOUS
+        if (!warned.has(route.path)) {
+          warned.add(route.path)
+          report(new Error(`route ${route.path}: export auth = true but mext.config.ts has no auth. Every request is 401`))
+        }
+        return challenge(unauthenticated("missing_token"), request)
+      }
+      let principal: Principal
+      try {
+        principal = await options.auth({
+          authorization: request.headers.get("authorization") ?? undefined,
+          headers: new Headers(request.headers),
+          surface: defaultSurface("http"),
+          client: undefined,
+          route,
+        })
+        assertCallerFields(principal, "auth")
+      } catch (error) {
+        if (isMextError(error, "UNAUTHENTICATED")) return challenge(error, request)
+        report(error)
+        return new Response("Internal Server Error\n", { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } })
+      }
+      if (mode === true && principal.kind === "anonymous") return challenge(unauthenticated("missing_token"), request)
+      return principal
+    },
+  }
+}
+
 export interface McpHttpServer {
   /** http://<host>:<port>/mcp */
   url: string
@@ -507,11 +558,15 @@ function unauthenticatedResponse(
   id: string | number | null,
   resourceMetadata: string | undefined,
 ): Response {
+  return jsonResponse(401, rpcError(-32_001, error.message, error.toJSON(), id), { "WWW-Authenticate": bearerChallenge(error, resourceMetadata) })
+}
+
+/** 401 의 WWW-Authenticate (/mcp · routes 공통) */
+function bearerChallenge(error: MextError<"UNAUTHENTICATED">, resourceMetadata: string | undefined): string {
   const params: string[] = []
   if (error.details.reason === "invalid_token") params.push('error="invalid_token"')
   if (resourceMetadata !== undefined) params.push(`resource_metadata="${resourceMetadata}"`)
-  const challenge = params.length > 0 ? `Bearer ${params.join(", ")}` : "Bearer"
-  return jsonResponse(401, rpcError(-32_001, error.message, error.toJSON(), id), { "WWW-Authenticate": challenge })
+  return params.length > 0 ? `Bearer ${params.join(", ")}` : "Bearer"
 }
 
 /* OAuth 보호 자원 메타데이터 (RFC 9728) */

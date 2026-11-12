@@ -6,10 +6,12 @@ import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import { assertResourceUri } from "./invoke.ts"
 import { MCP_PATH } from "./mcp/constants.ts"
+import type { Principal } from "./principal.ts"
 
 /**
  * Routes (§12.4): MCP 엔드포인트 밖 HTTP 경로. routes/**\/*.ts 파일 경로 = URL 경로.
- * HTTP (dev · start · server.js · handler.js) 전용. stdio · CLI 없음. Origin 검사 · auth 대상 아님.
+ * HTTP (dev · start · server.js · handler.js) 전용. stdio · CLI 없음.
+ * Origin 검사 · auth = 기본 없음. 모듈의 export origin · auth 로 route 마다 켠다.
  * Registry 와 별개 집합 (D1): 명령어 계약 (help · tools · manifestHash) 과 공유하는 것이 없다
  */
 
@@ -24,12 +26,45 @@ export interface RouteContext {
   signal: AbortSignal
   /** 자원 갱신 알림 (§12.5). 명령어 ctx.resourceUpdated 와 같음 (state 없음 = no-op) */
   resourceUpdated(uri: string): Promise<void>
+  /** 설정 auth 가 만든 주체. 모듈이 export auth (true · "optional") 를 둔 route 만, 그 외 undefined */
+  principal?: Principal
 }
 
 /** routes/ 모듈의 GET · POST · PUT · PATCH · DELETE export */
 export type RouteHandler = (request: Request, ctx: RouteContext) => Response | Promise<Response>
 
-export type RouteModule = Partial<Record<RouteMethod, RouteHandler>>
+/**
+ * route 모듈의 선택 export.
+ * auth   true = 설정 auth 필수 (anonymous · UNAUTHENTICATED = 401), "optional" = anonymous 허용 (UNAUTHENTICATED = 401). 없음 · false = auth 없음
+ * origin true = /mcp 와 같은 Origin 규칙 (server.allowedOrigins). 없음 · false = 검사 없음
+ */
+export interface RouteOptions {
+  auth?: RouteAuth
+  origin?: boolean
+}
+
+export type RouteAuth = boolean | "optional"
+
+export type RouteModule = Partial<Record<RouteMethod, RouteHandler>> & RouteOptions
+
+/**
+ * route 경계 판정 (mcp/http.ts 가 구현). Response = 그 응답으로 끝 (403 · 401 · 500), 그 외 = 통과
+ */
+export interface RouteGuard {
+  /** export origin = true. Origin 헤더가 있고 허용 밖 = 403 */
+  origin(request: Request): Response | undefined
+  /** export auth. 반환 Principal = ctx.principal */
+  authenticate(request: Request, auth: true | "optional", route: { method: RouteMethod; path: string }): Promise<Principal | Response>
+}
+
+/** export auth · origin 의 형식 문제. 없으면 undefined */
+export function routeOptionsProblem(mod: Record<string, unknown>): string | undefined {
+  if (mod.auth !== undefined && typeof mod.auth !== "boolean" && mod.auth !== "optional") {
+    return 'export auth must be true, false or "optional"'
+  }
+  if (mod.origin !== undefined && typeof mod.origin !== "boolean") return "export origin must be a boolean"
+  return undefined
+}
 
 export interface ScannedRoute {
   /** URL 경로 패턴. routes/items/[id].ts → "/items/[id]", routes/index.ts → "/" */
@@ -150,6 +185,11 @@ export async function collectRoutes(
       issues.push({ code: "INVALID_ROUTE", message: `no handler export (${ROUTE_METHODS.join(" · ")})`, ...where })
       continue
     }
+    const problem = routeOptionsProblem(mod)
+    if (problem !== undefined) {
+      issues.push({ code: "INVALID_ROUTE", message: problem, ...where })
+      continue
+    }
     routes.push({ ...route, methods, module: mod as RouteModule })
   }
   return { dir: root, routes, issues }
@@ -182,6 +222,8 @@ export interface RouteDispatchOptions {
   log?: (line: string) => void
   /** ctx.resourceUpdated. 기본 = no-op (uri 형식만 검사) */
   resourceUpdated?: (uri: string) => Promise<void>
+  /** export origin · auth 판정 (HTTP 어댑터). 없으면 그 export 를 둔 route = 500 (구성 오류) */
+  guard?: RouteGuard
 }
 
 /**
@@ -256,12 +298,31 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
       const mod = await loadModule(route)
       const handler = mod[method]
       if (typeof handler !== "function") throw new TypeError(`${route.file ?? route.path}: export ${method} is not a function`)
-      const ctx: RouteContext = { params: Object.freeze(params), app: await options.app(), signal: request.signal, resourceUpdated }
+      // export origin · auth (§12.4). 순서 = Origin → auth → 핸들러
+      const problem = routeOptionsProblem(mod as Record<string, unknown>)
+      if (problem !== undefined) throw new TypeError(`${route.file ?? route.path}: ${problem}`)
+      let principal: Principal | undefined
+      if (mod.origin === true || mod.auth === true || mod.auth === "optional") {
+        const guard = options.guard
+        if (!guard) throw new TypeError(`${route.file ?? route.path}: export origin · auth need the HTTP adapter`)
+        const rejected = mod.origin === true ? guard.origin(request) : undefined
+        if (rejected) return head ? await withoutBody(rejected) : rejected
+        if (mod.auth === true || mod.auth === "optional") {
+          const result = await guard.authenticate(request, mod.auth, { method, path: route.path })
+          if (result instanceof Response) return head ? await withoutBody(result) : result
+          principal = result
+        }
+      }
+      const ctx: RouteContext = {
+        params: Object.freeze(params),
+        app: await options.app(),
+        signal: request.signal,
+        resourceUpdated,
+        ...(principal !== undefined ? { principal } : {}),
+      }
       const response: unknown = await handler(request, ctx)
       if (!(response instanceof Response)) throw new TypeError(`route ${method} ${route.path} did not return a Response`)
-      if (!head) return response
-      await response.body?.cancel().catch(() => {})
-      return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers })
+      return head ? await withoutBody(response) : response
     } catch (error) {
       try {
         log(`route ${request.method} ${route.path}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
@@ -271,6 +332,12 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
       return new Response("Internal Server Error\n", { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } })
     }
   }
+}
+
+/** HEAD 응답: 본문 제거 · 상태 · 헤더 유지 */
+async function withoutBody(response: Response): Promise<Response> {
+  await response.body?.cancel().catch(() => {})
+  return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
 /** 앞 세그먼트부터 고정 < 동적 */

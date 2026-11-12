@@ -128,7 +128,7 @@ export { buildManifest, describeCommand, generateManifest, MANIFEST_SCHEMA_VERSI
 export type { BuildManifest, BuildManifestCommand, BuildManifestResource, BuildManifestRoute, Manifest, ManifestCommand, ManifestNamespace } from "./manifest.ts"
 export type { BuildManifestPrompt } from "./manifest.ts"
 export { collectRoutes, loadRoutes, ROUTE_METHODS, walkRoutes } from "./route.ts"
-export type { RouteContext, RouteEntry, RouteHandler, RouteMethod, RouteModule, ScannedRoute } from "./route.ts"
+export type { RouteAuth, RouteContext, RouteEntry, RouteHandler, RouteMethod, RouteModule, RouteOptions, ScannedRoute } from "./route.ts"
 export { BUILD_DIR, BUILD_MANIFEST_FILE, buildProject, HANDLER_JS, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
 export type { BuildOptions, BuildResult, BuildWarning, RolldownModule, RolldownOutputItem } from "./build.ts"
 export { formatBuildSummary, runBuild } from "./cli/build.ts"
