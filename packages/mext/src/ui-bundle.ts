@@ -241,6 +241,8 @@ export async function sourceUiViews(registry: Registry, options: SourceUiViewsOp
   const pending = new Map<string, Promise<UiBundle>>()
   const warned = new Set<string>()
   return {
+    // 화면 수정이 바로 보이게 (specs/apps.md §4)
+    ttlMs: 0,
     async html(id) {
       const c = registry.commands.get(id)
       const entry = c?.ui?.entry
@@ -393,6 +395,8 @@ async function bundleScript(file: string, ctx: Context): Promise<{ code: string;
         {
           name: "mext-ui-css",
           load(id: string) {
+            // 입력 파일 = 읽은 모듈 전부 (트리 셰이킹 · 상수 인라인으로 chunk 에 남지 않은 모듈 포함, mext dev 감시)
+            if (!id.startsWith("\0") && isAbsolute(id)) ctx.inputs.add(id.replace(/\?.*$/, ""))
             return CSS_ID.test(id) ? { code: "", moduleType: "js", moduleSideEffects: "no-treeshake" } : undefined
           },
         },

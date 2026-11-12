@@ -180,6 +180,38 @@ export function uiViewFile(commandFile: string): string {
 export interface UiViews {
   /** 번들 HTML. entry 없는 · 모르는 명령어 = undefined. 번들 · 읽기 실패 = reject */
   html(id: string): Promise<string | undefined>
+  /** UI 자원 read 캐시 ttlMs (§4). 없음 = UI_READ_TTL_MS. mext dev = 0 (화면 수정이 바로 보이게) */
+  readonly ttlMs?: number
+}
+
+/** UI 자원 read 캐시 ttlMs (tools/list 와 같은 값, specs/apps.md §4) */
+export const UI_READ_TTL_MS = 300_000
+
+/** mext 생성 UI 자원 1개 (resources/list 항목 · read 대상) */
+export interface UiResourceEntry {
+  uri: string
+  /** 명령어 ID */
+  id: string
+  description: string
+  /** _meta.ui (csp · permissions · prefersBorder · domain 중 적은 것). 없음 = _meta 없음 */
+  meta?: Record<string, unknown>
+}
+
+/** 자원 _meta.ui 값 (적은 것만, 키 순서 고정). 없음 = undefined */
+export function uiResourceMeta(ui: Readonly<CommandUi>): Record<string, unknown> | undefined {
+  const meta = Object.fromEntries(RESOURCE_KEYS.filter((k) => ui[k] !== undefined).map((k) => [k, structuredClone(ui[k])]))
+  return Object.keys(meta).length > 0 ? meta : undefined
+}
+
+/** registry (호출자 보기) 의 entry 있는 ui 명령어 → UI 자원 (uri 순) */
+export function uiResourceEntries(registry: Registry, serverName: string | undefined): UiResourceEntry[] {
+  return uiCommands(registry)
+    .filter((c) => c.ui!.entry !== undefined)
+    .map((c) => {
+      const meta = uiResourceMeta(c.ui!)
+      return { uri: uiUri(serverName, c.id), id: c.id, description: c.command.description, ...(meta ? { meta } : {}) }
+    })
+    .sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0))
 }
 
 export function withViews<R extends object>(registry: R, views: UiViews | undefined): R & { views?: UiViews } {

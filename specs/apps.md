@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §4 ~ §7 (UI 자원 · 도구 연결 · 확장 협상) · §10. 구현: §3 (ui 필드 · 검사 · manifest) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start).
+미구현: §5 ~ §7 (도구 연결 · 확장 협상) · §10. 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -125,12 +125,14 @@ read              contents[0] = { uri, mimeType, text (HTML), _meta.ui (목록�
 노출              그 호출자에게 명령어가 보일 때만 (expose, mext.md §4). 숨긴 명령어의 UI 자원 = 목록에 없고 read = 없는 자원 (-32602)
 scopes            검사하지 않는다 (화면 = 정적 템플릿. 데이터는 tools/call 결과로 받고 그쪽이 scopes 를 검사한다)
                   anonymous 도 보이는 명령어의 UI 자원은 읽는다
-capability        ui 명령어가 하나라도 있으면 resources capability 선언 (resources/ 폴더가 없어도). subscribe 대상 아님
+capability        화면 (entry) 있는 ui 명령어가 하나라도 있으면 resources capability 선언 (resources/ 폴더가 없어도). subscribe 대상 아님
+                  선언 · 핸들러는 호출자와 무관 (expose 로 화면이 모두 숨겨진 호출자도 read = -32602, 없는 메서드 아님)
 예약              ui://<mcp.name>/ 접두 = mext 생성 전용. ui 명령어가 있을 때 resources/ 의 같은 접두 자원 = 빌드 오류 (INVALID_UI)
                   그 외 ui:// 자원은 resources/ 에 직접 둘 수 있다 (mext 는 내용 · mimeType 을 바꾸지 않는다)
 캐시              resources/list 캐시 힌트 = mext.md §12.3 그대로 (private)
                   UI 자원 read = ttlMs 300_000 (tools/list 와 같은 값) · cacheScope = expose 를 쓰는 명령어가 없으면 public, 있으면 private
                   (tools/list 와 같은 판정, mext.md §4 캐시 힌트). mext dev = ttlMs 0 (화면 수정이 바로 보이게)
+                  캐시 필드는 2026-07-28 응답에만 (2025 응답은 바꾸지 않는다)
                   근거 = 내용이 빌드 결과 하나뿐이다 (아래 내용 규칙 · §9 결정적 번들). 같은 버전의 모든 인스턴스 · 재시작 · 주체가 같은 HTML
                   resources/ 에 직접 둔 ui:// 자원 = 다른 자원과 같다 (ttlMs 0 · private)
 내용 규칙         UI 자원 HTML 에 사용자별 · 요청별 데이터를 넣지 않는다. 데이터는 도구 입력 · 결과 (tool-input · tool-result) 로만 화면에 간다

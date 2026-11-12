@@ -1,5 +1,6 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -15,7 +16,7 @@ import {
 import { loadBuild } from "@obov/mext/start"
 
 // MCP Apps 화면 (specs/apps.md §9) 단계 2: 화면 번들 (단일 HTML · 결정적) · .mext/ui/ · manifest ui.file · csp 경고 ·
-// mext serve (시작 시 번들) · mext dev (첫 요청 번들) · mext start (.mext/ui/ 읽기) · rolldown 없음 안내
+// mext serve (시작 시 번들) · mext dev (첫 요청 번들 · commands/ 밖 입력 파일 감시) · mext start (.mext/ui/ 읽기) · rolldown 없음 안내
 
 const root = join(import.meta.dirname, "..")
 let tmp: string
@@ -259,5 +260,73 @@ describe("mext build 화면 번들", () => {
       importRolldown: () => requireRolldown(plain, "mext serve", notFound),
     })
     assert.equal(views, undefined)
+  })
+})
+
+/* ---------------------------------------------------------------- mext dev (프로세스) */
+
+describe("mext dev 화면 (UI 자원 read)", () => {
+  const bin = join(root, "packages/mext/src/cli/bin.ts")
+
+  test("첫 read 에서 번들 · commands/ 밖 entry 입력 파일 변경 = 재시작 후 read 가 새 내용 · ttlMs 0", async () => {
+    const dir = writeProject("dev-views", {
+      "mext.config.ts": `import { defineConfig } from "@obov/mext"\nexport default defineConfig({ mcp: { name: "shop" } })\n`,
+      "commands/report.ts": command(`"../views/report.html"`),
+      "views/report.html": `<!doctype html><script type="module" src="./main.ts"></script>`,
+      "views/main.ts": `import { label } from "./label.ts"\ndocument.title = label\n`,
+      "views/label.ts": `export const label: string = "v1"\n`,
+    })
+    const proc = spawn(process.execPath, [...process.execArgv.filter((a) => !a.startsWith("--test")), bin, "dev", "--port", "0"], { cwd: dir })
+    let stderr = ""
+    proc.stderr.setEncoding("utf8")
+    proc.stderr.on("data", (chunk: string) => (stderr += chunk))
+    const until = async <T>(check: () => T | undefined, what: string): Promise<T> => {
+      const deadline = Date.now() + 20_000
+      for (;;) {
+        const value = check()
+        if (value !== undefined) return value
+        if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}\n${stderr}`)
+        await new Promise((r) => setTimeout(r, 25))
+      }
+    }
+    const count = (text: string): number => stderr.split(text).length - 1
+    try {
+      const url = await until(() => /listening on (\S+)/.exec(stderr)?.[1], "url")
+      await until(() => (count("mext dev: ready") > 0 ? true : undefined), "ready")
+      const read = async (): Promise<{ text: string; ttlMs: number }> => {
+        const uri = "ui://shop/report"
+        const response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "resources/read",
+            "Mcp-Name": uri,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "resources/read",
+            params: { uri, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } },
+          }),
+        })
+        const body = (await response.json()) as { result?: { contents: { text: string }[]; ttlMs: number }; error?: unknown }
+        assert.equal(body.error, undefined, JSON.stringify(body))
+        return { text: body.result!.contents[0]!.text, ttlMs: body.result!.ttlMs }
+      }
+      const first = await read()
+      assert.match(first.text, /"v1"/)
+      assert.equal(first.ttlMs, 0)
+      // 입력 파일 보고 (번들 후) → 감독 프로세스 감시 추가. 보고가 닿을 시간
+      await new Promise((r) => setTimeout(r, 300))
+      const reloads = count("mext dev: reloaded")
+      writeFileSync(join(dir, "views/label.ts"), `export const label: string = "v2"\n`)
+      await until(() => (count("mext dev: reloaded") > reloads ? true : undefined), "reload after views/label.ts change")
+      assert.match((await read()).text, /"v2"/)
+    } finally {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL")
+      await new Promise((r) => (proc.exitCode !== null || proc.signalCode !== null ? r(undefined) : proc.once("exit", r)))
+    }
   })
 })
