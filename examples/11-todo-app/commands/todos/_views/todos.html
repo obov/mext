@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Todos</title>
+    <link rel="stylesheet" href="./todos.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Todos <span id="count"></span></h1>
+      <div class="actions">
+        <button id="refresh" type="button">Refresh</button>
+        <button id="fullscreen" type="button" hidden>Fullscreen</button>
+      </div>
+    </header>
+    <form id="add">
+      <input id="text" name="text" maxlength="200" placeholder="Add a todo" autocomplete="off" required />
+      <button type="submit">Add</button>
+    </form>
+    <ul id="items"></ul>
+    <footer>
+      <button id="clear" type="button">Clear checked</button>
+      <p id="status" role="status"></p>
+    </footer>
+    <script type="module" src="./todos.ts"></script>
+  </body>
+</html>

@@ -2,7 +2,7 @@
 
 [한국어](README.md)
 
-Ten examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
+Eleven examples. Each folder's README has the full walkthrough (CLI, remote, MCP, build).
 
 ## Setup (repo root, once)
 
@@ -66,5 +66,6 @@ Production build: `npx mext build` → `npx mext start` (output in `.mext/`, not
 | [08-actions](08-actions/README.md) | caller (`ctx.caller`), `expose`, `authorize`, approval (`needsApproval`), audit, typed client, `mext inspect` demo (`npm run demo`). README in Korean |
 | [09-http-api](09-http-api/README.md) | versioned HTTP API (`api`), cookie session, version files (`versions/v1`), OpenAPI, typed client HTTP mode, `@obov/mext/action` web app. README in Korean |
 | [10-apps](10-apps/README.md) | MCP Apps views (`ui`), view-only command (`authorize`), domain-state approval, official MCP Inspector `--app-info`. README in Korean |
+| [11-todo-app](11-todo-app/README.md) | MCP Apps host measurement: todo view, two view-only commands, `needsApproval` path, audit NDJSON, request-log proxy, test levels L1 to L4. README in Korean |
 
 The per-example READMEs are in Korean.

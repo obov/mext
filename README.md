@@ -341,6 +341,7 @@ examples/07-stateful       state (memoryState) · tasks · subscriptions/listen 
 examples/08-actions        호출자 (ctx.caller) · expose · authorize · 승인 · 감사 · 타입 client · mext inspect 데모 (npm run demo)
 examples/09-http-api       HTTP API: 쿠키 세션 · 버전 2개 · 변환 파일 · OpenAPI · 타입 client HTTP 모드 · @obov/mext/action 웹 앱 한 장
 examples/10-apps           MCP Apps: 화면 명령어 (ui) · 화면 전용 명령어 (authorize) · 도메인 상태 승인 · 공식 Inspector --app-info
+examples/11-todo-app       MCP Apps 호스트 실측: 할 일 화면 · 화면 전용 명령어 · needsApproval 경로 · 감사 · 요청 기록 프록시
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.

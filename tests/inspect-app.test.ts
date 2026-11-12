@@ -2,6 +2,7 @@ import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
+import { cp, symlink } from "node:fs/promises"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -9,6 +10,7 @@ import { join } from "node:path"
 import { Readable } from "node:stream"
 import { runCli, type CliIo } from "@obov/mext"
 import { DEMO_TOKENS } from "../examples/10-apps/demo-tokens.ts"
+import { DEMO_TOKENS as TODO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
 
 // MCP Apps (specs/apps.md §10.7) 단계 6: mext inspect app = 화면 명령어 CLI 점검 (브라우저 없음).
 // examples/10-apps (mext dev) = 문제 없음 · 화면 전용 목록. 가짜 MCP 서버 (mext 아님) = mimeType · URI · read 실패 (exit 1) ·
@@ -45,25 +47,34 @@ async function inspect(argv: string[], env: Record<string, string> = {}): Promis
   return { code, stdout, stderr }
 }
 
+/** 프로젝트 폴더의 mext dev --port 0 → { child, url } */
+async function startDev(dir: string, env: Record<string, string> = {}): Promise<{ child: ChildProcessWithoutNullStreams; url: string }> {
+  const child = spawn(process.execPath, [...process.execArgv.filter((a) => !a.startsWith("--test")), bin, "dev", "--port", "0"], {
+    cwd: dir,
+    env: { ...process.env, ...env },
+  })
+  let stderr = ""
+  child.stderr.setEncoding("utf8")
+  const url = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout waiting for mext dev\n${stderr}`)), 20_000)
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk
+      const m = /listening on (\S+)/.exec(stderr)
+      if (m) {
+        clearTimeout(timer)
+        resolve(m[1]!)
+      }
+    })
+  })
+  return { child, url }
+}
+
 describe("examples/10-apps (mext dev)", () => {
   let child: ChildProcessWithoutNullStreams
   let url: string
   const host = { MEXT_TOKEN: DEMO_TOKENS.host }
   before(async () => {
-    child = spawn(process.execPath, [...process.execArgv.filter((a) => !a.startsWith("--test")), bin, "dev", "--port", "0"], { cwd: join(root, "examples/10-apps") })
-    let stderr = ""
-    child.stderr.setEncoding("utf8")
-    url = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`timeout waiting for mext dev\n${stderr}`)), 20_000)
-      child.stderr.on("data", (chunk: string) => {
-        stderr += chunk
-        const m = /listening on (\S+)/.exec(stderr)
-        if (m) {
-          clearTimeout(timer)
-          resolve(m[1]!)
-        }
-      })
-    })
+    ;({ child, url } = await startDev(join(root, "examples/10-apps")))
   })
   after(() => child.kill())
 
@@ -91,6 +102,36 @@ describe("examples/10-apps (mext dev)", () => {
     assert.equal(missing.code, 1)
     assert.match(missing.stdout, /^ {2}error +no tool named sales\.nope in tools\/list \(for this profile\)$/m)
     assert.doesNotMatch(missing.stdout, /visibility/)
+  })
+})
+
+// examples/11-todo-app (L1): 화면 명령어 3개 (같은 HTML) · 화면 전용 2개 = 문제 없음. viewer (scopes 없음) 도 같은 목록 (UI 자원은 scopes 를 보지 않는다)
+describe("examples/11-todo-app (mext dev)", () => {
+  let child: ChildProcessWithoutNullStreams
+  let url: string
+  before(async () => {
+    // 임시 복사본: 같은 예제의 mext dev (tests/examples.test.ts) 와 dev 잠금 (.mext/dev/lock) 이 겹치지 않게
+    const dir = join(cwd, "11-todo-app")
+    await cp(join(root, "examples/11-todo-app"), dir, { recursive: true, filter: (src) => !/[/\\](node_modules|\.mext|logs)$/.test(src) })
+    await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir")
+    ;({ child, url } = await startDev(dir, { TODO_LOG_DIR: join(cwd, "todo-logs") }))
+  })
+  after(() => child.kill())
+
+  test("--strict exit 0: 화면 명령어 3 · App-only toggle · remove, 프로필 (host · viewer) 같은 결과", async () => {
+    for (const token of [TODO_TOKENS.host, TODO_TOKENS.viewer]) {
+      const r = await inspect(["--url", url, "--strict"], { MEXT_TOKEN: token })
+      assert.equal(r.code, 0, r.stdout + r.stderr)
+      for (const id of ["todos.add", "todos.clear-done", "todos.list"]) {
+        assert.match(r.stdout, new RegExp(`^${id.replace(".", "\\.")}\\n {2}resourceUri {2}ui://todo/${id.replace(".", "\\.")}\\n {2}visibility +model, app \\(default\\)\\n {2}resource +text/html;profile=mcp-app, \\d+ bytes\\n`, "m"))
+      }
+      assert.match(r.stdout, /App-only \(hidden from the model\): todos\.remove, todos\.toggle/)
+      assert.match(r.stdout, /5 view commands: 0 errors, 0 warnings\n$/)
+    }
+    const json = JSON.parse((await inspect(["--url", url, "--json"], { MEXT_TOKEN: TODO_TOKENS.host })).stdout)
+    assert.deepEqual(json.appOnly, ["todos.remove", "todos.toggle"])
+    // 세 화면 = 같은 HTML (같은 크기)
+    assert.equal(new Set(json.views.filter((v: { resource?: unknown }) => v.resource).map((v: { resource: { size: number } }) => v.resource.size)).size, 1)
   })
 })
 

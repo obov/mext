@@ -13,6 +13,10 @@ import { issueToken } from "../examples/03-auth-confirm/auth/token.ts"
 import { findArticle } from "../examples/06-resources/data.ts"
 import { DEMO_ENV, DEMO_TOKENS } from "../examples/08-actions/demo-tokens.ts"
 import { DEMO_TOKENS as APPS_TOKENS } from "../examples/10-apps/demo-tokens.ts"
+import { DEMO_TOKENS as TODO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
+import { startRequestLog } from "../examples/11-todo-app/request-log.ts"
+import { ndjson } from "../examples/11-todo-app/log.ts"
+import { legacyRpc, readRpc } from "./support/boundary.ts"
 import { schemas as httpApiSchemas } from "../examples/09-http-api/mext.schemas.gen.ts"
 import { MODE, startFakeDaemon } from "./fixtures/happy/daemon.ts"
 
@@ -24,6 +28,7 @@ import { MODE, startFakeDaemon } from "./fixtures/happy/daemon.ts"
 // 08 = 호출자별 결과 (expose · authorize · 승인) · 감사 · mext inspect 시나리오 (agent 단계 = 가짜 Happy 데몬) · 데모 실행 스크립트
 // 09 = HTTP API (쿠키 세션 · 버전 2개 · 변환 파일) 결과 = MCP structuredContent · 타입 client HTTP 모드 · 웹 앱 route
 // 10 = MCP Apps: ui 명령어 도구 · _meta.ui · UI 자원 (번들 HTML) · 화면 전용 명령어 authorize · 도메인 상태 승인
+// 11 = MCP Apps 실측 예제: 명령 5개 · 화면 전용 authorize · needsApproval 경로 (MRTR · 2025 · client) · 감사 NDJSON · 요청 기록 프록시
 
 const VERSION = "2026-07-28"
 const root = join(import.meta.dirname, "..")
@@ -39,6 +44,7 @@ const STATEFUL = example("07-stateful")
 const ACTIONS = example("08-actions")
 const HTTP_API = example("09-http-api")
 const APPS = example("10-apps")
+const TODO = example("11-todo-app")
 
 let tmp: string
 let credentials: string
@@ -209,6 +215,8 @@ interface CallOptions {
   capabilities?: Record<string, unknown>
   /** 확인 표시 (_meta["dev.mext/approval"], spec §4 승인) */
   confirmed?: boolean
+  /** 자가 신고 clientInfo (_meta["io.modelcontextprotocol/clientInfo"]) */
+  clientInfo?: { name: string; version: string }
 }
 
 function meta(options: CallOptions = {}): Record<string, unknown> {
@@ -218,6 +226,7 @@ function meta(options: CallOptions = {}): Record<string, unknown> {
   }
   if (options.progressToken !== undefined) m.progressToken = options.progressToken
   if (options.confirmed) m["dev.mext/approval"] = { confirmed: true }
+  if (options.clientInfo) m["io.modelcontextprotocol/clientInfo"] = options.clientInfo
   return m
 }
 
@@ -1863,6 +1872,196 @@ describe("10-apps: MCP Apps 화면 (ui) · 화면 전용 명령어 (authorize) �
       }
       const read = (await rpc(start.url, "resources/read", { uri: "ui://shop/sales.report" }, host)).result
       assert.deepEqual([read.ttlMs, read.cacheScope], [300_000, "private"])
+    } finally {
+      await start.child.kill()
+    }
+  })
+})
+
+/* ================================================================ 11-todo-app */
+
+describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval 경로 · 감사 · 요청 기록", () => {
+  const UI_CLIENT = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } }
+  const clientInfo = { name: "todo-host", version: "1.0.0" }
+  // 화면을 띄우는 호스트 (MCP Apps + elicitation 선언). elicitation 없는 호스트 = 승인 확인 요청을 받을 수 없다
+  const host = { token: TODO_TOKENS.host, capabilities: { ...UI_CLIENT, elicitation: {} }, clientInfo }
+  const hostNoElicitation = { token: TODO_TOKENS.host, capabilities: UI_CLIENT }
+  const viewer = { token: TODO_TOKENS.viewer, capabilities: UI_CLIENT }
+  const other = { token: TODO_TOKENS.other, capabilities: UI_CLIENT }
+  const accept = { "ask-0": { action: "accept", content: { confirm: true } } }
+  let logs: string
+  let http: { child: Child; url: string }
+  before(async () => {
+    logs = join(tmp, "todo-logs")
+    http = await startHttp(TODO, { TODO_LOG_DIR: logs })
+  })
+  after(() => http.child.kill())
+
+  /** 도구 이름으로 tools/call (execute · split 에 더한 ui 명령어 도구) */
+  const tool = async (name: string, args: Record<string, unknown> = {}, options: CallOptions = host) =>
+    (await rpc(http.url, "tools/call", { name, arguments: args }, options)).result
+  const lines = (file: string): any[] =>
+    readFileSync(join(logs, file), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+
+  test("tools/list: ui 명령어 도구 5개 (화면 3 · 화면 전용 2) · UI 자원 3개 (같은 HTML) · 미지원 클라이언트 = execute 만", async () => {
+    const { tools } = (await rpc(http.url, "tools/list", {}, host)).result
+    assert.deepEqual(tools.map((t: any) => t.name), ["execute", "todos.add", "todos.clear-done", "todos.list", "todos.remove", "todos.toggle"])
+    const ui = Object.fromEntries(tools.filter((t: any) => t._meta?.ui).map((t: any) => [t.name, t._meta.ui]))
+    assert.deepEqual(ui, {
+      "todos.add": { resourceUri: "ui://todo/todos.add" },
+      "todos.clear-done": { resourceUri: "ui://todo/todos.clear-done" },
+      "todos.list": { resourceUri: "ui://todo/todos.list" },
+      "todos.remove": { visibility: ["app"] },
+      "todos.toggle": { visibility: ["app"] },
+    })
+    // 화면 전용 = dispatcher 설명에 없다
+    const execute = tools.find((t: any) => t.name === "execute")
+    assert.match(execute.description, /- todos\.clear-done:/)
+    assert.doesNotMatch(execute.description, /todos\.(toggle|remove)/)
+    assert.deepEqual((await rpc(http.url, "tools/list", {}, { token: TODO_TOKENS.host })).result.tools.map((t: any) => t.name), ["execute"])
+    const { resources } = (await rpc(http.url, "resources/list")).result
+    assert.deepEqual(resources.map((r: any) => r.uri), ["ui://todo/todos.add", "ui://todo/todos.clear-done", "ui://todo/todos.list"])
+    // 세 자원 = 같은 화면 HTML (단일 파일, 데이터 없음)
+    const texts = await Promise.all(resources.map(async (r: any) => (await rpc(http.url, "resources/read", { uri: r.uri })).result.contents[0].text))
+    assert.equal(new Set(texts).size, 1)
+    assert.match(texts[0], /<script type="module">/)
+    assert.match(texts[0], /mext-todo/)
+    assert.doesNotMatch(texts[0], /src="\.\/|href="\.\/|Open the todo view/)
+    // eval CSP 위반 회피 (zod-jitless.ts): jitless 설정이 ext-apps 번들의 zod 전역 설정 · 스키마 생성보다 먼저
+    const jitless = texts[0].indexOf("jitless: true")
+    assert.ok(jitless >= 0 && jitless < texts[0].indexOf("__zod_globalConfig ??"))
+  })
+
+  test("명령 5개: list (예시 2개) → add → toggle → remove → clear-done (확인 요청 accept). 결과 = 목록 전체", async () => {
+    const first = (await tool("todos.list")).structuredContent
+    const [seeded, unchecked] = first.items.map((t: any) => t.id)
+    assert.deepEqual(first, {
+      items: [
+        { id: seeded, text: "Open the todo view", done: true },
+        { id: unchecked, text: "Check an item in the view", done: false },
+      ],
+      total: 2,
+      done: 1,
+    })
+    const added = (await tool("todos.add", { text: "  Buy milk " })).structuredContent
+    assert.deepEqual(added.added, { id: added.added.id, text: "Buy milk", done: false })
+    assert.deepEqual([added.total, added.done], [3, 1])
+    // dispatcher (execute) 로 불러도 같은 명령어
+    const toggled = (await call(http.url, "todos.toggle", { id: added.added.id, done: true }, host)).structuredContent
+    assert.deepEqual(toggled.toggled, { ...added.added, done: true })
+    assert.equal(toggled.done, 2)
+    const removed = (await tool("todos.remove", { id: unchecked })).structuredContent
+    assert.equal(removed.removed, unchecked)
+    assert.deepEqual(removed.items.map((t: any) => t.id), [seeded, added.added.id])
+    // needsApproval: 확인 요청 (MRTR) → accept 후 실행
+    const asked = await tool("todos.clear-done")
+    assert.equal(asked.resultType, "input_required")
+    assert.equal(asked.inputRequests["ask-0"].method, "elicitation/create")
+    const cleared = (await rpc(http.url, "tools/call", { name: "todos.clear-done", arguments: {}, inputResponses: accept }, host)).result
+    assert.deepEqual(cleared.structuredContent, { items: [], total: 0, done: 0, cleared: 2 })
+    // 빈 문장 = 입력 검증
+    assert.equal(errorOf(await tool("todos.add", { text: "   " })).code, "INVALID_ARGUMENT")
+  })
+
+  test("화면 전용 도구 authorize: 다른 사람 항목 · 없는 항목 = PERMISSION_DENIED (authorize), viewer = scopes 거부", async () => {
+    const mine = (await tool("todos.add", { text: "host item" })).structuredContent.added
+    for (const name of ["todos.toggle", "todos.remove"]) {
+      // 다른 사람 (ada, 같은 scopes) = 자기 목록이 아님
+      const denied = errorOf(await tool(name, { id: mine.id }, other))
+      assert.deepEqual([denied.code, denied.reason], ["PERMISSION_DENIED", "authorize"], name)
+      assert.equal(errorOf(await tool(name, { id: "t-999" })).reason, "authorize", name)
+      // dispatcher 경유도 같은 판정 (visibility 는 보안 경계가 아니다)
+      assert.equal(errorOf(await call(http.url, name, { id: mine.id }, other)).reason, "authorize", name)
+      // 읽기 전용 = scopes 에서 거부 (authorize 전)
+      const scoped = errorOf(await tool(name, { id: mine.id }, viewer))
+      assert.equal(scoped.code, "PERMISSION_DENIED", name)
+      assert.notEqual(scoped.reason, "authorize", name)
+    }
+    assert.equal(errorOf(await tool("todos.add", { text: "x" }, viewer)).code, "PERMISSION_DENIED")
+    // 목록은 주체별: viewer 는 자기 예시 목록, host 항목은 그대로
+    assert.ok(!(await tool("todos.list", {}, viewer)).structuredContent.items.some((t: any) => t.id === mine.id))
+    assert.ok((await tool("todos.list")).structuredContent.items.some((t: any) => t.id === mine.id && !t.done))
+  })
+
+  test("needsApproval 경로: elicitation 없는 호스트 · 2025 요청 = INPUT_UNAVAILABLE, web (client) = 표시 필요 · 원격 CLI --yes", async () => {
+    assert.equal(errorOf(await tool("todos.clear-done", {}, hostNoElicitation)).code, "INPUT_UNAVAILABLE")
+    const legacy = await readRpc(await legacyRpc(http.url, "tools/call", { name: "todos.clear-done", arguments: {} }, { token: TODO_TOKENS.host }))
+    assert.equal(legacy.result.structuredContent.error.code, "INPUT_UNAVAILABLE")
+    // other (web 표면 · 사람) = client 방식: 확인 표시 없음 = APPROVAL_REQUIRED (unconfirmed), 원격 CLI --yes = 실행
+    const unconfirmed = errorOf(await tool("todos.clear-done", {}, other))
+    assert.deepEqual([unconfirmed.code, unconfirmed.reason], ["APPROVAL_REQUIRED", "unconfirmed"])
+    const yes = await mext(TODO, ["run", "--url", http.url, "todos", "clear-done", "--yes", "--json"], { env: { MEXT_TOKEN: TODO_TOKENS.other } })
+    assert.equal(yes.code, 0, yes.stderr)
+    const result = json(yes.stdout)
+    assert.deepEqual(result, { items: [{ id: result.items[0].id, text: "Check an item in the view", done: false }], total: 1, done: 0, cleared: 1 })
+  })
+
+  test("감사 NDJSON: 모든 호출 · client · approval · 할 일 문장 가림. 요청 기록 프록시: capabilities · _meta · 응답 요약, 토큰 · 인자 값 없음", async () => {
+    const secret = "call my bank at 555"
+    const init = { protocolVersion: "2025-11-25", capabilities: UI_CLIENT, clientInfo: { name: "old-host", version: "1" } }
+    const proxy = await startRequestLog({ target: http.url, port: 0, write: ndjson(join(logs, "requests.ndjson")) })
+    try {
+      await rpc(proxy.url, "tools/call", { name: "todos.add", arguments: { text: secret } }, host)
+      await rpc(proxy.url, "tools/call", { name: "todos.clear-done", arguments: {} }, { ...host, confirmed: true })
+      assert.ok((await readRpc(await legacyRpc(proxy.url, "initialize", init))).result)
+    } finally {
+      await proxy.close()
+    }
+    const raw = readFileSync(join(logs, "requests.ndjson"), "utf8")
+    assert.doesNotMatch(raw, new RegExp(`${TODO_TOKENS.host}|555|bank`))
+    const [add, clear, initialize] = lines("requests.ndjson") as [any, any, any]
+    assert.equal(add.headers.authorization, "Bearer [redacted]")
+    assert.deepEqual([add.rpc, add.tool, add.argumentKeys], ["tools/call", "todos.add", ["text"]])
+    assert.deepEqual([add.clientInfo, add.clientCapabilities], [clientInfo, { ...UI_CLIENT, elicitation: {} }])
+    assert.equal(add.meta["io.modelcontextprotocol/protocolVersion"], VERSION)
+    assert.deepEqual(add.response, { status: 200, contentType: "application/json", resultType: "complete" })
+    // 승인 표시 (값 그대로) · MRTR 확인 요청 응답 요약 (mcp 표면 = ask: 표시를 보지 않고 묻는다)
+    assert.deepEqual(clear.meta["dev.mext/approval"], { confirmed: true })
+    assert.deepEqual([clear.response.resultType, clear.response.inputRequests], ["input_required", ["ask-0"]])
+    assert.deepEqual(
+      [initialize.rpc, initialize.protocolVersion, initialize.clientInfo, initialize.clientCapabilities],
+      ["initialize", "2025-11-25", init.clientInfo, UI_CLIENT],
+    )
+
+    const audit = lines("audit.ndjson")
+    assert.doesNotMatch(readFileSync(join(logs, "audit.ndjson"), "utf8"), new RegExp(`${TODO_TOKENS.host}|555|bank|Buy milk`))
+    const added = audit.findLast((e) => e.command === "todos.add" && e.outcome === "success")
+    assert.deepEqual([added.input, added.summary, added.client], [{ text: `[${secret.length} chars]` }, "Added a todo", clientInfo])
+    // 승인 대상 = approval. MRTR 대기 라운드 = 기록 없음 (답을 받아 끝난 라운드 1건)
+    assert.deepEqual(
+      audit.filter((e) => e.command === "todos.clear-done").map((e) => [e.outcome, e.surface, e.approval]),
+      [
+        ["success", "mcp", { required: true, method: "ask", confirmed: true }],
+        ["error", "mcp", { required: true, method: "ask", confirmed: false }],
+        ["error", "mcp", { required: true, method: "ask", confirmed: false }],
+        ["denied", "web", { required: true, method: "client", confirmed: false }],
+        ["success", "web", { required: true, method: "client", confirmed: true }],
+      ],
+    )
+    // readOnly (todos.list) 도 기록 · authorize 거부 = denied
+    assert.ok(audit.some((e) => e.command === "todos.list" && e.readOnly === true))
+    assert.ok(audit.some((e) => e.command === "todos.toggle" && e.outcome === "denied" && e.error?.code === "PERMISSION_DENIED"))
+  })
+
+  test("mext build → mext start: 도구 · UI 자원 · 호출 결과 = mext dev", async () => {
+    const built = await buildCopy(TODO)
+    const start = await startHttp(built, { TODO_LOG_DIR: join(tmp, "todo-start-logs") }, "start")
+    try {
+      const requests: [string, Record<string, unknown>][] = [
+        ["tools/list", {}],
+        ["resources/list", {}],
+        ["resources/read", { uri: "ui://todo/todos.list" }],
+      ]
+      const view = (m: any) => (m.error ? m.error : { ...m.result, _meta: undefined, ttlMs: undefined, cacheScope: undefined })
+      for (const [method, params] of requests) {
+        const [got, want] = await Promise.all([rpc(start.url, method, params, host), rpc(http.url, method, params, host)])
+        assert.deepEqual(view(got), view(want), `${method} ${JSON.stringify(params)}`)
+      }
+      const listed = (await rpc(start.url, "tools/call", { name: "todos.list", arguments: {} }, viewer)).result.structuredContent
+      assert.deepEqual(listed.items.map((t: any) => t.text), ["Open the todo view", "Check an item in the view"])
     } finally {
       await start.child.kill()
     }

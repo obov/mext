@@ -1,0 +1,25 @@
+import { z } from "zod"
+import { CommandError, defineCommand } from "@obov/mext"
+import { add, listOf, MAX_ITEMS } from "../../data.ts"
+import { redactText } from "../../log.ts"
+
+export default defineCommand({
+  description: "Add a todo to my list. Returns the whole list (shown in the todo view)",
+  input: z.object({ text: z.string().trim().min(1).max(200).describe("What to do") }),
+  positional: ["text"],
+  examples: [{ text: "Buy milk" }],
+  scopes: ["todos:write"],
+  // 같은 화면: 에이전트가 추가한 결과도 목록 화면으로 그려진다 (호스트가 이 결과에 새 화면을 띄운다)
+  ui: "./_views/todos.html",
+  audit: {
+    target: (_input, result) => ({ type: "todo", id: (result as { added?: { id: string } } | undefined)?.added?.id }),
+    summary: "Added a todo",
+    // 할 일 문장 = 길이만
+    input: ({ text }) => ({ text: redactText(text) }),
+  },
+  execute({ text }, ctx) {
+    const added = add(ctx.app.todos, ctx.principal.id, text)
+    if (added === undefined) throw new CommandError("LIST_FULL", `A list holds at most ${MAX_ITEMS} todos.`, { max: MAX_ITEMS })
+    return { ...listOf(ctx.app.todos, ctx.principal.id), added }
+  },
+})

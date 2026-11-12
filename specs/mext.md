@@ -755,6 +755,8 @@ Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 
                    OpenAPI · docs · 루트 메타 · 타입 client HTTP 모드 (Commands<"v1"> · schemas 검사) · @obov/mext/action 웹 앱 한 장 (routes/)
 10-apps            MCP Apps (specs/apps.md): 화면 명령어 (ui · @modelcontextprotocol/ext-apps App) · 화면 전용 명령어 (authorize) ·
                    도메인 상태 승인 (요청 → 사람 승인 → 실행) · 공식 MCP Inspector --app-info (CI)
+11-todo-app        MCP Apps 호스트 실측 (specs/apps.md §10.8): 할 일 화면 · 화면 전용 명령어 2개 (authorize) · needsApproval 경로 ·
+                   감사 NDJSON · 요청 기록 프록시 (capabilities · _meta) · 공식 MCP Inspector --app-info (CI)
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
