@@ -603,6 +603,17 @@ Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts
                지정 = 항목과 origin 이 정확히 일치 (https://app.example.com · chrome-extension://<id>). "*" = 전체
                "loopback" 항목 = 미지정일 때의 loopback 허용을 목록에 포함. 예: ["loopback", "chrome-extension://<id>"]
                http · https 외 scheme (브라우저 확장) = 목록에 같은 문자열이 있거나 "*" 일 때만 통과 (loopback 해당 없음)
+Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 때 403 (DNS rebinding 방어: 같은 출처 GET 은 Origin 이 없어 Origin 검사를 지난다)
+               미지정 = 검사 없음 (기본. 기존 배포의 실제 호스트 이름 요청이 그대로 통과)
+               범위 = 이 서버의 모든 HTTP 요청: /mcp · routes/ (export 무관) · /.well-known/oauth-protected-resource* · 없는 경로. 맨 먼저 판정
+               항목 = 호스트 이름 (api.example.com = 모든 포트) · 호스트:포트 (api.example.com:8443 = 그 포트만) ·
+                      "loopback" (localhost · 127.0.0.1 · [::1], 포트 무관, allowedOrigins 와 같은 키워드) · "*" = 전체
+               비교 = 대소문자 무시 · 끝 "." 무시. Host = Host 헤더 (없으면 요청 URL 의 host). 형식 오류 = 403
+               403 본문 = /mcp: JSON-RPC 오류 -32000 "Forbidden: host <host> is not allowed.", 그 외 경로: { "error": { code: "REQUEST_REJECTED", message, reason: "host" } }
+               프록시 뒤 = 프록시가 mext 로 넘기는 Host 를 적는다 (X-Forwarded-Host 는 보지 않는다)
+               형식 검사 = 문자열 배열 · 항목마다 위 형식. 그 외 = 설정 오류
+               권장 = 배포 서버는 공개 호스트 이름, 로컬 개발은 ["loopback"]
+               미구현: server.allowedHosts 전체
 바인딩         기본 127.0.0.1
 본문 상한      POST /mcp 본문 = server.maxBodyBytes (양의 정수, 기본 4_194_304 = 4 MiB). 넘으면 413 + JSON-RPC 오류 (Content-Length · 스트림 모두)
                stdio = 해당 없음 (줄 단위). routes/ = route 의 export maxBodyBytes (§12.4)
@@ -1126,7 +1137,7 @@ Origin           기본 = 검사 없음. export const origin = true = /mcp 와 �
                  export const maxBodyBytes = <바이트> (양의 정수) · true (= server.maxBodyBytes, 기본 4 MiB) · false (= 상한 없음)
                  Content-Length 가 넘으면 핸들러 실행 전 413, 스트림 본문이 넘으면 본문 읽기가 실패하고 응답 = 413 (핸들러 반환값 무시)
                  413 본문 = { "error": { code: "REQUEST_REJECTED", message, reason: "too_large", limit } }
-순서             경로 일치 → 405 (manifest 의 메서드) → 모듈 import → Origin → 본문 상한 → auth → 핸들러
+순서             Host (server.allowedHosts, §6 보안. 모든 route) → 경로 일치 → 405 (manifest 의 메서드) → 모듈 import → Origin → 본문 상한 → auth → 핸들러
 export 검사      auth = true · false · "optional", origin = boolean, maxBodyBytes = 양의 정수 · boolean. 그 외 값 = 빌드 오류 INVALID_ROUTE (mext dev = 로드 오류)
 충돌             MCP 엔드포인트 경로 · /.well-known/oauth-protected-resource* · 같은 경로 = 빌드 오류
 적용             HTTP (dev · start · server.js · handler.js). stdio · CLI 없음
