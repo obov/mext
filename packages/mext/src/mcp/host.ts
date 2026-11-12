@@ -22,6 +22,26 @@ function parseHost(value: string): { hostname: string; port: string } | undefine
   return { hostname: url.hostname.replace(/\.$/, ""), port }
 }
 
+/** server.allowedOrigins: 목록 또는 요청마다 부르는 판정 함수 (true 만 통과) */
+export type AllowedOrigins = string[] | ((origin: string) => boolean | Promise<boolean>)
+
+/** server.allowedHosts: 목록 또는 요청마다 부르는 판정 함수 (Host 원문, true 만 통과) */
+export type AllowedHosts = string[] | ((host: string) => boolean | Promise<boolean>)
+
+/** 함수 형태 판정. await 결과가 true 일 때만 통과, 예외 · reject = false + report (fail closed) */
+export async function allowedByFunction(
+  fn: (value: string) => boolean | Promise<boolean>,
+  value: string,
+  report: (error: unknown) => void,
+): Promise<boolean> {
+  try {
+    return (await fn(value)) === true
+  } catch (error) {
+    report(error)
+    return false
+  }
+}
+
 /** allowedHosts 항목 형식 문제. 없으면 undefined (config 검사) */
 export function allowedHostProblem(entry: unknown): string | undefined {
   if (entry === "*" || entry === LOOPBACK_ENTRY) return undefined

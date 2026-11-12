@@ -10,7 +10,7 @@ import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod, type RouteOptions } from "../route.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, MCP_PATH } from "./constants.ts"
-import { hostAllowed, LOOPBACK_ENTRY, LOOPBACK_HOSTNAMES } from "./host.ts"
+import { allowedByFunction, hostAllowed, LOOPBACK_ENTRY, LOOPBACK_HOSTNAMES, type AllowedHosts, type AllowedOrigins } from "./host.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "./server.ts"
@@ -55,14 +55,16 @@ export interface McpHttpOptions {
     port?: number
     /**
      * Origin 허용 목록 (https://app.example.com · chrome-extension://<id> 형식, "*" = 전체, "loopback" = loopback).
-     * 미지정 = loopback (localhost · 127.0.0.1 · [::1], 포트 무관) 만. Origin 헤더 없는 요청은 항상 통과
+     * 미지정 = loopback (localhost · 127.0.0.1 · [::1], 포트 무관) 만. Origin 헤더 없는 요청은 항상 통과.
+     * 함수 = 요청마다 Origin 원문으로 호출, true 만 통과 (예외 = 거부 + onerror)
      */
-    allowedOrigins?: string[]
+    allowedOrigins?: AllowedOrigins
     /**
      * Host 허용 목록 (api.example.com = 모든 포트 · api.example.com:8443 = 그 포트만, "loopback" = loopback, "*" = 전체).
-     * 미지정 = 검사 없음. 지정 = 목록 밖 Host 의 모든 요청 (/mcp · routes · well-known) = 403 (DNS rebinding 방어)
+     * 미지정 = 검사 없음. 지정 = 목록 밖 Host 의 모든 요청 (/mcp · routes · well-known) = 403 (DNS rebinding 방어).
+     * 함수 = 요청마다 Host 원문으로 호출, true 만 통과 (예외 = 거부 + onerror)
      */
-    allowedHosts?: string[]
+    allowedHosts?: AllowedHosts
     /** POST /mcp 본문 상한 (바이트). 기본 MAX_BODY_BYTES (4 MiB). 넘으면 413. route 의 export maxBodyBytes = true 도 이 값 */
     maxBodyBytes?: number
   }
@@ -164,13 +166,13 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const app = options.app ? onceApp(options.app) : undefined
   const resourceUpdated = resourceUpdatedFn(options.state)
   const report = reporter(options.onerror)
-  const allowedOrigins = options.server?.allowedOrigins
+  const originOk = originJudge(options.server?.allowedOrigins, report)
   const routes = options.routes?.length
     ? createRouteDispatcher({
         routes: options.routes,
         app: onceApp(app),
         resourceUpdated,
-        guard: routeGuard(options, report),
+        guard: routeGuard(options, originOk, report),
         maxBodyBytes: options.server?.maxBodyBytes ?? MAX_BODY_BYTES,
         ...(options.routeDefaults ? { defaults: options.routeDefaults } : {}),
       })
@@ -208,14 +210,14 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
 
   const allowedHosts = options.server?.allowedHosts
-  const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes)
+  const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes, originOk)
   const meta = options.meta === undefined ? undefined : metaHandler(options, options.meta, report)
 
   const handle = async (request: Request, context: McpFetchContext | undefined): Promise<Response> => {
     const url = new URL(request.url)
     if (allowedHosts !== undefined) {
       const host = request.headers.get("host") ?? url.host
-      if (!hostAllowed(host, allowedHosts)) {
+      if (!(typeof allowedHosts === "function" ? await allowedByFunction(allowedHosts, host, report) : hostAllowed(host, allowedHosts))) {
         await request.body?.cancel().catch(() => {})
         const message = `Forbidden: host ${host} is not allowed.`
         if (url.pathname === MCP_PATH) return jsonResponse(403, rpcError(-32_000, message))
@@ -241,7 +243,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     }
     if (url.pathname !== MCP_PATH) return jsonResponse(404, rpcError(-32_000, `Not found. The MCP endpoint is POST ${MCP_PATH}.`))
     const origin = request.headers.get("origin") ?? undefined
-    if (origin !== undefined && origin !== "" && !originAllowed(origin, allowedOrigins)) {
+    if (origin !== undefined && origin !== "" && !(await originOk(origin))) {
       return jsonResponse(403, rpcError(-32_000, `Forbidden: origin ${origin} is not allowed.`))
     }
     if (request.method !== "POST") {
@@ -411,16 +413,16 @@ function reporter(onerror: ((error: Error) => void) | undefined): (error: unknow
  * routes/ 의 export origin · auth 판정 (§12.4). /mcp 와 같은 allowedOrigins · auth · WWW-Authenticate.
  * 본문 = { error: { code, message, ...details } } (specs/http.md §3.3 오류 본문 모양)
  */
-function routeGuard(options: McpHttpOptions, report: (error: unknown) => void): RouteGuard {
+function routeGuard(options: McpHttpOptions, originOk: (origin: string) => Promise<boolean>, report: (error: unknown) => void): RouteGuard {
   const warned = new Set<string>()
   const challenge = (error: MextError<"UNAUTHENTICATED">, request: Request): Response => {
     const metadata = options.oauth ? resourceMetadataUrl(options.oauth, new URL(request.url)) : undefined
     return jsonResponse(401, { error: error.toJSON() }, { "WWW-Authenticate": bearerChallenge(error, metadata) })
   }
   return {
-    origin(request) {
+    async origin(request) {
       const origin = request.headers.get("origin") ?? undefined
-      if (origin === undefined || origin === "" || originAllowed(origin, options.server?.allowedOrigins)) return undefined
+      if (origin === undefined || origin === "" || (await originOk(origin))) return undefined
       return jsonResponse(403, { error: { code: "REQUEST_REJECTED", message: `Forbidden: origin ${origin} is not allowed.`, reason: "origin" } })
     },
     async authenticate(request, mode, route) {
@@ -460,6 +462,7 @@ function httpApiHandler(
   resourceUpdated: (uri: string) => Promise<void>,
   report: (error: unknown) => void,
   maxBodyBytes: number,
+  originOk: (origin: string) => Promise<boolean>,
 ): HttpApiHandler {
   const { api, table } = assertHttpPaths(options.registry, options.api, options.routes ?? [], options.apiVersionFiles ?? [])
   const title = options.apiTitle ?? options.name ?? "mext"
@@ -474,7 +477,7 @@ function httpApiHandler(
     resourceUpdated,
     report,
     maxBodyBytes,
-    originAllowed: (origin) => originAllowed(origin, options.server?.allowedOrigins),
+    originAllowed: originOk,
     challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, url) : undefined),
     ...(options.auth ? { auth: options.auth } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
@@ -537,8 +540,14 @@ export async function startMcpHttpServer(options: McpHttpOptions): Promise<McpHt
 /* Origin */
 
 
+/** server.allowedOrigins → 요청 Origin 판정. 목록 · 미지정 = originAllowed, 함수 = allowedByFunction */
+function originJudge(allowed: AllowedOrigins | undefined, report: (error: unknown) => void): (origin: string) => Promise<boolean> {
+  if (typeof allowed === "function") return (origin) => allowedByFunction(allowed, origin, report)
+  return async (origin) => originAllowed(origin, allowed)
+}
+
 /**
- * Origin 허용 여부. allowed 미지정 = loopback 만, 지정 = 목록의 origin 과 정확히 일치 ("*" = 전체, "loopback" = loopback).
+ * Origin 허용 여부 (목록). allowed 미지정 = loopback 만, 지정 = 목록의 origin 과 정확히 일치 ("*" = 전체, "loopback" = loopback).
  * http · https 외 scheme (chrome-extension://<id>) = URL.origin 이 "null" 이라 목록과 문자열 비교
  */
 export function originAllowed(origin: string, allowed: readonly string[] | undefined): boolean {

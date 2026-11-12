@@ -36,8 +36,8 @@ export interface HttpApiOptions {
   approval?: ApprovalConfig
   /** 입력 요청 state 서명 키 (MCP requestStateKey 와 같은 값). 기본 = 프로세스별 임의 키 */
   requestStateKey?: string | Uint8Array
-  /** Origin 허용 판정 (server.allowedOrigins, /mcp 와 같은 규칙) */
-  originAllowed: (origin: string) => boolean
+  /** Origin 허용 판정 (server.allowedOrigins, /mcp 와 같은 규칙. 함수 형태 = 비동기) */
+  originAllowed: (origin: string) => boolean | Promise<boolean>
   /** 401 의 WWW-Authenticate 값 (/mcp 와 같은 값) */
   challenge: (error: MextError<"UNAUTHENTICATED">, url: URL) => string
   /** server.maxBodyBytes */
@@ -123,7 +123,8 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
     // Origin (§4.3): 모든 메서드. Sec-Fetch-Site cross-site = Origin 이 허용 목록에 있을 때만
     const origin = request.headers.get("origin") ?? ""
     const crossSite = request.headers.get("sec-fetch-site") === "cross-site"
-    if ((origin !== "" && !options.originAllowed(origin)) || (crossSite && (origin === "" || !options.originAllowed(origin)))) {
+    const originOk = origin === "" ? !crossSite : await options.originAllowed(origin)
+    if (!originOk) {
       await discard(request)
       return reply(rejected(403, "origin", `Forbidden: origin ${origin === "" ? "(cross-site)" : origin} is not allowed.`))
     }

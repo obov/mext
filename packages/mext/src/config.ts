@@ -8,7 +8,7 @@ import type { MextApp } from "./command.ts"
 import { apiConfigProblem, metaProblem, type ApiConfig, type MetaAccess } from "./http/config.ts"
 import { isSegment } from "./ids.ts"
 import type { TypesConfig } from "./typegen.ts"
-import { allowedHostProblem } from "./mcp/host.ts"
+import { allowedHostProblem, type AllowedHosts, type AllowedOrigins } from "./mcp/host.ts"
 import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
 import { routeOptionsProblem, type RouteOptions } from "./route.ts"
@@ -39,9 +39,10 @@ export interface MextConfig {
   /** MCP 노출 방식. 기본 "execute". command = 명령어별 도구 (§12.2) */
   tools?: "execute" | "split" | "command"
   /**
-   * HTTP 서버. maxBodyBytes = POST /mcp 본문 상한 (기본 4 MiB). routes/ 는 상한 없음 (route 의 export maxBodyBytes = true 가 이 값을 쓴다)
+   * HTTP 서버. maxBodyBytes = POST /mcp 본문 상한 (기본 4 MiB). routes/ 는 상한 없음 (route 의 export maxBodyBytes = true 가 이 값을 쓴다).
+   * allowedOrigins · allowedHosts = 목록 또는 요청마다 부르는 판정 함수 (true 만 통과, §6 보안)
    */
-  server?: { host?: string; port?: number; allowedOrigins?: string[]; allowedHosts?: string[]; maxBodyBytes?: number }
+  server?: { host?: string; port?: number; allowedOrigins?: AllowedOrigins; allowedHosts?: AllowedHosts; maxBodyBytes?: number }
   /** HTTP 전용. OAuth 보호 자원 메타데이터 (인가 서버 위치). mext login · MCP 클라이언트의 discovery */
   oauth?: OAuthResourceOptions
   /**
@@ -252,7 +253,7 @@ export function mcpDeclarations(
 }
 
 /** HTTP 처리기의 server 옵션 (host · port 제외): allowedOrigins · allowedHosts · maxBodyBytes */
-export function httpServerOptions(config: MextConfig): { allowedOrigins?: string[]; allowedHosts?: string[]; maxBodyBytes?: number } {
+export function httpServerOptions(config: MextConfig): { allowedOrigins?: AllowedOrigins; allowedHosts?: AllowedHosts; maxBodyBytes?: number } {
   const server = config.server
   return {
     ...(server?.allowedOrigins ? { allowedOrigins: server.allowedOrigins } : {}),
@@ -331,9 +332,15 @@ function validateConfig(value: unknown): MextConfig {
   }
   const maxBodyBytes = (c.server as { maxBodyBytes?: unknown } | undefined)?.maxBodyBytes
   if (maxBodyBytes !== undefined && !isPositiveInteger(maxBodyBytes)) fail("server.maxBodyBytes must be a positive integer (bytes)")
+  const allowedOrigins = (c.server as { allowedOrigins?: unknown } | undefined)?.allowedOrigins
+  if (allowedOrigins !== undefined && typeof allowedOrigins !== "function") {
+    if (!Array.isArray(allowedOrigins) || !allowedOrigins.every((o) => typeof o === "string")) {
+      fail('server.allowedOrigins must be an array of origins ("https://app.example.com", "chrome-extension://<id>", "loopback", "*") or a function (origin) => boolean')
+    }
+  }
   const allowedHosts = (c.server as { allowedHosts?: unknown } | undefined)?.allowedHosts
-  if (allowedHosts !== undefined) {
-    if (!Array.isArray(allowedHosts)) fail('server.allowedHosts must be an array ("api.example.com", "api.example.com:8443", "loopback", "*")')
+  if (allowedHosts !== undefined && typeof allowedHosts !== "function") {
+    if (!Array.isArray(allowedHosts)) fail('server.allowedHosts must be an array ("api.example.com", "api.example.com:8443", "loopback", "*") or a function (host) => boolean')
     const problem = (allowedHosts as unknown[]).map(allowedHostProblem).find((p) => p !== undefined)
     if (problem !== undefined) fail(`server.allowedHosts: ${problem} (use a host name, host:port, "loopback" or "*")`)
   }

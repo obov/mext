@@ -47,6 +47,7 @@ export {
 } from "./http.ts"
 export type { McpAuthRequest, McpFetchContext, McpFetchHandler, McpHttpListener, McpHttpOptions, McpHttpServer, OAuthResourceOptions } from "./http.ts"
 export { hostAllowed } from "./host.ts"
+export type { AllowedHosts, AllowedOrigins } from "./host.ts"
 export { DECLARED_ERROR_RPC_CODE, installResourceHandlers, PERMISSION_DENIED_RPC_CODE, RESOURCE_READ_CACHE } from "./resources.ts"
 export type { ResourceHandlerOptions } from "./resources.ts"
 export {
