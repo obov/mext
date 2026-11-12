@@ -52,7 +52,7 @@ export default defineConfig({
 ```text
 api 없음        HTTP API 없음 (지금과 같다). 기본 = 꺼짐
 api: true       = { versions: { v1: { status: "current" } } }
-적용            HTTP (mext dev · mext start · server.js · handler.js). stdio · mext run · 고객 CLI · 로컬 bin 에는 없다
+적용            HTTP (mext dev · mext serve · mext start · server.js · handler.js). stdio · mext run · 고객 CLI · 로컬 bin 에는 없다
 설정 검증       모르는 키 · 형식 오류 = 설정 로드 오류 (지금 설정 검증과 같은 방식)
 ```
 
@@ -107,7 +107,8 @@ path 변수           디코딩 후 query 와 같은 변환
 겹침                path 변수와 본문 · query 의 같은 키 = 값이 같으면 하나, 다르면 400 INVALID_ARGUMENT (issues 의 code "path_conflict")
 모르는 키           입력에 그대로 넣는다. 판정 = 명령어 input 스키마 (Zod 기본 = 버린다). 본문과 같은 규칙
 검증                invoke 의 Zod safeParse 1회 (mext.md §4). 어댑터는 모양만 맞춘다
-본문 상한           4MB (/mcp 와 같다). 넘으면 413 REQUEST_REJECTED (too_large)
+본문 상한           server.maxBodyBytes (기본 4 MiB, /mcp 와 같은 값, mext.md §6). 넘으면 413 REQUEST_REJECTED (too_large, limit)
+                    Content-Length 초과 = 본문을 읽지 않고 413, 스트림 초과 = 읽기 중단 후 413 (routes/ 의 maxBodyBytes 와 같은 본문, mext.md §12.4)
 ```
 
 ### 3.3 응답 · 오류
@@ -119,6 +120,12 @@ path 변수           디코딩 후 query 와 같은 변환
                 deprecated 버전 · 명령어 = Deprecation · Sunset · Link (§6)
 오류 본문       { "error": { code, message, ...details } }. 내용 = MCP structuredContent.error 와 같다 (mext.md §4 구조화 오류)
                 감싸는 이유 = 성공 값에 code 키가 있어도 구분된다 (상태 코드가 1차 판정)
+결과 콘텐츠     withContent · image · audio · resourceLink (mext.md §4 결과 콘텐츠) 를 돌려준 명령어
+                기본 = 본문은 값만 (콘텐츠만 = null). 콘텐츠는 버린다 (응답 헤더 Mext-Content: omitted 로 있었음을 알린다)
+                요청 헤더 Mext-Content: blocks = 본문 { "value": 값, "content": [MCP 블록 그대로 (image · audio · resource_link, 반환 순서)] }
+                (콘텐츠가 없는 결과도 같은 봉투, content = []). 응답 Mext-Content: blocks
+                이진 응답 (image/png 본문 그대로) 은 두지 않는다: 명령어 결과 = JSON 하나라는 규칙 유지. 파일 다운로드 = routes/
+                output 검증 · 감사 = 값만 (mext.md §4 와 같다). 이전 버전 down = 값만 변환, 콘텐츠는 그대로
 ```
 
 ```text
@@ -128,7 +135,7 @@ UNAUTHENTICATED      401    WWW-Authenticate (mext.md §6 의 /mcp 와 같은 �
 PERMISSION_DENIED    403
 APPROVAL_REQUIRED    428    reason unconfirmed (확인 표시를 실어 다시 보내면 된다, §4.4)
                      403    reason human_required (다시 보내도 같다)
-REQUEST_REJECTED     403    origin · csrf (§4.3)
+REQUEST_REJECTED     403    host (server.allowedHosts) · origin · csrf (§4.3)
                      405    method (경로는 있고 메서드 없음. Allow 헤더)
                      413    too_large · 415 content_type · 400 body_not_allowed
 UNKNOWN_COMMAND      404    없는 경로 · 숨긴 명령어 (expose) · since · until 밖 = 같은 본문 { code, message, path }
@@ -141,6 +148,7 @@ CommandError code    http.errors[code] > 422
 
 ```text
 새 예약 code     API_VERSION_RETIRED · REQUEST_REJECTED (mext.md §4 의 예약 목록에 추가. 이 이름의 CommandError = 생성 시 TypeError, §14)
+                REQUEST_REJECTED 본문은 0.7 부터 routes/ (origin · too_large) · Host 검사 (host) 가 이미 쓴다. 같은 모양 { error: { code, message, reason, … } }
 405 판정        그 주체에게 보이는 명령어 기준. 경로의 명령어가 전부 숨겨졌으면 405 가 아니라 404 (숨긴 명령어의 존재가 드러나지 않는다)
 CommandError    기본 상태 422 (요청 형식은 맞고 도메인 규칙이 거부). 다른 상태 = http.errors 로 명령어마다
 428             입력 요청 (§4.4) · 미확인 승인 = 같은 요청에 헤더 (Mext-Approval · Mext-Input-Responses) 를 더해 다시 보내라는 뜻. 본문 키로 구분
@@ -149,19 +157,22 @@ CommandError    기본 상태 422 (요청 형식은 맞고 도메인 규칙이 �
 ### 3.4 처리기 · 장착
 
 ```text
-처리기          HTTP API = /mcp · routes/ 와 같은 처리기 (포트 하나). mext dev · mext start · server.js · handler.js 모두
+처리기          HTTP API = /mcp · routes/ 와 같은 처리기 (포트 하나). mext dev · mext serve · mext start · server.js · handler.js 모두
+                mext serve = 시작 시 OpenAPI 를 메모리에 생성 (파일을 쓰지 않는다), mext start = .mext/openapi/ 파일
                 handler.js = export default { fetch(request, ...rest) } 그대로 (mext.md §10). (Request) => Response
-경로 순서       OAuth well-known → /.well-known/mext (§9) → {basePath}/<설정된 버전>/** → {basePath}/openapi.json · docs (§5) →
+경로 순서       Host (server.allowedHosts, 모든 경로 · 맨 먼저, mext.md §6) → OAuth well-known → /.well-known/mext (§9) → {basePath}/<설정된 버전>/** → {basePath}/openapi.json · docs (§5) →
                 routes/ → GET / · /health (사용자 route 가 없을 때, §9) → /mcp → 404
                 설정에 없는 버전 접두 (/v9/…) = HTTP API 아님 (routes/ · 404 로 내려간다)
 routes 충돌     api 를 켜면 {basePath}/<ver>/** · {basePath}/openapi.json · docs 경로를 만드는 route = 빌드 오류
                 routes/index.ts · routes/health.ts 는 오류가 아니다 (사용자 route 우선, §9)
 명령어 밖 경로  명령어 형태가 아닌 경로 (웹훅 · 파일 다운로드 · OAuth callback · 연결 페이지) = routes/ (mext.md §12.4) 그대로. 버전 · OpenAPI 대상 아님
+                route 의 인증 · Origin · 본문 상한 = route export · routes 설정 (mext.md §12.4). route auth 는 최상위 auth (surface "mcp") 를 쓴다
+                (api.auth 를 쓰지 않는다). 쿠키 세션 route = 최상위 auth 가 쿠키도 읽거나 핸들러가 직접 판정
 stdio · CLI     HTTP API 없음
 ```
 
 ```ts
-// 단독 실행: mext start (또는 node .mext/server.js). /api/v2/… · /mcp · routes/ 를 함께
+// 단독 실행: mext start (또는 node .mext/server.js) · mext serve (빌드 없이). /api/v2/… · /mcp · routes/ 를 함께
 
 // Bun.serve 에 장착 (basePath "/api")
 import mext from "./.mext/handler.js"
@@ -187,7 +198,7 @@ waitUntil       handler.js 의 rest 중 waitUntil = task 분리 실행 (mext.md 
 HTTP API 는 새 실행 경로를 만들지 않는다. 모든 호출이 `invoke` (mext.md §4) 하나를 지난다.
 
 ```text
-순서    경로 일치 (버전 · 메서드 · 경로) → Origin · CSRF · Content-Type (§4.3) → 본문 (4MB) → auth (§4.2) →
+순서    Host → 경로 일치 (버전 · 메서드 · 경로) → Origin · CSRF · Content-Type (§4.3) → 본문 (server.maxBodyBytes) → auth (§4.2) →
         invoke: ID 해석 (expose) → scopes · anonymous → 모듈 import →
                 [이전 버전: 버전 입력 검증 → up 체인 (§7)] → 입력 검증 → authorize → 승인 (§4.4) → task (§4.5) → execute → output 검증 →
                 [이전 버전: down 체인 → 버전 출력 검증] → 감사 (§13)
@@ -234,7 +245,10 @@ OAuth           mext.md §5 의 oauth 설정 = /mcp 용 그대로. HTTP API 의 
 ### 4.3 Origin · CSRF
 
 ```text
-Origin          요청에 있고 server.allowedOrigins (mext.md §6) 밖 = 403 REQUEST_REJECTED (origin). 모든 메서드. /mcp 와 같은 설정 · 같은 판정
+Host            server.allowedHosts (mext.md §6) 그대로. 밖 = 403 REQUEST_REJECTED (host). 미지정 = 검사 없음
+                쿠키 세션을 쓰는 배포 = allowedHosts 지정 권장 (같은 출처 GET 은 Origin 이 없어 DNS rebinding 을 Origin 검사로 막지 못한다)
+Origin          요청에 있고 server.allowedOrigins (mext.md §6. "loopback" 항목 · 확장 출처 정확히 일치 포함) 밖 = 403 REQUEST_REJECTED (origin)
+                모든 메서드. /mcp · routes/ (export origin) 와 같은 설정 · 같은 판정
 Sec-Fetch-Site  cross-site 이고 Origin 이 allowedOrigins 에 없음 = 403 (origin)
 CSRF            비안전 메서드 (POST · PUT · PATCH · DELETE) 이고 Authorization 헤더가 없음 = 요청 헤더 Mext-Request: 1 필수. 없음 = 403 (csrf)
                 근거: 다른 출처의 페이지는 CORS preflight 없이 사용자 정의 헤더를 보낼 수 없고, mext 는 CORS 응답을 보내지 않는다 (client.md §5)
@@ -552,6 +566,8 @@ meta            "public" = 누구나 · "auth" = anonymous 아닌 주체만 (ano
 /health         meta 가 켜져 있으면. routes/health.ts 가 있으면 사용자 route
                 항상 공개. application/health+json. 본문 = { status: "pass", version, releaseId } (meta "public"), { status: "pass" } (meta "auth")
                 판정 = 프로세스가 응답함. 의존성 검사 (DB 등) = 도입 프로젝트 route
+routes 설정     mext.config.ts routes: { auth · origin · maxBodyBytes } (mext.md §12.4) = routes/ 파일에만. 메타 · /health · HTTP API 에는 적용하지 않는다
+                (메타 공개 범위 = meta, HTTP API = §4). server.allowedHosts 는 모든 경로 (맨 먼저)
 ```
 
 ## 10. 타입 · 스키마 생성
@@ -648,6 +664,9 @@ const user = await client.call("users.get", { id: "usr_1" })   // v1 입력 · v
 deprecated      응답의 Deprecation · Sunset 헤더 = 개발 모드 console.warn 1회 (버전 · 명령어별)
 목록 · 스키마   commands() · describe() = {url}/<version>/openapi.json 1회 조회로 만든다 (MCP 모드와 같은 반환 모양). help() = MCP 모드 전용
 쿠키            same-origin fetch 기본값 (credentials "same-origin") 그대로. token · headers 옵션도 지금처럼 쓸 수 있다
+콘텐츠          onContent 가 있으면 Mext-Content: blocks 를 싣고 content 를 onContent 로 (MCP 모드와 같은 블록, §3.3). 반환 = 값
+subscribe       MCP 모드 전용 (client.md §2.4 = subscriptions/listen). HTTP 모드 client.subscribe = TypeError (호출 코드 버그)
+                자원 갱신 구독은 같은 서버의 MCP 모드 client 를 따로 만들어 쓴다. HTTP 이벤트 스트림 = client.md §6 후보 2 (미채택)
 ```
 
 런타임 검사 (C1 ~ C5).
