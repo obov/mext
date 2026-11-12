@@ -13,6 +13,7 @@ import { createLazyPromptSet, isPrompt, type PromptSet } from "./prompt.ts"
 import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.ts"
 import type { RouteEntry, RouteModule } from "./route.ts"
 import { mextVersion } from "./version.ts"
+import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 
 /**
  * @obov/mext/start: .mext/ (mext build 산출) 실행 런타임. 소스 스캔 · TypeScript 없음.
@@ -54,6 +55,8 @@ export interface LoadedBuild {
   instrumentation: Instrumentation
   /** manifest.routes → lazy RouteEntry (모듈은 처음 요청에서 import) */
   routes: RouteEntry[]
+  /** .mext/openapi/<ver>.json (manifest.api 가 있을 때, specs/http.md §5) */
+  apiDocuments?: OpenApiDocuments
 }
 
 export interface LoadBuildOptions {
@@ -203,7 +206,20 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
       ? {}
       : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
   const registry = registryFromManifest(manifest, base, options)
-  return { manifest, config, registry, instrumentation, routes: routesFromManifest(manifest, base, options) }
+  const apiDocuments = manifest.api ? readOpenApiDocuments(manifest, base) : undefined
+  return { manifest, config, registry, instrumentation, routes: routesFromManifest(manifest, base, options), ...(apiDocuments ? { apiDocuments } : {}) }
+}
+
+/** 빌드한 OpenAPI 문서 (활성 버전). 계약 해시 = 문서의 x-mext.contract */
+function readOpenApiDocuments(manifest: BuildManifest, base: URL): OpenApiDocuments {
+  const out = new Map<string, OpenApiDocument>()
+  for (const v of manifest.api!.versions) {
+    if (v.status === "retired") continue
+    const json = readFileSync(new URL(`${OPENAPI_DIR}/${v.version}.json`, base), "utf8")
+    const contract = (JSON.parse(json) as { "x-mext"?: { contract?: string } })["x-mext"]?.contract ?? ""
+    out.set(v.version, { version: v.version, json, contract })
+  }
+  return out
 }
 
 /** manifest.routes → RouteEntry. 405 = manifest 의 methods 만, 모듈 (routes[].module) 은 load() 에서 import */
@@ -342,6 +358,7 @@ function httpOptions(
     ...(config.routes ? { routeDefaults: config.routes } : {}),
     ...(build.routes.length > 0 ? { routes: build.routes } : {}),
     ...(config.api !== undefined ? { api: config.api } : {}),
+    ...(build.apiDocuments ? { apiDocuments: build.apiDocuments, apiTitle: openApiDocTitle(build.apiDocuments, build.manifest) } : {}),
     ...mcpDeclarations(config, env),
     server: httpServerOptions(config),
     onerror,
@@ -408,4 +425,14 @@ function processSignal(): { signal: AbortSignal; dispose(): void } {
       process.off("SIGTERM", abort)
     },
   }
+}
+
+/** .mext/openapi/ 의 경로 (build.ts OPENAPI_DIR 과 같은 값. start 는 빌드 코드를 import 하지 않는다) */
+const OPENAPI_DIR = "openapi"
+
+/** docs 화면 제목 = current 문서의 info.title (빌드 시 정한 값) */
+function openApiDocTitle(documents: OpenApiDocuments, manifest: BuildManifest): string {
+  const doc = documents.get(manifest.api!.current)
+  const title = doc ? (JSON.parse(doc.json) as { info?: { title?: unknown } }).info?.title : undefined
+  return typeof title === "string" ? title : "mext"
 }

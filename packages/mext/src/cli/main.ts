@@ -12,6 +12,7 @@ import { runCommand } from "./run.ts"
 import { serveCommand } from "./serve.ts"
 import { startCommand } from "./start.ts"
 import { typesCommand } from "./types.ts"
+import { openApiCommand } from "./openapi.ts"
 
 /** mext 의 하위 명령 (run · dev · mcp install · login · logout · build · start) */
 export interface CliSubcommand {
@@ -36,6 +37,7 @@ export const SUBCOMMANDS: CliSubcommand[] = [
   { name: "build", summary: "Build .mext/ for production: bundle, manifest, server.js (mext build --help)", run: (argv, io) => runBuild(argv, io) },
   { name: "start", summary: "Production MCP server from .mext/ (mext start, mext start --stdio)", run: startCommand },
   { name: "types", summary: "Generate command types for the typed client (mext types --help)", run: typesCommand },
+  { name: "openapi", summary: "Generate the OpenAPI documents of the HTTP API (mext openapi --help)", run: openApiCommand },
   // inspect 는 실행할 때만 읽는다 (mext start · run 이 inspector 코드를 import 하지 않게)
   {
     name: "inspect",

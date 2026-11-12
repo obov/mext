@@ -19,6 +19,7 @@ import { bridgeResourceUpdates, narrowListenRequest, resourceUpdatedFn, trackBod
 import { hasTaskCommands, requestsTask } from "./tasks.ts"
 import { createHttpApi, type HttpApiHandler } from "../http/adapter.ts"
 import type { ApiConfig } from "../http/config.ts"
+import { docsPage, openApiDocuments, type OpenApiDocuments } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 
 export { MAX_BODY_BYTES }
@@ -107,6 +108,10 @@ export interface McpHttpOptions {
    * 경로 표 검사 실패 (빌드 오류와 같은 issue) = 생성 시 MextBuildError
    */
   api?: ApiConfig
+  /** OpenAPI info.title · docs 제목 (openApiTitle). 기본 = name 또는 "mext" */
+  apiTitle?: string
+  /** 미리 만든 OpenAPI 문서 (mext start = .mext/openapi/). 없음 = 생성 시 메모리에 만든다 */
+  apiDocuments?: OpenApiDocuments
 }
 
 /** fetch 의 두 번째 인자. waitUntil = 응답 후 실행 유지 (handler.js 플랫폼, tasks §10) */
@@ -446,10 +451,14 @@ function httpApiHandler(
   maxBodyBytes: number,
 ): HttpApiHandler {
   const { api, table } = assertHttpPaths(options.registry, options.api, options.routes ?? [])
+  const title = options.apiTitle ?? options.name ?? "mext"
+  const context = { title, auth: api!.auth !== undefined || options.auth !== undefined, ...(options.oauth ? { oauth: options.oauth } : {}) }
   return createHttpApi({
     registry: options.registry,
     api: api!,
     table: table!,
+    documents: options.apiDocuments ?? openApiDocuments(options.registry, api!, table!, context),
+    ...(api!.docs !== false ? { docs: docsPage(api!, title) } : {}),
     app,
     resourceUpdated,
     report,

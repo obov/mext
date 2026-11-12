@@ -3,7 +3,7 @@ import type { AuditConfig } from "../audit.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { coerceValue, jsonFieldKind } from "../cli/args.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
-import { isCommandError, isMextError, MextError, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
+import { isCommandError, isMextError, MextError, unauthenticated, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
 import { exposedRegistry } from "../expose.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
@@ -13,6 +13,7 @@ import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import type { ResolvedApi } from "./config.ts"
 import { PATH_PARAM } from "./definition.ts"
+import type { OpenApiDocuments } from "./openapi.ts"
 import { actionPath, type HttpPathEntry, type HttpPathTable } from "./paths.ts"
 
 /**
@@ -44,6 +45,10 @@ export interface HttpApiOptions {
   keepaliveMs?: number
   /** 응답에 영향 없는 오류 보고 (auth 예외) */
   report: (error: unknown) => void
+  /** 활성 버전의 OpenAPI 문서 (§5). {basePath}/<ver>/openapi.json · {basePath}/openapi.json · Mext-Contract */
+  documents: OpenApiDocuments
+  /** docs 화면 (api.docs 가 false 가 아닐 때) */
+  docs?: { html: string; csp: string }
 }
 
 export interface HttpApiContext {
@@ -62,6 +67,7 @@ export const INPUT_STATE_HEADER = "Mext-Input-State"
 export const INPUT_REQUIRED_HEADER = "Mext-Input-Required"
 export const CONTENT_HEADER = "Mext-Content"
 export const CLIENT_HEADER = "Mext-Client"
+export const CONTRACT_HEADER = "Mext-Contract"
 
 const KEEPALIVE_MS = 15_000
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"])
@@ -88,11 +94,20 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
   const authenticate = api.auth ?? options.auth
 
+  const docsPath = api.docs === false ? undefined : `${api.basePath}${api.docs}`
+
   return async (request, url, context) => {
     const prefix = versionOf(url.pathname, api.basePath, versions)
-    if (!prefix) return undefined
+    if (!prefix) {
+      if (url.pathname === `${api.basePath}/openapi.json`) return document(request, url, api.current)
+      if (docsPath !== undefined && url.pathname === docsPath && options.docs) return docsPage(request, url, options.docs)
+      return undefined
+    }
     const { version, rest } = prefix
-    const reply = (r: Reply, head = false): Response => toResponse(r, version, head)
+    const contract = options.documents.get(version)?.contract
+    const versionHeaders: Record<string, string> = { [API_VERSION_HEADER]: version, ...(contract !== undefined ? { [CONTRACT_HEADER]: contract } : {}) }
+    const reply = (r: Reply, head = false): Response => toResponse(r, versionHeaders, head)
+    if (rest === "/openapi.json") return document(request, url, version)
 
     // Origin (§4.3): 모든 메서드. Sec-Fetch-Site cross-site = Origin 이 허용 목록에 있을 때만
     const origin = request.headers.get("origin") ?? ""
@@ -167,8 +182,50 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
     const run = (signal: AbortSignal, progress?: (update: ProgressUpdate) => void): Promise<Reply> =>
       execute(entry, input, request.headers, { ...invokeOptions, signal, ...optional("progress", progress) }, url, blocks)
 
-    if (!head && accepts(request.headers.get("accept"), "text/event-stream")) return sse(run, request.signal, version, options.keepaliveMs ?? KEEPALIVE_MS)
+    if (!head && accepts(request.headers.get("accept"), "text/event-stream")) return sse(run, request.signal, versionHeaders, options.keepaliveMs ?? KEEPALIVE_MS)
     return reply(await run(request.signal), head)
+  }
+
+  /** openapi.json (§5): GET · HEAD 만, access auth = anonymous 401. 없는 버전 문서 = 404 */
+  async function document(request: Request, url: URL, version: string): Promise<Response> {
+    const doc = options.documents.get(version)
+    const headers = { [API_VERSION_HEADER]: version, ...(doc ? { [CONTRACT_HEADER]: doc.contract } : {}) }
+    const denied = await publicGet(request, url, headers)
+    if (denied) return denied
+    if (!doc) return toResponse(notFound(url.pathname), headers, request.method === "HEAD")
+    const body = request.method === "HEAD" ? null : doc.json
+    return new Response(body, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-cache", ...headers } })
+  }
+
+  /** docs 화면 (§5) */
+  async function docsPage(request: Request, url: URL, page: { html: string; csp: string }): Promise<Response> {
+    const denied = await publicGet(request, url, {})
+    if (denied) return denied
+    return new Response(request.method === "HEAD" ? null : page.html, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": page.csp,
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+      },
+    })
+  }
+
+  /** 문서 경로 공통: GET · HEAD 외 = 405, access auth = 인증된 주체만 (anonymous = 401) */
+  async function publicGet(request: Request, url: URL, headers: Record<string, string>): Promise<Response | undefined> {
+    const head = request.method === "HEAD"
+    if (request.method !== "GET" && !head) {
+      await discard(request)
+      return toResponse({ ...rejected(405, "method", `Method ${request.method} is not allowed for ${url.pathname}.`), headers: { Allow: "GET, HEAD" } }, headers, false)
+    }
+    if (api.openapi.access !== "auth") return undefined
+    const principal = await principalOf(request, url)
+    if (principal instanceof Response) return principal
+    if (principal.kind !== "anonymous") return undefined
+    const error = unauthenticated("missing_token")
+    return jsonResponse(401, head ? undefined : { error: error.toJSON() }, { "WWW-Authenticate": options.challenge(error, url), "Cache-Control": "no-store" })
   }
 
   /** api.auth (없으면 최상위 auth). 401 · 500 = Response */
@@ -496,8 +553,8 @@ function rejected(status: number, reason: string, message: string): Reply {
   return { status, body: { error: { code: "REQUEST_REJECTED", message, reason } } }
 }
 
-function toResponse(reply: Reply, version: string, head: boolean): Response {
-  const headers = { "Content-Type": "application/json", [API_VERSION_HEADER]: version, "Cache-Control": "no-store", ...reply.headers }
+function toResponse(reply: Reply, versionHeaders: Record<string, string>, head: boolean): Response {
+  const headers = { "Content-Type": "application/json", ...versionHeaders, "Cache-Control": "no-store", ...reply.headers }
   return new Response(head ? null : JSON.stringify(reply.body), { status: reply.status, headers })
 }
 
@@ -508,7 +565,7 @@ function toResponse(reply: Reply, version: string, head: boolean): Response {
 function sse(
   run: (signal: AbortSignal, progress: (update: ProgressUpdate) => void) => Promise<Reply>,
   requestSignal: AbortSignal,
-  version: string,
+  versionHeaders: Record<string, string>,
   keepaliveMs: number,
 ): Response {
   const cancelled = new AbortController()
@@ -551,13 +608,13 @@ function sse(
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-store",
       "X-Accel-Buffering": "no",
-      [API_VERSION_HEADER]: version,
+      ...versionHeaders,
     },
   })
 }
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } })
+  return new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } })
 }
 
 /* 요청 본문 */
