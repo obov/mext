@@ -2,7 +2,7 @@ import * as z from "zod"
 import { approvalModeOf, type ApprovalConfig } from "./approval.ts"
 import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
-import { callerOf, surfaceOf, type ReportedClient } from "./caller.ts"
+import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { approvalRequired, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
 import { exposedRegistry } from "./expose.ts"
@@ -65,6 +65,15 @@ export interface InvokeOptions {
    * true = 감사 이벤트 없음 (답을 받아 끝난 라운드가 1건)
    */
   pendingInput?: () => boolean
+  /** 어댑터 기본 표면 (principal.surface 가 없을 때). 기본 = transport 의 기본 (local cli · http mcp · stdio stdio). HTTP API = "http" */
+  surface?: BuiltinSurface
+  /** HTTP API 요청 경로의 버전 (specs/http.md §13). 감사 이벤트 apiVersion · span 속성 mext.api.version. 기본 = 없음 */
+  apiVersion?: string
+  /**
+   * 어댑터가 요청 → 입력 변환에서 만든 오류 (HTTP API 의 JSON 파싱 실패 · 경로 변수 겹침).
+   * 입력 검증 자리에서 safeParse 대신 던진다: expose · scopes 판정이 먼저, 감사 이벤트 없음 (입력 검증 실패와 같다)
+   */
+  inputError?: MextError<"INVALID_ARGUMENT">
 }
 
 /** detach 의 반환. execute 의 ctx 를 요청과 분리한다 (R2: 응답 종료 ≠ 취소) */
@@ -104,7 +113,7 @@ export async function invoke(
   options: InvokeOptions,
 ): Promise<InvokeResult> {
   // expose (§4): 주체의 표면에서 보이는 명령어만. 숨긴 명령어 = UNKNOWN_COMMAND (없는 ID 와 같은 본문)
-  const view = exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local"))
+  const view = exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local", options.surface))
   let entry: RegisteredCommand
   try {
     entry = findCommand(view, id)
@@ -132,6 +141,7 @@ export async function invoke(
     const command = await loadCommand(entry)
     let input: z.output<InputSchema>
     try {
+      if (options.inputError) throw options.inputError
       input = await parseInput(entry, rawInput)
     } catch (error) {
       // 입력 검증 실패 = 감사 이벤트 없음
@@ -382,7 +392,7 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions):
   }
   return {
     principal: options.principal,
-    caller: callerOf(options.principal, options.transport ?? "local", options.client),
+    caller: callerOf(options.principal, options.transport ?? "local", options.client, options.surface),
     signal: options.signal ?? new AbortController().signal,
     progress: options.progress ?? (() => {}),
     ask: ask as Ask,

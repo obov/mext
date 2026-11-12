@@ -405,6 +405,11 @@ function jsonScalar(raw: unknown): ScalarKind | undefined {
   return undefined
 }
 
+/** input JSON Schema 의 필드 하나 → 문자열 변환 종류 (HTTP API 의 query · 경로 변수, specs/http.md §3.2). 객체 = json */
+export function jsonFieldKind(schema: unknown): FieldKind {
+  return jsonKind(schema, false)
+}
+
 function jsonKind(raw: unknown, topLevel: boolean): FieldKind {
   const scalar = jsonScalar(raw)
   if (scalar) return scalar

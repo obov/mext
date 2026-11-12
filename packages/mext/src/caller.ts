@@ -7,8 +7,8 @@ import type { Actor, Principal } from "./principal.ts"
  * 권한 · 노출 판정에는 surface · actor 만 쓴다
  */
 
-/** 어댑터 기본 표면: mext run · 로컬 bin = cli, POST /mcp = mcp, stdio = stdio */
-export type BuiltinSurface = "cli" | "mcp" | "stdio"
+/** 어댑터 기본 표면: mext run · 로컬 bin = cli, POST /mcp = mcp, stdio = stdio, HTTP API = http (specs/http.md §4.2) */
+export type BuiltinSurface = "cli" | "mcp" | "stdio" | "http"
 
 /** 논리 표면. 어댑터 기본 또는 auth · localPrincipal 이 principal.surface 로 정한 kebab-case 이름 (예: "web") */
 export type Surface = BuiltinSurface | (string & {})
@@ -68,15 +68,18 @@ export function defaultSurface(transport: Transport): BuiltinSurface {
   return DEFAULT_SURFACE[transport]
 }
 
-/** 주체의 논리 표면: principal.surface, 없으면 어댑터 기본 */
-export function surfaceOf(principal: Principal, transport: Transport): Surface {
-  return principal.surface ?? defaultSurface(transport)
+/**
+ * 주체의 논리 표면: principal.surface, 없으면 어댑터 기본.
+ * base = transport 의 기본을 바꾸는 어댑터 (HTTP API = transport http · 기본 표면 http)
+ */
+export function surfaceOf(principal: Principal, transport: Transport, base?: BuiltinSurface): Surface {
+  return principal.surface ?? base ?? defaultSurface(transport)
 }
 
 /** ctx.caller. actor = principal.actor 만 (client 신고 값은 행위자를 정하지 않는다) */
-export function callerOf(principal: Principal, transport: Transport, client?: ReportedClient): Caller {
+export function callerOf(principal: Principal, transport: Transport, client?: ReportedClient, base?: BuiltinSurface): Caller {
   return {
-    surface: surfaceOf(principal, transport),
+    surface: surfaceOf(principal, transport, base),
     transport,
     ...(principal.actor !== undefined ? { actor: principal.actor } : {}),
     ...(client !== undefined ? { client } : {}),

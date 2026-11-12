@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: 이 문서 전체.
+미구현: Mext-Contract 헤더 (§3.3) · §5 ~ §12 (OpenAPI · 버전 상태 헤더 · 410 · 변환 파일 · mext api · 메타 · 타입 · client HTTP 모드 · UI 코어) · deprecated 의 MCP · CLI 표시 (§6.2). 구현: §2 · §3 · §4 (current 버전 그대로 실행) · §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -292,6 +292,8 @@ Mext-Input-Required: 1
                 confirm 승인 = accept + content { confirm: true } · url 동의 = accept
 라운드          MRTR 과 같은 구현 (mcp/mrtr.ts): 라운드마다 핸들러를 처음부터 다시 실행 (ask 앞 코드는 부작용 없이),
                 state = secret 서명 · 10분 · 주체 · 명령어 · 입력 다이제스트에 묶임. 서명 · 바인딩 · 만료 실패 = 400 INVALID_ARGUMENT (reason input_state)
+                Mext-Input-Responses 가 base64url JSON 객체가 아님 = 400 INVALID_ARGUMENT (reason input_responses)
+                서명 키 = /mcp 의 MRTR 과 같은 secret. 바인딩의 도구 자리 = "http" (MCP 요청의 state 는 HTTP API 에서 통과하지 못한다)
 같은 상태 코드   428 = "같은 요청에 무엇을 더 실어 다시 보내라" (확인 표시 또는 답). 본문 키로 구분: error (APPROVAL_REQUIRED) · inputRequired
 감사            입력 대기 라운드 = 이벤트 없음 (mext.md §11.1 과 같다)
 헤더 크기       답은 헤더로 보낸다 (GET 명령어도 같은 방식). 큰 form 답 = 서버 · 프록시 헤더 상한 (Node 16KB) 에 걸릴 수 있다

@@ -76,6 +76,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       ...(config.oauth ? { oauth: config.oauth } : {}),
       ...(config.routes ? { routeDefaults: config.routes } : {}),
       ...(routes.length > 0 ? { routes } : {}),
+      ...(config.api !== undefined ? { api: config.api } : {}),
       ...mcpDeclarations(config, io.env),
       server: { ...httpServerOptions(config), host, port },
       onerror: (error) => void io.stderr.write(`mcp: ${error.message}\n`),

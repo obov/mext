@@ -341,6 +341,7 @@ function httpOptions(
     ...(config.oauth ? { oauth: config.oauth } : {}),
     ...(config.routes ? { routeDefaults: config.routes } : {}),
     ...(build.routes.length > 0 ? { routes: build.routes } : {}),
+    ...(config.api !== undefined ? { api: config.api } : {}),
     ...mcpDeclarations(config, env),
     server: httpServerOptions(config),
     onerror,
