@@ -80,9 +80,8 @@ interface ZodDef {
 }
 
 const WRAPPERS = new Set(["optional", "nullable", "default", "prefault", "catch", "readonly", "nonoptional"])
+/** 플래그 · JSON 문자열로 표현할 수 없는 타입 (빌드 오류). any · unknown 은 여기 없다 = JSON 문자열 (analyze 의 json) */
 const UNCONVERTIBLE = new Set([
-  "any",
-  "unknown",
   "function",
   "promise",
   "symbol",
@@ -138,6 +137,7 @@ function scalarOf(schema: ZodLike): ScalarKind | { type: "unconvertible"; zodTyp
   if (UNCONVERTIBLE.has(def.type)) return { type: "unconvertible", zodType: def.type }
   return undefined
 }
+
 
 /** enum · 리터럴 · 리터럴만의 union → 값 목록. 그 외 undefined */
 function literalValues(schema: ZodLike): Primitive[] | undefined {

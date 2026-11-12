@@ -393,7 +393,6 @@ z.array(원시 타입)             플래그 반복 (--tag a --tag b)
 z.object 1단                  점 플래그 (--filter.status active) 또는 JSON 문자열
 2단 이상 · union · record     JSON 문자열 (--filter '{"status":"active"}')
 z.unknown · z.any             JSON 문자열. 값 전체가 JSON (--value '{"a":1}' · --value 42 · 문자열 = --value '"text"'). help = --value <json>
-                              미구현: z.unknown · z.any (지금 빌드 오류 CLI_UNCONVERTIBLE)
 입력 전체                     --input-json '<json>' · stdin (-)
 positional                    defineCommand 의 positional 로 명시
 camelCase 키                  --kebab-case

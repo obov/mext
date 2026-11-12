@@ -6,9 +6,13 @@ import {
   assertCliConvertible,
   createRegistry,
   defineCommand,
+  invoke,
   isMextError,
+  localPrincipal,
   MextBuildError,
   parseArgs,
+  renderCommandHelp,
+  startMcpHttpServer,
   type InputSchema,
   type RegisteredCommand,
 } from "@obov/mext"
@@ -215,11 +219,60 @@ async function cliIssues(input: InputSchema): Promise<string[]> {
   return []
 }
 
-test("변환 불가 타입 (any · unknown) = 빌드 오류", async () => {
-  const issues = await cliIssues(z.object({ value: z.any(), other: z.unknown().optional(), ok: z.string() }))
-  assert.equal(issues.length, 2)
-  assert.match(issues[0]!, /"value": z\.any\(\) is not convertible/)
-  assert.match(issues[1]!, /"other": z\.unknown\(\) is not convertible/)
+test("z.unknown · z.any = JSON 문자열 플래그 (빌드 오류 아님). 값 전체가 JSON, help = <json>", async () => {
+  const input = z.object({ value: z.unknown(), other: z.any().optional(), ok: z.string().optional() })
+  assert.deepEqual(await cliIssues(input), [])
+  const entry = entryOf(input)
+  assert.deepEqual(await parse(entry, ["--value", '{"a":[1,null]}', "--other", "42"]), { value: { a: [1, null] }, other: 42 })
+  assert.deepEqual(await parse(entry, ["--value", '"text"', "--other=true"]), { value: "text", other: true })
+  assert.deepEqual(await parse(entry, ["--value", "null"]), { value: null })
+  const bad = await parseError(entry, ["--value", "text"])
+  assert.equal(bad.code, "invalid_json")
+  assert.match(bad.message, /--value: value is not valid JSON/)
+  const help = renderCommandHelp(entry, { prog: "mext run" })
+  assert.match(help, /--value <json>\s+\(required\)/)
+  assert.match(help, /--other <json>/)
+})
+
+test("z.unknown 필드: mext run (로컬 invoke) 결과 = MCP structuredContent", async () => {
+  const command = defineCommand({
+    description: "Echo",
+    input: z.object({ value: z.unknown() }),
+    readOnly: true,
+    execute: ({ value }) => ({ value }),
+  })
+  const registry = createRegistry({ commands: [{ id: "echo", command }] })
+  const entry = registry.commands.get("echo")!
+  const value = { nested: { list: [1, "two", false] } }
+  const local = (await invoke(registry, "echo", await parse(entry, ["--value", JSON.stringify(value)]), { principal: localPrincipal() })).value
+  assert.deepEqual(local, { value })
+  const server = await startMcpHttpServer({ registry, server: { port: 0 } })
+  try {
+    const res = await fetch(server.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "execute", "Mcp-Param-Command": "echo" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "execute",
+          arguments: { command: "echo", args: { value } },
+          _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
+        },
+      }),
+    })
+    const body = (await res.json()) as { result: { structuredContent: unknown } }
+    assert.deepEqual(body.result.structuredContent, local)
+  } finally {
+    await server.close()
+  }
+})
+
+test("변환 불가 타입 (never) = 빌드 오류 CLI_UNCONVERTIBLE", async () => {
+  const issues = await cliIssues(z.object({ value: z.never(), ok: z.string() }))
+  assert.equal(issues.length, 1)
+  assert.match(issues[0]!, /"value": z\.never\(\) is not convertible/)
 })
 
 test("함수 타입 = 빌드 오류 (Registry 의 SCHEMA_UNREPRESENTABLE · CLI 분석 모두)", () => {
