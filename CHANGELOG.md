@@ -1,0 +1,37 @@
+# 변경 기록
+
+`@obov/mext` 릴리스별 변경. 사양 원본: [specs/mext.md](specs/mext.md) · [specs/client.md](specs/client.md) · [specs/inspector.md](specs/inspector.md). 0.5.0 이전 = git log.
+
+## 0.6.0 — 2026-11-12
+
+모두 선택 기능. 깨지는 변경 없음: 기존 명령어 · `mext.config.ts` · 빌드 산출물 (manifest schemaVersion 1 · manifestHash) 은 수정 없이 동작한다.
+
+### 추가
+
+```text
+호출자 맥락       ctx.caller (표면 surface · 행위자 actor · 자가 신고 client). Principal.actor · surface (선택)
+                 auth 인자 = authorization + headers · surface · client. 함수형 localPrincipal 인자 = { surface } (specs/mext.md §4)
+감사              config.audit (sink · includeHidden) · 명령어별 audit. invoke 경계의 AuditEvent,
+                 MCP 호출은 요청 traceparent 의 traceId. mext dev 감사 tap (/__mext/dev/audit) (§11.1)
+표면별 노출       명령어 expose. 숨긴 표면의 호출 = 없는 명령어 (UNKNOWN_COMMAND). expose 사용 시 tools/list cacheScope private (§4)
+실행 가드         명령어 authorize (입력 검증 뒤 · 확인 전). true 만 통과, 그 외 = PERMISSION_DENIED reason authorize (§4)
+승인              needsApproval (true · 조건식). requiresConfirmation: true = needsApproval: true (그대로 동작)
+                 config.approval.surfaces = 표면별 확인 방식 ask (기본) · client (요청 _meta["dev.mext/approval"] 확인 표시 + human 행위자)
+                 새 오류 code APPROVAL_REQUIRED (reason unconfirmed · human_required). agent 행위자는 승인할 수 없다
+                 원격 CLI: --yes = 확인 표시, APPROVAL_REQUIRED = 프롬프트 또는 exit 77 (§4 승인 · §5)
+타입 client       @obov/mext/client createClient (목록 · 스키마 · 호출 · 진행률 · 취소 · task · 입력 요청 · CallError)
+                 mext types · mext.config.ts types → 명령어 타입 파일 (mext dev · mext build 도 갱신). 브라우저 = 같은 출처 연결 (specs/client.md)
+인스펙터          @obov/mext/inspect · mext inspect (commands · show · call · run · profiles · mcp-config · ui)
+                 호출자 프로필 · 시나리오 (expect.audit · agent 단계) · 웹 UI · 에이전트 plugin 계약 AgentClient (specs/inspector.md)
+Origin            server.allowedOrigins 의 "loopback" 항목 = localhost · 127.0.0.1 · [::1] (포트 무관) 을 목록에 포함
+                 http · https 외 출처 (chrome-extension://<id>) = 목록에 같은 문자열이 있으면 통과 (§6 보안)
+예제              examples/08-actions: 호출자 · expose · authorize · 승인 · 감사 · task 를 한 도메인에서 (npm run demo)
+```
+
+### 동작 차이 (새 설정을 쓸 때만)
+
+```text
+actor agent       auth 가 actor.kind agent 를 준 주체의 requiresConfirmation 호출 = APPROVAL_REQUIRED human_required (actor 는 0.6.0 신규 필드)
+감사 approval     승인 대상 명령어의 감사 이벤트에만 approval 필드 (감사는 0.6.0 신규)
+"loopback" 항목   0.5.0 에서 allowedOrigins 의 "loopback" 문자열은 어떤 출처와도 일치하지 않았다. 0.6.0 = loopback 허용
+```
