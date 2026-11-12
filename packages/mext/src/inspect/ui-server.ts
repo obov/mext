@@ -7,8 +7,9 @@ import { CallError } from "../client/typed.ts"
 import type { CommandInfo, CommandList, InputAnswer, InputRequestInfo } from "../client/types.ts"
 import { VERSION } from "../version-constant.ts"
 import type { AgentClient } from "./agent.ts"
-import { isViewTool, readViewResource } from "./app.ts"
-import { startSandboxServer, type SandboxServer, type UiApps } from "./apps.ts"
+import { isViewTool, readViewResource, resourceWarnings } from "./app.ts"
+import { startSandboxServer, viewCsp, type SandboxServer, type UiApps } from "./apps.ts"
+import { permissionsAllow } from "./apps-sandbox.ts"
 import { InspectUsageError, orderedBody, type ErrorBody, type InspectCallOptions, type Inspector, type InspectTarget } from "./inspector.ts"
 import { INSPECT_DIR } from "./profiles.ts"
 import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError, SCENARIOS_DIR, stepFromRecord } from "./scenario.ts"
@@ -217,7 +218,16 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       } catch (error) {
         read = { errors: [listErrorBody(error).message] }
       }
-      json(res, 200, { profile, ok: read.errors.length === 0, errors: read.errors, ...read.content, ...(read.html !== undefined ? { html: read.html } : {}) })
+      // 렌더 전 정적 점검 (mext inspect app 과 같은 경고) · 적용할 CSP · iframe allow (§10.5)
+      const meta = read.content?.meta
+      json(res, 200, {
+        profile,
+        ok: read.errors.length === 0,
+        errors: read.errors,
+        ...read.content,
+        ...(read.html !== undefined ? { html: read.html } : {}),
+        ...(read.content ? { warnings: resourceWarnings(meta, read.html), csp: viewCsp(meta?.csp), allow: permissionsAllow(meta?.permissions) } : {}),
+      })
     },
     "GET /api/commands": async (_req, res, url) => {
       const out: ({ profile: string; ok: true; list: CommandList } | { profile: string; ok: false; error: ErrorBody })[] = []

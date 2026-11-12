@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: §10.5 ~ 10.6 (inspector 웹 UI 의 CSP 위반 · 프로필별). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 ~ 10.4 (Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교 · 화면발 호출) · §10.7 (mext inspect app).
+미구현: §10.6 (inspector 웹 UI 의 프로필별 미리보기). 구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10.1 ~ 10.5 (Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교 · 화면발 호출 · CSP 점검) · §10.7 (mext inspect app).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -407,6 +407,19 @@ API               POST /api/apps/call { tool, arguments?, parent?, as?, confirme
 위반              sandbox 의 securitypolicyviolation 이벤트를 postMessage 로 받아 표시 (지시어 · 막힌 URL · 위치). 위반 수 = 패널 배지
 정적 점검         렌더 전 HTML 의 외부 URL (script · link · img · iframe) 을 csp 와 대조 = 경고 (§9 빌드 경고와 같은 규칙. 빌드 산출물이 아닌 서버에도 적용)
 permissions       선언된 permissions 만 iframe allow 에 넣는다. 선언 밖 기능 요청 = 브라우저 거부 그대로 (표시는 메시지 기록)
+```
+
+```text
+CSP 값            viewCsp: default-src 'none' · script-src · style-src = 'unsafe-inline' + resourceDomains · img-src · media-src = data: blob: + resourceDomains ·
+                  font-src = data: + resourceDomains · connect-src = connectDomains · frame-src = frameDomains · base-uri = baseUriDomains (없음 = 'none') ·
+                  object-src 'none'. origin 형식이 아닌 값 (§3 cspProblems 와 같은 규칙) = 버린다 (넓히지 않는다)
+전달              sandbox 문서 ?csp= · ?permissions= (base64url JSON, 페이지가 자원 _meta.ui 값을 그대로) → 응답 CSP 헤더 · 화면 iframe allow
+                  allow = permissionsAllow (camera · microphone · geolocation · clipboard-write 중 선언된 것). 바깥 iframe allow = 같은 값 (/api/apps/resource)
+위반 수집         proxy 가 화면 HTML 앞 (doctype 뒤) 에 securitypolicyviolation listener 를 넣는다 → { "mext/csp-violation": { directive · blockedURI ·
+                  sourceFile · line · column · sample · disposition } } (JSON-RPC 아님: AppBridge 는 무시, 패널이 받는다). 화면이 보낼 수도 있는 값이라 표시만
+API               GET /api/apps/resource 에 warnings (정적 점검 = mext inspect app 의 자원 경고와 같은 함수 resourceWarnings) · csp (적용할 CSP) · allow
+패널              CSP 탭 = 적용한 CSP (지시어별) · allow · 렌더 전 정적 점검 · 위반 (지시어 · 막힌 URL · 위치 · 시각). 위반 수 = 화면 머리줄 배지
+                  정적 경고 수 = 생명주기의 resources/read 줄에도 표시
 ```
 
 ### 10.6 프로필별 미리보기

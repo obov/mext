@@ -214,18 +214,28 @@ async function checkView(tool: RemoteTool, client: AppsClient): Promise<AppView>
     size: html === undefined ? 0 : Buffer.byteLength(html),
     ...(meta ? { meta } : {}),
   }
-  if (meta?.csp !== undefined) view.warnings.push(...cspProblems(meta.csp))
+  view.warnings.push(...resourceWarnings(meta, html))
+  return view
+}
+
+/**
+ * UI 자원의 정적 점검 (specs/apps.md §10.5): csp origin 형식 · csp 밖 외부 URL (§9 빌드 경고와 같은 규칙).
+ * mext inspect app · 웹 UI 의 Apps 패널 (렌더 전) 이 같은 함수
+ */
+export function resourceWarnings(meta: Record<string, unknown> | undefined, html: string | undefined): string[] {
+  const warnings: string[] = []
+  if (meta?.csp !== undefined) warnings.push(...cspProblems(meta.csp))
   if (html !== undefined) {
     try {
       const externals = htmlExternals(html)
       const csp = cspOf(meta?.csp)
-      view.warnings.push(...uiExternalWarnings(externals.resources, csp), ...uiExternalWarnings(externals.frames, csp, "frameDomains"))
+      warnings.push(...uiExternalWarnings(externals.resources, csp), ...uiExternalWarnings(externals.frames, csp, "frameDomains"))
     } catch (error) {
       if (!(error instanceof UiBundleError)) throw error
-      view.warnings.push(`cannot scan the HTML for external URLs: ${error.message}`)
+      warnings.push(`cannot scan the HTML for external URLs: ${error.message}`)
     }
   }
-  return view
+  return warnings
 }
 
 /** 서버가 준 csp 에서 문자열 배열만 (형식 문제는 cspProblems 가 따로 알린다) */
