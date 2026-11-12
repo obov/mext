@@ -140,6 +140,36 @@ aliases                선택. 별칭
 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
 핸들러 반환값은 어댑터 공통. 표시 형식만 어댑터가 정한다.
 
+결과 콘텐츠 (이미지 · 오디오 · 자원 링크). 미구현: 이 블록 전체
+
+```ts
+import { image, resourceLink, withContent } from "@obov/mext"
+
+execute: async ({ id }) => image(await renderPng(id), "image/png"),        // 콘텐츠만 (값 없음)
+execute: async ({ id }) => withContent({ id, width: 800 }, [                 // 값 + 콘텐츠
+  image(png, "image/png"),
+  resourceLink({ uri: `charts://${id}`, name: "chart.png", mimeType: "image/png" }),
+]),
+```
+
+```text
+헬퍼            image(data, mimeType) · audio(data, mimeType). data = Uint8Array · ArrayBuffer · base64 문자열. mimeType = image/* · audio/*
+                resourceLink({ uri, name, title?, description?, mimeType?, size? })
+                형식 오류 (빈 data · base64 아님 · mimeType · uri) = TypeError (핸들러 버그 = EXECUTION_ERROR)
+반환            콘텐츠 하나 = 값 없음 · withContent(value, [콘텐츠…]) = 값 + 콘텐츠 (빈 목록 = 값만). 그 외 반환값 = 지금과 같다
+                값 안에 넣은 콘텐츠 = 콘텐츠가 아니라 값의 일부 (JSON = MCP 블록 모양 { type, data, mimeType })
+MCP             content = 값 text (값이 있을 때) + 콘텐츠 블록 (image · audio · resource_link, 반환 순서). structuredContent = 값 (없으면 null)
+                HTTP · stdio · task 완료 결과 (tasks/get) 같다
+output 스키마    값만 검증 (콘텐츠 제외). 콘텐츠만 반환 + output 선언 = undefined 를 검증 (실패 = EXECUTION_ERROR)
+감사            audit.target · summary 의 result = 값. 콘텐츠는 이벤트에 없다
+CLI             값 = 지금 출력 그대로 (--json = structuredContent 와 같은 값, 콘텐츠만 = null)
+                image · audio = 파일 저장 + stderr 1줄 "saved <mimeType> (<크기>) → <경로>". resource_link = stderr "resource <uri> (<name>)"
+                폴더 = <BIN>_MEDIA_DIR (mext run = MEXT_MEDIA_DIR), 없으면 실행마다 새 임시 폴더. 파일 = <명령어 ID>-<순번>.<확장자 (mimeType)>
+                로컬 (mext run · 로컬 bin) · 원격 (고객 CLI · mext run --url) 같다
+타입 client     call 반환 = 값 (콘텐츠만 = null). 콘텐츠 = CallOptions.onContent(blocks) (MCP 블록 그대로, 값 text 제외)
+                CommandTypes output = withContent 의 값 타입 (콘텐츠만 = null)
+```
+
 `ctx` 항목
 
 ```text
