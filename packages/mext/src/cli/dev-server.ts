@@ -20,7 +20,7 @@ import { assertHttpPaths } from "../http/paths.ts"
 import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
-import { resolveTypesPath, writeTypes } from "../typegen.ts"
+import { generateTypeFiles, projectTypeSources, resolveTypesPath, type TypesConfig } from "../typegen.ts"
 import { tapAudit } from "./dev-tap.ts"
 
 /** 자식 → 부모 */
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
   const versionFiles = await loadVersionFiles(resolve(cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
   assertHttpPaths(registry, config.api, routes, versionFiles)
-  generateTypes(cwd, config.types, commandsDir)
+  generateTypes(cwd, config.types, commandsDir, () => projectTypeSources({ cwd, config, registry, routes, versionFiles }))
   // 감사 tap: 모든 호출의 이벤트를 감독 프로세스로 (전달을 기다리지 않는다). 프로젝트 audit 설정의 동작은 그대로
   const tapped = tapAudit(registry, config.audit, (event) => {
     if (process.connected) process.send!({ type: "audit", event } satisfies DevChildMessage, undefined, {}, () => {})
@@ -134,14 +134,17 @@ main().catch(async (error: unknown) => {
   process.exit(1)
 })
 
-/** 명령어 타입 생성 (config.types, specs/client.md §4). 실패 = stderr 1줄 (서버는 계속) */
-function generateTypes(cwd: string, types: boolean | string | undefined, commandsDir: string): void {
-  const out = resolveTypesPath(cwd, types)
-  if (out === undefined) return
+/** 명령어 타입 · 스키마 생성 (config.types, specs/client.md §4 · specs/http.md §10). 실패 = stderr 1줄 (서버는 계속) */
+function generateTypes(cwd: string, types: TypesConfig | undefined, commandsDir: string, sources: () => ReturnType<typeof projectTypeSources>): void {
+  if (resolveTypesPath(cwd, types) === undefined) return
   try {
-    if (writeTypes(commandsDir, out).changed) process.stderr.write(`mext dev: wrote ${relative(cwd, out) || out}\n`)
+    for (const result of generateTypeFiles(cwd, types, commandsDir, sources())) {
+      if (result.changed) process.stderr.write(`mext dev: wrote ${relative(cwd, result.path) || result.path}
+`)
+    }
   } catch (error) {
-    process.stderr.write(`mext dev: cannot write command types (${error instanceof Error ? error.message : String(error)})\n`)
+    process.stderr.write(`mext dev: cannot write command types (${error instanceof Error ? error.message : String(error)})
+`)
   }
 }
 

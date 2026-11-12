@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: §10 ~ §12 (타입 · client HTTP 모드 · UI 코어). 구현: §2 ~ §9 · §13.
+미구현: §11 ~ §12 (client HTTP 모드 · 런타임 검사 · UI 코어). 구현: §2 ~ §10 · §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -638,6 +638,8 @@ Commands        current 기본. createClient<Commands>() 는 지금처럼 동작
                 createClient<Commands<"v1">>({ version: "v1" }) = v1 타입 (§11)
 생성 시점       지금과 같다 (mext dev 시작 · 재시작 · mext build · mext types)
                 api 가 있으면 생성이 명령어 모듈을 import 한다 (since · until · http: false 판정). 모듈 최상위 부수효과 금지 = 지금 규칙 (mext.md §3)
+활성 버전만     retired 버전 없음. 순서 = current 부터 내림차순. 변환 파일 없는 명령어 = 다음 버전 항목, 다음 버전에 없음 (until) = CommandTypes<명령어>
+VersionTypes    defineVersion 결과 = VersionDefinition<I, O> (input · output 스키마 타입). 생략한 쪽 = 다음 버전 타입. output = Jsonify<z.output<O>>
 ```
 
 ```ts
@@ -658,6 +660,9 @@ export const schemas = {
 schemas         클라이언트 런타임 검사용 JSON Schema (§11). 명령어 · 변환 파일의 input · output 을 z.toJSONSchema (io input · output) 로 뽑는다
                 output 스키마가 없는 명령어 = output 없음 (검사하지 않는다)
 갱신            스키마가 바뀌면 내용이 바뀐다 (타입 파일과 달리 재생성 필요). mext dev 가 재시작마다 쓰고, mext types --check 가 CI 에서 비교
+범위            commands = 전체 명령어 (ID 순), versions = 활성 버전의 경로 표 명령어 (버전 모양 스키마).  는 뺀다
+                manifestHash = 서버 _meta 값 (자원 · 프롬프트 포함), contract = 그 버전 OpenAPI 문서의 x-mext.contract
+                api 없이 schemas 만 = commands · manifestHash 만 (MCP 모드 검사)
 zod 를 쓰지 않는 이유   클라이언트가 명령어 모듈의 Zod 스키마를 직접 import 하지 않는다:
                 1. 명령어 모듈 = 핸들러 · 서버 의존성 (DB client · 설정) 을 최상위에서 import. 웹 번들에 서버 코드가 들어가고 tree-shaking 으로 막을 수 없다
                 2. @obov/mext/client 번들 규칙 (zod 없음, client.md §1) · 번들 크기
