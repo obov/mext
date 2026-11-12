@@ -57,6 +57,8 @@ clear-done 은 화면에서도 부르므로 빌드 경고 1줄 (§8, exit 0):
 warning: todos.clear-done: approval from a view may not reach the server on some hosts; prefer domain-state approval (specs/apps.md §8)
 ```
 
+경고가 보이는 곳 = `mext build` 출력만 (exit 0). `mext dev` 시작 출력 · inspector 웹 UI 에는 경고가 없다
+(inspector = 명령어 목록의 승인 표시 `✓?` · Approval 행, 화면의 호출 = 확인 창).
 경고는 의도적으로 남긴다 (승인 경로가 호스트에서 어떻게 처리되는지가 실측 대상). 실제 서비스에서 사람 확인이 필요한 작업 = 도메인 상태 승인 ([10-apps](../10-apps/README.md)).
 
 ## 실측 기록 (NDJSON)
@@ -81,3 +83,129 @@ npm run request-log            # TODO_PROXY_PORT · TODO_TARGET 로 바꾼다
 ```
 
 프록시는 Host 헤더를 그대로 넘긴다 (mext 의 allowedHosts 가 호스트가 보낸 이름으로 판정).
+
+## 시험 4단계
+
+```text
+L1  mext inspect app          브라우저 없음. 화면 명령어 · UI 자원 · visibility 점검       자동 (tests/inspect-app.test.ts)
+L2  mext inspect ui           mext inspector 웹 UI 에서 화면 렌더 · 프로필 · CSP · 화면발 호출   수동 (브라우저)
+L3  공식 MCP Inspector CLI    --app-info (mext dev · mext start, stdio)                    자동 (CI verify.yml apps job)
+L4  ChatGPT                   공개 HTTPS 터널 + 실제 호스트                                  준비 메모만 (아래)
+```
+
+e2e (tests/examples.test.ts 11-todo-app 6건): 명령 5개 결과 · 화면 전용 도구 authorize 거부 · scopes 거부 · 승인 경로 4가지 ·
+감사 · 요청 기록 내용과 가림 · mext build → mext start = mext dev.
+
+### L1 mext inspect app (결과: 통과)
+
+```bash
+npm run dev
+# 다른 터미널. inspect/profiles.json 이 있으므로 토큰 = 프로필 환경변수 (MEXT_TOKEN 아님)
+export TODO_HOST_TOKEN=demo-host-token TODO_VIEWER_TOKEN=demo-viewer-token TODO_OTHER_TOKEN=demo-other-token
+npm run inspect -- app --strict                 # host
+npm run inspect -- app --strict --as viewer
+```
+
+```text
+todos.add · todos.clear-done · todos.list   resourceUri ui://todo/<id> · visibility model, app (default) · text/html;profile=mcp-app 649531 bytes
+todos.remove · todos.toggle                 visibility app
+App-only (hidden from the model): todos.remove, todos.toggle
+5 view commands: 0 errors, 0 warnings       exit 0 (host · viewer 같다. UI 자원은 scopes 를 보지 않는다)
+```
+
+### L2 mext inspect ui (결과: 아래 표, 2026-11-13 로컬 확인)
+
+```bash
+npm run dev
+export TODO_HOST_TOKEN=demo-host-token TODO_VIEWER_TOKEN=demo-viewer-token TODO_OTHER_TOKEN=demo-other-token
+npm run inspect -- ui                           # 대상 = 실행 중인 mext dev (감사 tap 자동 연결). 포트 사용 중 = --port <n>
+```
+
+`todos.list` → "Open view as host".
+
+```text
+항목                   결과
+화면 렌더              통과. 생명주기 UI 자원 read → sandbox proxy ready → ui/initialize (mext-todo 1.0.0, availableDisplayModes inline · fullscreen) →
+                       hostContext → initialized → tool-input → tool-result 전부 ✓. 목록 1/2 표시
+CSP 위반               0건 (회피 적용 후). 회피 전 1건: script-src blocked eval, 화면 HTML 991:10 = zod 의 new Function("") JIT 검사 (아래)
+화면발 호출 추적       통과. 체크 = todos.toggle · 추가 = todos.add 가 "Calls from the view" 에 via view · parent #2 · 호출마다 trace ID ·
+                       그 trace 의 감사 이벤트 1건 (input.text = "[29 chars]")
+승인 (clear-done)      통과. 화면의 "Clear checked" → inspector 확인 창 "Run todos.clear-done with {}? This command is destructive." → Yes →
+                       감사 approval { required, method ask, confirmed true } · 화면 "Cleared 2"
+host context           통과. theme dark ↔ light 반영, styles "No variables" = 기본 색, 화면의 Fullscreen = ui/request-display-mode → displayMode fullscreen
+                       (Host 탭 · 화면 버튼 "Exit fullscreen")
+프로필 비교            통과. Open views as host · other · anonymous · viewer = 4열, 주체별 목록 (host 0/1 · 그 외 예시 1/2).
+                       viewer 체크 = "PERMISSION_DENIED: todos.toggle requires scopes: todos:write.",
+                       anonymous 체크 = "PERMISSION_DENIED: todos.toggle is not read-only and requires an authenticated principal." (화면에 표시)
+visibility 위반 거부   재현 못 함. 명령 5개 모두 visibility 에 app 이 있다 (T1 · T2 · T5 기본, T3 · T4 app). 화면이 부를 수 있는
+                       model 전용 도구가 없어 inspector 의 거부 경로를 이 예제로는 탈 수 없다 (inspector 쪽 거부는 tests/inspect-ui.test.ts 범위)
+```
+
+거부 후 체크박스가 체크된 채 남던 문제 = L2 에서 발견, 화면이 마지막 목록으로 되돌리도록 수정 (수정 후 브라우저 재확인은 하지 않음).
+
+eval CSP 위반 (F1) 처리:
+
+```text
+원인     @modelcontextprotocol/ext-apps/app-with-deps 에 번들된 zod 4 가 객체 스키마를 만들 때 (모듈 로드 시) JIT 가능 여부를
+         new Function("") 으로 검사한다. App 생성자가 zod jitless 를 켜지만 (allowUnsafeEval 없음) 스키마 생성보다 늦다.
+         try/catch 로 실패를 삼켜 동작은 같고, 브라우저가 securitypolicyviolation 1건을 낸다
+회피     commands/todos/_views/zod-jitless.ts = 첫 import 에서 globalThis.__zod_globalConfig = { jitless: true }.
+         zod 가 이 전역 객체를 그대로 쓴다. 번들에서 이 줄이 zod 전역 설정 초기화보다 앞에 있는지 e2e 가 확인
+결과     inspector CSP 탭 Violations (0). CSP 에 unsafe-eval 을 넣지 않는다
+10-apps  같은 원인 (같은 app-with-deps 번들, 회피 없음). 10-apps 는 수정하지 않았다
+```
+
+### L3 공식 MCP Inspector --app-info (결과: 로컬 통과, CI = verify.yml apps job)
+
+```bash
+npm run build
+npx -y @modelcontextprotocol/inspector@2.15.0 --cli --advertise-apps --method tools/list --app-info -- npm run --silent stdio
+```
+
+```text
+{"hasApp":false,"toolName":"execute"}
+{"hasApp":true,"toolName":"todos.add","resourceUri":"ui://todo/todos.add","resourceMimeType":"text/html;profile=mcp-app"}
+{"hasApp":true,"toolName":"todos.clear-done","resourceUri":"ui://todo/todos.clear-done","resourceMimeType":"text/html;profile=mcp-app"}
+{"hasApp":true,"toolName":"todos.list","resourceUri":"ui://todo/todos.list","resourceMimeType":"text/html;profile=mcp-app"}
+{"hasApp":false,"toolName":"todos.remove"}
+{"hasApp":false,"toolName":"todos.toggle"}
+```
+
+mext dev · mext start (stdio) 모두 같은 출력. `tools/call todos.list --app-info` = hasApp true · exit 0, `--advertise-apps` 없음 = tool_not_found (exit 5).
+
+### L4 ChatGPT 연결 (준비 메모, 미실행)
+
+주소 등록 · 연결은 사용자가 직접 한다. 이 저장소의 작업은 아래 준비까지.
+
+```text
+필요한 것
+  공개 HTTPS 터널   cloudflared · ngrok 등 → http://127.0.0.1:3311 (요청 기록 프록시) → 3310 (mext dev). 등록 주소 = https://<터널 호스트>/mcp
+  allowedHosts      TODO_ALLOWED_HOSTS=<터널 호스트>  (mext dev 를 띄우는 셸). 터널이 넘기는 Host 와 같아야 한다:
+                    403 "Forbidden: host <값> is not allowed." 또는 requests.ndjson 의 headers.host 로 확인
+  allowedOrigins    TODO_ALLOWED_ORIGINS=<출처>  요청에 Origin 이 있고 loopback 이 아닐 때만 필요 (서버 간 요청은 보통 Origin 없음, 미확인).
+                    403 "Forbidden: origin <값> is not allowed." 의 값을 넣는다
+  기록              TODO_LOG_DIR 의 requests.ndjson (capabilities · _meta · 프로토콜 판) · audit.ndjson (client · approval)
+```
+
+```text
+R1  인증 없는 공개 주소   데모 토큰은 공개 주소용이 아니다. 토큰 없이 등록하면 anonymous = todos.list 만 (추가 · 체크 · 승인 시나리오 불가).
+                          쓰기 시나리오에는 인증이 필요하다 (ChatGPT 의 인증 방식 = OAuth 등, 이 예제에 없음). 터널 주소를 아는 누구나 호출 가능 →
+                          실측이 끝나면 터널을 닫는다
+R2  프로토콜 판 미확인     ChatGPT 가 2026-07-28 (요청 _meta 의 clientCapabilities · MRTR) 인지 2025-11-25 (stateless HTTP) 인지 모른다.
+                          2025 HTTP = mext 가 MCP Apps 선언을 볼 수 없어 지원으로 간주 (§7), clear-done = INPUT_UNAVAILABLE.
+                          requests.ndjson 의 headers.mcp-protocol-version · meta 키로 확인
+```
+
+시나리오 4개 (체크리스트):
+
+```text
+[ ] S1 목록 화면 표시     "할 일 목록 보여줘" → todos.list 결과가 화면으로 그려진다
+                          확인: requests.ndjson resources/read ui://todo/todos.list · clientCapabilities 의 io.modelcontextprotocol/ui
+[ ] S2 화면 체크 반영     화면에서 체크 → todos.toggle (화면 전용) 이 서버에 오고 화면이 갱신된다. 모델 도구 목록에 toggle 이 보이는지도 기록
+                          확인: requests.ndjson tool todos.toggle · audit.ndjson outcome success · surface · client
+[ ] S3 agent 추가 반영    "우유 사기 추가해줘" → todos.add 결과가 목록 화면으로 그려진다 (이전 화면은 Refresh)
+                          확인: audit.ndjson todos.add (input.text = "[N chars]") · 새 화면의 목록
+[ ] S4 승인 경로          "완료한 항목 지워줘" (모델) · 화면 "Clear checked" (화면) 각각 → 호스트가 확인을 묻는지 · 결과
+                          확인: requests.ndjson response.resultType input_required · inputResponses 유무 · errorCode (INPUT_UNAVAILABLE ·
+                          APPROVAL_REQUIRED) · meta 의 dev.mext/approval, audit.ndjson approval { method, confirmed }
+```
