@@ -1,6 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
-import { Readable } from "node:stream"
 import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
 import { auditHidden } from "../audit.ts"
 import type { MextApp } from "../command.ts"
@@ -337,7 +336,7 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
     const request = new Request(requestUrl(req), {
       method: req.method ?? "GET",
       headers: nodeHeaders(req),
-      ...(hasBody ? { body: Readable.toWeb(req) as ReadableStream<Uint8Array>, duplex: "half" as const } : {}),
+      ...(hasBody ? { body: nodeBody(req), duplex: "half" as const } : {}),
       signal: controller.signal,
     })
     core
@@ -490,6 +489,42 @@ function statelessHeaders(source: Headers): Headers {
   const headers = new Headers(source)
   for (const name of DROPPED_HEADERS) headers.delete(name)
   return headers
+}
+
+/**
+ * IncomingMessage → 요청 본문 스트림 (backpressure = pause · resume).
+ * Readable.toWeb 대신 직접: Node 22 의 toWeb 스트림은 cancel (413 · 403 조기 거부) 뒤 남은 본문이 도착하면
+ * 닫힌 controller 에 enqueue 해 프로세스가 죽는다 (ERR_INVALID_STATE). cancel = 남은 본문 버림 (Node 기본 동작과 같음)
+ */
+function nodeBody(req: IncomingMessage): ReadableStream<Uint8Array> {
+  let done = false
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      req.on("data", (chunk: Buffer) => {
+        if (done) return
+        controller.enqueue(new Uint8Array(chunk))
+        if ((controller.desiredSize ?? 0) <= 0) req.pause()
+      })
+      req.once("end", () => {
+        if (done) return
+        done = true
+        controller.close()
+      })
+      req.once("error", (error) => {
+        if (done) return
+        done = true
+        controller.error(error)
+      })
+      req.pause()
+    },
+    pull() {
+      req.resume()
+    },
+    cancel() {
+      done = true
+      req.resume()
+    },
+  })
 }
 
 function nodeHeaders(req: IncomingMessage): Headers {
