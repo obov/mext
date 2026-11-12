@@ -1,5 +1,6 @@
-# main push = release-please 가 Release PR (버전 · packages/mext/CHANGELOG.md) 을 만들거나 갱신.
-# Release PR 병합 = v<version> 태그 · GitHub Release → publish job 이 검사 후 npm 배포.
+# main push = 검증 (verify.yml, ci.yml 과 같은 job) → release-please 가 Release PR (버전 · packages/mext/CHANGELOG.md) 을 만들거나 갱신.
+# Release PR 병합 = 검증 통과 후에만 v<version> 태그 · GitHub Release → publish job 이 npm 배포.
+# 검증 실패 = release-please 실행 없음 (태그 · Release 없음). Release PR 은 GITHUB_TOKEN 이 만들어 PR CI 가 돌지 않으므로 이 검증이 대신한다
 # 인증 = npm Trusted Publishing (OIDC). npmjs.com 의 @obov/mext 설정에 저장소 obov/mext · 이 파일 이름 (release.yml) 등록이 먼저
 name: release
 
@@ -15,7 +16,13 @@ concurrency:
 permissions: {}
 
 jobs:
+  verify:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml
+
   release-please:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write # 태그 · GitHub Release · Release PR 브랜치
@@ -39,8 +46,6 @@ jobs:
       id-token: write # Trusted Publishing
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # gnam verify = 커밋 history
 
       - uses: actions/setup-node@v4
         with:
@@ -50,16 +55,9 @@ jobs:
       # Trusted Publishing = npm >= 11.5.1 (Node 22 기본 npm 은 10)
       - run: npm install -g npm@^11.5.1
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
+      # 검사 (check · test:bun · gnam verify · pack smoke) = verify job 이 같은 커밋에서 통과
       - run: npm ci
-      # 예제 테스트의 로컬 bin (.mext/bin.js) 이 node_modules/@obov/mext/dist 를 import 한다. 새 checkout 에는 dist 가 없다
       - run: npm run build
-      - run: npx gnam verify
-      - run: npm run check
-      - run: npm run test:bun
 
       # --provenance 없음: npm provenance 는 공개 저장소에서만 생성된다 (obov/mext = private)
       - run: npm publish -w packages/mext --access public
