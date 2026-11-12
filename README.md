@@ -162,6 +162,8 @@ MYAPP_TOKEN=… · MYAPP_URL=…          # API key · 서버 URL 변경
 
 로컬 bin = `cli: { bin: "textcheck", local: true }`. `mext build` → `.mext/bin.js` 가 핸들러를 사용자 PC 에서 실행 (서버 · login 없음, `textcheck mcp serve` = stdio MCP). 도입 프로젝트 패키지 자체를 배포 (`bin` · `files: [".mext"]`). 예시: [examples/05-local-bin](examples/05-local-bin/README.md).
 
+코드로 CLI 조립 = 자기 bin 에서 `runLocalCommand(argv, {}, { prog, load: async () => ({ registry }) })` (반환 = exit code). mext run 과 같은 파서 · help · 출력 · 오류 · exit code · 결과 콘텐츠 저장 (`<PROG>_MEDIA_DIR`). invoke 를 직접 부르면 `saveContent(blocks, options)` 로 저장만. 사양: [specs/mext.md §5](specs/mext.md).
+
 ## 타입 client (`@obov/mext/client`)
 
 웹 앱 · 다른 서비스가 mext 서버의 명령어를 타입과 함께 호출한다. 브라우저 · Node · Bun 에서 같은 코드 (서버 코드 · Node 전용 모듈 없음). 사양: [specs/client.md](specs/client.md).

@@ -197,6 +197,11 @@ export type { ClientManifest, ClientManifestCommand } from "./client/manifest.ts
 export { runRemote } from "./client/runner.ts"
 export type { HelpSource, RemoteRunOptions } from "./client/runner.ts"
 export { runCli, SUBCOMMANDS } from "./cli/main.ts"
+// 코드로 CLI 조립 (spec §5): mext run (로컬) · 로컬 bin 과 같은 실행 코어 · 결과 콘텐츠 저장
+export { runLocalCommand } from "./cli/run.ts"
+export type { LocalRunLoaded, LocalRunSource } from "./cli/run.ts"
+export { saveContent } from "./cli/media.ts"
+export type { SaveContentOptions } from "./cli/media.ts"
 export type { CliSubcommand } from "./cli/main.ts"
 export type { CliIo, CliWriter } from "./cli/io.ts"
 export { analyzeInput, assertCliConvertible, cliBuildIssues, cliSpec, parseArgs, RESERVED_FLAGS, toKebab } from "./cli/args.ts"
