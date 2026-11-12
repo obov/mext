@@ -86,9 +86,10 @@ path            "/" 로 시작. 세그먼트 = kebab-case 또는 {name}. {name} 
 예약            /actions/** · /tasks/** · /openapi.json = 빌드 오류 (mext 가 쓴다)
 충돌            같은 버전 안 같은 메서드 + 같은 경로 모양 ({name} 이름만 다른 것 포함) = 빌드 오류
                 매칭 우선순위 = routes/ 와 같다 (앞 세그먼트부터 고정이 {name} 보다 우선, mext.md §12.4)
-기본 경로       http.path 가 있는 명령어도 POST <ver>/actions/<id> 로 호출된다 (타입 client 가 경로 표 없이 부르는 경로, §11)
+기본 경로       POST <ver>/actions/<id> = http.path 가 있는 명령어도 항상 열려 있다 (끌 수 없다). 타입 client 가 경로 표 없이 부르는 경로 (§11)
+                입력 = JSON 본문 전체 (path 변수 없음). 판정 · 응답 · 감사 = http.path 경로와 같다
+                GET 명령어도 POST 로 받는다 (readOnly 라 CSRF 규칙 §4.3 만 추가로 적용)
                 OpenAPI 에는 http.path 경로 하나만 싣고 기본 경로는 x-mext-action-path 로 표시 (§5)
-                미결: 기본 경로를 http.path 명령어에도 항상 열어 둘지 (닫으면 타입 client 가 경로 표를 가져야 한다)
 errors          CommandError code → 400 ~ 599. mext 예약 code 는 적을 수 없다 (빌드 오류). 적지 않은 code = §3.3 기본값
 버전별 경로     이전 버전의 경로가 다르면 변환 파일의 http 로 적는다 (§7). 없으면 다음 버전 경로
 ```
@@ -141,7 +142,8 @@ CommandError code    http.errors[code] > 422
 ```text
 새 예약 code     API_VERSION_RETIRED · REQUEST_REJECTED (mext.md §4 의 예약 목록에 추가. 이 이름의 CommandError = 생성 시 TypeError, §14)
 405 판정        그 주체에게 보이는 명령어 기준. 경로의 명령어가 전부 숨겨졌으면 405 가 아니라 404 (숨긴 명령어의 존재가 드러나지 않는다)
-미결            CommandError 기본 상태 422 (대안: 400 · 409). 입력 요청 · 미확인 승인의 428 (대안: 409 · 200 + 본문 구분)
+CommandError    기본 상태 422 (요청 형식은 맞고 도메인 규칙이 거부). 다른 상태 = http.errors 로 명령어마다
+428             입력 요청 (§4.4) · 미확인 승인 = 같은 요청에 헤더 (Mext-Approval · Mext-Input-Responses) 를 더해 다시 보내라는 뜻. 본문 키로 구분
 ```
 
 ### 3.4 처리기 · 장착
@@ -291,19 +293,11 @@ Mext-Input-Required: 1
 취소            요청 연결 종료 (JSON · SSE 모두) = ctx.signal abort (mext.md §6 과 같다)
 ```
 
-미결: 아래 task 최소안 채택 여부. 채택 전에는 HTTP API 의 task 명령어 = 항상 동기 실행 (진행률 keepalive 로 연결 유지).
-
 ```text
-요청            Prefer: respond-async + task 명령어 + state.store = 202 Accepted
-                  Location: {basePath}/<ver>/tasks/<taskId> · Preference-Applied: respond-async
-                  본문 { taskId, status: "working", pollIntervalMs, ttlMs }
-                조건이 하나라도 없으면 동기 실행 (MCP 와 같은 규칙, mext.md §12.6). 생성 시점 · 거부 = mext.md §12.6 과 같다 (승인 통과 후)
-GET    /<ver>/tasks/<taskId>         { taskId, status, statusMessage?, inputRequired?, result? }
-                                     result = 동기 응답이었다면의 { status, body } (completed). failed = TASK_LOST 같은 프로토콜 오류
-POST   /<ver>/tasks/<taskId>/input   본문 { "<키>": 답 } (tasks/update 와 같다). 204
-DELETE /<ver>/tasks/<taskId>         취소 (tasks/cancel 과 같다). 204
-저장            mext.md §12.6 의 store 그대로 (MCP task 와 같은 기록) + 생성 버전 apiVersion
-                taskId = 주체에 묶임 (다른 주체 = 404). 버전 변환 = 생성 버전 기준 down 체인 (조회한 경로 버전과 무관)
+task            HTTP API 의 task 명령어 (mext.md §12.6) = 항상 동기 실행. 오래 걸리면 SSE 진행률 (keepalive) 로 연결을 유지한다
+                Prefer: respond-async 는 무시한다 (Preference-Applied 없음). 분리 실행 (202 · /<ver>/tasks/*) = 보류 (§15 후속)
+                /<ver>/tasks/** 경로는 예약으로 남긴다 (§3.1. 나중에 추가해도 기존 경로와 충돌하지 않게)
+MCP task        변경 없음. 같은 명령어를 /mcp 로 부르면 지금처럼 tasks 확장 조건에 따라 task 로 실행
 ```
 
 ## 5. OpenAPI · 문서
@@ -315,7 +309,7 @@ DELETE /<ver>/tasks/<taskId>         취소 (tasks/cancel 과 같다). 204
                 retired 버전 = 410 (스냅샷은 저장소에 남는다, §8.1)
 operation       operationId = 명령어 ID · summary = description · tags = 네임스페이스 · deprecated (§6.2)
                 parameters = path 변수 · query (GET · DELETE) · requestBody = application/json (POST · PUT · PATCH)
-응답            200 = outputSchema (output 없음 = {} : 아무 JSON) · 202 = task 명령어 (§4.5 채택 시)
+응답            200 = outputSchema (output 없음 = {} : 아무 JSON). task 명령어도 200 (동기 실행, §4.5)
                 오류 = components 의 Error · InputRequired 참조. 공통 400 · 401 · 403 · 404 · 500,
                 428 = 승인 대상 · ctx.ask 를 쓸 수 있는 명령어 (판정 불가 = 전부), http.errors 의 상태 (code enum)
 보안            securitySchemes = bearer (http · bearer, auth 설정이 있을 때) · cookie (api.openapi.cookie = 쿠키 이름) ·
@@ -327,8 +321,8 @@ operation       operationId = 명령어 ID · summary = description · tags = �
                 authorize · needsApproval 조건식 = 함수라 문서에 없다 (x-mext-approval "conditional" 만)
 결정성          같은 입력 = 같은 바이트 (키 · 경로 순서 고정). mext build = .mext/openapi/<ver>.json, mext start 는 그 파일을 그대로 제공
                 계약 해시 = 문서 바이트의 sha256 (Mext-Contract 헤더 · 생성 스키마, §11)
-공개 범위       api.openapi.access = "public" | "auth". auth = anonymous 거부 (401). openapi.json · docs 같은 판정
-                미결: 기본값 (제안 "public": 문서 = 이미 expose 로 거른 명령어만)
+공개 범위       api.openapi.access = "public" (기본) | "auth". auth = anonymous 거부 (401). openapi.json · docs 같은 판정
+                기본 public 근거 = 문서는 이미 expose 로 거른 명령어만 싣고, authorize · 조건식은 문서에 없다
 ```
 
 ```text
@@ -357,7 +351,7 @@ api: {
 ```
 
 ```text
-이름            v<N> (N = 1 이상 정수). 순서 = N. 미결: 날짜형 버전 (2026-11-01) 지원 여부 (제안: v<N> 만)
+이름            v<N> (N = 1 이상 정수) 만. 순서 = N. 날짜형 (2026-11-01) · 그 외 이름 = 설정 오류
 current         정확히 1개 = 가장 큰 N. current 보다 큰 버전 없음 (설정 오류)
 deprecated      동작 그대로 + 모든 응답에 헤더. deprecatedAt (YYYY-MM-DD) 필수, sunset 선택
                   Deprecation: @<deprecatedAt epoch 초>   (RFC 9745)
@@ -647,7 +641,7 @@ const user = await client.call("users.get", { id: "usr_1" })   // v1 입력 · v
 ```text
 모드            version 있음 = HTTP 모드. 없음 = 지금 그대로 MCP 모드 (url = /mcp, client.md)
 호출            POST {url}/<version>/actions/<id> (경로 표 불필요, §3.1). 헤더 Mext-Request: 1 · Mext-Client (clientInfo) · Content-Type
-                onProgress 있음 = Accept: text/event-stream (§4.5) · Prefer: respond-async (task, §4.5 채택 시)
+                onProgress 있음 = Accept: text/event-stream (§4.5). task 명령어도 동기 응답 (onTask 는 호출되지 않는다)
                 confirmed: true = Mext-Approval: confirmed + kind confirm 입력 요청 자동 승인 (client.md §2.2 와 같은 의미)
 결과 · 오류     성공 본문 = 반환값. 오류 본문 error → CallError (code · details · body · status). 410 = CallError API_VERSION_RETIRED
 입력 요청       428 inputRequired → onInput (client.md §2.2 와 같은 InputRequestInfo · InputAnswer) → 재시도 (상한 8 라운드)
@@ -708,7 +702,7 @@ interface ActionSnapshot<I, O> {
 스냅샷              불변 객체. 바뀔 때만 새 객체 (useSyncExternalStore 호환). subscribe 반환 = 해제 함수
 미리 확인           manifest 의 requiresConfirmation 으로 확인 창을 먼저 띄우려면 run(input, { confirmed: true }) (사람이 "예" 를 누른 뒤만)
 표시용              상태 = 화면 표시용. 권한 · 승인 판정은 서버 (expose · authorize · approval). needsApproval 은 서버 응답으로만 들어간다
-미결                needsInput 상태 추가 (요청 목록: idle · running · needsApproval · error · done). form · url 입력 요청을 표현할 곳이 없어 추가 제안
+needsInput          form · url 입력 요청 (ctx.ask input · url). confirm 입력 요청 = needsApproval (via "ask")
 ```
 
 ```tsx
@@ -770,3 +764,5 @@ routes/         api 를 켤 때만: {basePath}/v<N>/** · {basePath}/openapi.jso
 예약 실행 · 웹훅 트리거 (O3). 명령어를 시간 (cron) 이나 외부 이벤트 (웹훅) 로 부르는 어댑터. 새 실행 경로 없이 invoke 를 지나고, 주체 = 설정의 서비스 주체 (actor service), 표면 = `schedule` · `webhook`. 웹훅은 routes/ 의 서명 검증을 mext 가 대신하지 않고 `verify(request)` 함수를 설정으로 받는다. 승인 (needsApproval) 이 필요한 명령어는 사람 행위자가 없어 실행할 수 없다 (human_required). 이 문서 범위 밖.
 
 다른 SDK 의 tool 로 내보내기 (O4). 명령어를 Vercel AI SDK · OpenAI Agents SDK 등의 tool 정의 (이름 · 설명 · JSON Schema · execute) 로 바꾸는 얇은 함수 (`toTools(client)`). execute 는 타입 client 호출 (MCP 또는 HTTP 모드) 이라 권한 · 승인 · 감사는 서버 그대로이고, 이름 · 입력 규칙은 §8.4 를 따른다. 이 문서 범위 밖.
+
+HTTP task 분리 실행. 보류된 최소안: `Prefer: respond-async` + task 명령어 + state.store = 202 Accepted (Location `{basePath}/<ver>/tasks/<taskId>`, 본문 `{ taskId, status, pollIntervalMs, ttlMs }`), `GET /<ver>/tasks/<taskId>` 조회 · `POST …/input` 답 · `DELETE` 취소. 저장 · 주체 묶임 · 생성 시점은 MCP task (mext.md §12.6) 그대로, 버전 변환은 생성 버전 기준 down 체인. 채택 전까지 HTTP API 의 task 명령어는 동기 실행이고 `/<ver>/tasks/**` 경로는 예약만 한다 (§4.5).
