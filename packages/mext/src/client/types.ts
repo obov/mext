@@ -105,6 +105,28 @@ export interface ClientOptions {
   tools?: ToolExposure
   /** 기본 = 전역 fetch */
   fetch?: typeof fetch
+  /**
+   * HTTP API 버전 (specs/http.md §11). 있으면 HTTP 모드: url = HTTP API 기준 (basePath 까지), POST {url}/<version>/actions/<id>.
+   * 없음 = MCP 모드 (url = MCP 엔드포인트)
+   */
+  version?: string
+  /** 런타임 검사용 JSON Schema (mext.schemas.gen.ts 의 schemas, specs/http.md §10). 없음 = 검사 없음 */
+  schemas?: ClientSchemas
+  /** 런타임 검사 범위. 기본 = 개발 "both" · 운영 "input" (개발 = process.env.NODE_ENV !== "production") */
+  validate?: "input" | "output" | "both" | false
+}
+
+/** mext.schemas.gen.ts 의 schemas (as const 그대로 받는다) */
+export interface ClientSchemas {
+  readonly manifestHash?: string
+  readonly commands?: { readonly [id: string]: CommandSchemas }
+  readonly versions?: { readonly [version: string]: { readonly contract?: string; readonly commands: { readonly [id: string]: CommandSchemas } } }
+}
+
+/** 명령어 하나의 input · output JSON Schema (output 없음 = 검사하지 않는다) */
+export interface CommandSchemas {
+  readonly input?: unknown
+  readonly output?: unknown
 }
 
 export interface RequestOptions {

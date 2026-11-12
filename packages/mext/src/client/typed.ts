@@ -20,8 +20,10 @@ import {
   type RemoteTool,
 } from "../remote/client.ts"
 import { VERSION } from "../version-constant.ts"
+import { createHttpMode } from "./http.ts"
 import { manifestFromTools, manifestHelp } from "./manifest.ts"
 import { awaitTask, isTaskResult, RemoteTaskError } from "./task.ts"
+import { missingFields, validateValue } from "./validate.ts"
 import type {
   AnyCommands,
   CallArgs,
@@ -30,6 +32,7 @@ import type {
   CommandInfo,
   CommandList,
   CommandMap,
+  CommandSchemas,
   CommandSummary,
   InputAnswer,
   InputRequestInfo,
@@ -94,8 +97,10 @@ export function isCallError<Code extends string = string>(error: unknown, code?:
 }
 
 export interface MextClient<C extends CommandMap<C> = AnyCommands> {
-  /** MCP 엔드포인트 */
+  /** MCP 엔드포인트 (HTTP 모드 = HTTP API 기준) */
   readonly url: string
+  /** HTTP 모드의 API 버전. MCP 모드 = undefined */
+  readonly version: string | undefined
   /** 명령어 호출. 성공 = 핸들러 반환값. 실패 = CallError (취소 = signal.reason) */
   call<K extends keyof C & string>(id: K, ...args: CallArgs<C[K]["input"]>): Promise<C[K]["output"]>
   /** call 과 같고 CallError 를 던지지 않는다 (취소 · 호출 코드 콜백의 예외는 던진다) */
@@ -104,13 +109,13 @@ export interface MextClient<C extends CommandMap<C> = AnyCommands> {
   commands(options?: RequestOptions): Promise<CommandList>
   /** 명령어 하나 (ID · 별칭) 의 스키마 · 메타데이터. 없음 = CallError UNKNOWN_COMMAND */
   describe(id: string, options?: RequestOptions): Promise<CommandInfo>
-  /** 서버 help 그대로 (target 없음 = 루트). command 노출 = tools/list 로 만든 같은 모양 */
+  /** 서버 help 그대로 (target 없음 = 루트). command 노출 = tools/list 로 만든 같은 모양. HTTP 모드 = TypeError */
   help(target?: string, options?: RequestOptions): Promise<Help>
-  /** 노출 방식 · manifestHash · serverInfo */
+  /** 노출 방식 · manifestHash · serverInfo. HTTP 모드 = TypeError */
   server(options?: RequestOptions): Promise<ServerInfo>
-  /** 이미 만든 task 의 조회 · 대기 · 취소 */
+  /** 이미 만든 task 의 조회 · 대기 · 취소. HTTP 모드 = TypeError (task 명령어도 동기 응답) */
   task(taskId: string): TaskHandle
-  /** 자원 갱신 알림 구독 (subscriptions/listen). 서버 ack 후 resolve. ack 전 실패 = CallError (취소 = signal.reason) */
+  /** 자원 갱신 알림 구독 (subscriptions/listen). 서버 ack 후 resolve. ack 전 실패 = CallError (취소 = signal.reason). HTTP 모드 = TypeError */
   subscribe(uris: readonly string[], options?: SubscribeOptions): Promise<Subscription>
   /** 목록 · 스키마 · 노출 방식 캐시 비움 */
   refresh(): void
@@ -132,6 +137,80 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
       return baseFetch(input, { ...init, headers })
     }) as typeof fetch,
   })
+
+  /* 런타임 검사 · 개발 모드 경고 (specs/http.md §11) */
+  const dev = isDevelopment()
+  const validate = options.validate ?? (dev ? "both" : "input")
+  const warned = new Set<string>()
+  const warn = (key: string, message: string): void => {
+    if (!dev || warned.has(key)) return
+    warned.add(key)
+    console.warn(message)
+  }
+  const version = options.version
+  const schemasOf = (id: string): CommandSchemas | undefined =>
+    version !== undefined ? options.schemas?.versions?.[version]?.commands[id] : options.schemas?.commands?.[id]
+  const checkInput = (id: string, input: Record<string, unknown>): void => {
+    if (validate !== "input" && validate !== "both") return
+    const schema = schemasOf(id)?.input
+    if (schema === undefined) return
+    const issues = validateValue(schema, input)
+    if (issues.length === 0) return
+    const missing = missingFields(issues)
+    const summary = missing.length > 0 ? `missing required: ${missing.join(", ")}` : issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message)).join("; ")
+    throw new CallError(
+      { code: "INVALID_ARGUMENT", message: `Invalid arguments for ${id}: ${summary}`, command: id, missing_fields: missing, issues, expected_schema: schema, examples: [], source: "client" },
+      id,
+    )
+  }
+  const checkOutput = (id: string, value: unknown): void => {
+    if (validate !== "output" && validate !== "both") return
+    const schema = schemasOf(id)?.output
+    if (schema === undefined) return
+    const issues = validateValue(schema, value)
+    if (issues.length === 0) return
+    throw new CallError(
+      {
+        code: "RESPONSE_MISMATCH",
+        message: `${id}: the response does not match the generated output schema (regenerate with mext types, or check the deployed server).`,
+        command: id,
+        issues,
+        source: "client",
+      },
+      id,
+    )
+  }
+  /** 생성 파일 · 서버 불일치 (MCP = manifestHash, HTTP = Mext-Contract) = 개발 모드 경고 1회 */
+  const compare = (kind: "manifestHash" | "contract", got: string | undefined): void => {
+    const expected = kind === "contract" ? options.schemas?.versions?.[version ?? ""]?.contract : options.schemas?.manifestHash
+    if (got === undefined || expected === undefined || got === expected) return
+    warn(
+      kind,
+      kind === "contract"
+        ? `mext: the server's ${version} contract differs from the generated schemas. Regenerate with mext types, or check which server version is deployed.`
+        : "mext: the server's manifestHash differs from the generated schemas. Regenerate with mext types, or check which server version is deployed (servers using expose send a per-caller manifestHash).",
+    )
+  }
+  const http =
+    version === undefined
+      ? undefined
+      : createHttpMode({
+          url: options.url,
+          version,
+          fetch: (async (input, init) => {
+            const extra = typeof headersOf === "function" ? await headersOf() : headersOf
+            if (!extra) return baseFetch(input, init)
+            const headers = new Headers(init?.headers)
+            for (const [name, value] of Object.entries(extra)) headers.set(name, value)
+            return baseFetch(input, { ...init, headers })
+          }) as typeof fetch,
+          ...(tokenOf !== undefined ? { token: typeof tokenOf === "function" ? tokenOf : () => tokenOf } : {}),
+          clientInfo: options.clientInfo ?? { name: "mext-client", version: VERSION },
+          warn,
+        })
+  const mcpOnly = (method: string): never => {
+    throw new TypeError(`client.${method}() is MCP mode only. This client uses the HTTP API (version ${version}); create a client without version for it.`)
+  }
 
   /* 캐시 (메모리). manifestHash 가 바뀐 것을 보면 비운다 */
   let server: Promise<ServerInfo> | undefined
@@ -268,6 +347,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
 
   const finish = (result: CallToolResult, command: string, o: CallOptions = {}): unknown => {
     observe(metaHash(result))
+    compare("manifestHash", metaHash(result))
     if (result.isError === true) throw toolError(result, command)
     // 결과 콘텐츠 (mext.md §4): 값 text 외 블록 (image · audio · resource_link) = onContent
     const blocks = (result.content ?? []).filter((c): c is ContentBlock => isRecord(c) && c.type !== "text")
@@ -305,6 +385,24 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
   }
 
   const run = async (id: string, input: Record<string, unknown>, o: CallOptions): Promise<unknown> => {
+    checkInput(id, input)
+    if (http) {
+      let reply: Awaited<ReturnType<typeof http.call>>
+      try {
+        reply = await http.call(id, input, o)
+      } catch (error) {
+        throw normalize(error, id, o.signal)
+      }
+      compare("contract", reply.contract)
+      checkOutput(id, reply.value)
+      return reply.value
+    }
+    const value = await runMcp(id, input, o)
+    checkOutput(id, value)
+    return value
+  }
+
+  const runMcp = async (id: string, input: Record<string, unknown>, o: CallOptions): Promise<unknown> => {
     try {
       const { tool, args } = await target(id, input, o)
       const callOptions: CallToolOptions = { ...sig(o), onInputRequired: inputHandler(id, o) }
@@ -418,6 +516,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
 
   return {
     url: options.url,
+    version,
     call: call as MextClient<C>["call"],
     safeCall: (async (id: string, input?: unknown, o?: CallOptions) => {
       try {
@@ -427,13 +526,16 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
         throw error
       }
     }) as MextClient<C>["safeCall"],
-    commands: (o = {}) => guarded("", o, () => commands(o)),
-    describe: (id, o = {}) => guarded(id, o, () => describe(id, o)),
-    help: (t = "", o = {}) => guarded(t, o, () => help(t.trim(), o)),
-    server: (o = {}) => guarded("", o, () => serverInfo(o)),
-    task: taskHandle,
-    subscribe: (uris, o = {}) => subscribe(uris, o),
-    refresh,
+    commands: (o = {}) => guarded("", o, () => (http ? http.commands(o) : commands(o))),
+    describe: (id, o = {}) => guarded(id, o, () => (http ? http.describe(id, o) : describe(id, o))),
+    help: (t = "", o = {}) => (http ? mcpOnly("help") : guarded(t, o, () => help(t.trim(), o))),
+    server: (o = {}) => (http ? mcpOnly("server") : guarded("", o, () => serverInfo(o))),
+    task: (taskId) => (http ? mcpOnly("task") : taskHandle(taskId)),
+    subscribe: (uris, o = {}) => (http ? mcpOnly("subscribe") : subscribe(uris, o)),
+    refresh: () => {
+      refresh()
+      http?.refresh()
+    },
   }
 }
 
@@ -597,6 +699,15 @@ function withToolMeta(value: Help, tools: readonly RemoteTool[]): Help {
 const SUMMARY_EXTRA_KEYS: readonly string[] = ["needsApproval"]
 
 const NEVER: AbortSignal = new AbortController().signal
+
+/** 개발 모드 = process.env.NODE_ENV !== "production" (번들러가 치환). process 없음 = 운영 */
+function isDevelopment(): boolean {
+  try {
+    return process.env.NODE_ENV !== "production"
+  } catch {
+    return false
+  }
+}
 
 function sig(o: RequestOptions): { signal?: AbortSignal } {
   return o.signal ? { signal: o.signal } : {}

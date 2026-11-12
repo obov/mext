@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: §11 ~ §12 (client HTTP 모드 · 런타임 검사 · UI 코어). 구현: §2 ~ §10 · §13.
+미구현: §12 (UI 코어). 구현: §2 ~ §11 · §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -706,9 +706,12 @@ const user = await client.call("users.get", { id: "usr_1" })   // v1 입력 · v
                 onProgress 있음 = Accept: text/event-stream (§4.5). task 명령어도 동기 응답 (onTask 는 호출되지 않는다)
                 confirmed: true = Mext-Approval: confirmed + kind confirm 입력 요청 자동 승인 (client.md §2.2 와 같은 의미)
 결과 · 오류     성공 본문 = 반환값. 오류 본문 error → CallError (code · details · body · status). 410 = CallError API_VERSION_RETIRED
+                오류 본문 없는 응답 = REMOTE_ERROR (status). 입력 요청 상한 초과 = REMOTE_ERROR
 입력 요청       428 inputRequired → onInput (client.md §2.2 와 같은 InputRequestInfo · InputAnswer) → 재시도 (상한 8 라운드)
 deprecated      응답의 Deprecation · Sunset 헤더 = 개발 모드 console.warn 1회 (버전 · 명령어별)
 목록 · 스키마   commands() · describe() = {url}/<version>/openapi.json 1회 조회로 만든다 (MCP 모드와 같은 반환 모양). help() = MCP 모드 전용
+                inputSchema = 경로 변수 · query · 본문 합침. 별칭 · positional · examples = 빈 목록 (OpenAPI 에 없음). refresh() = 문서 캐시 비움
+MCP 모드 전용   help · server · task · subscribe = HTTP 모드에서 TypeError
 쿠키            same-origin fetch 기본값 (credentials "same-origin") 그대로. token · headers 옵션도 지금처럼 쓸 수 있다
 콘텐츠          onContent 가 있으면 Mext-Content: blocks 를 싣고 content 를 onContent 로 (MCP 모드와 같은 블록, §3.3). 반환 = 값
 subscribe       MCP 모드 전용 (client.md §2.4 = subscriptions/listen). HTTP 모드 client.subscribe = TypeError (호출 코드 버그)
@@ -719,14 +722,18 @@ subscribe       MCP 모드 전용 (client.md §2.4 = subscriptions/listen). HTTP
 
 ```text
 validate        "input" | "output" | "both" | false. MCP · HTTP 모드 공통
-기본값          개발 = "both", 운영 = "input". 개발 판정 = globalThis.process?.env?.NODE_ENV !== "production" (번들러가 치환). process 없음 = 운영
+기본값          개발 = "both", 운영 = "input". 개발 판정 = process.env.NODE_ENV !== "production" (번들러가 치환하는 리터럴 그대로, try 안).
+                process 없음 = 운영. 개발 모드 경고도 같은 판정
 schemas 없음    검사 없음 (validate 무시). 스키마를 서버에서 받아 오지 않는다 (왕복 · 지연 없음) → 지금 동작과 같다
 입력 검사       보내기 전. 실패 = CallError INVALID_ARGUMENT (서버와 같은 details 모양 + details.source "client"). 요청을 보내지 않는다
+                details = missing_fields · issues [{ path, code, message }] · expected_schema · examples [] · source. 필수 누락 = code invalid_type · message "Required"
+                스키마 = HTTP 모드 schemas.versions[version].commands[id], MCP 모드 schemas.commands[id] (별칭 ID = 검사 없음)
                 통과해도 서버가 다시 검사한다 (최종 판정 = 서버). 목적 = 왕복 줄이기 · 폼 오류 표시
 출력 검사       받은 뒤. 서버는 output 스키마를 선언한 명령어만 검사한다 (mext.md §12.2). 클라이언트는 생성 스키마로 다시 검사
                 실패 = CallError RESPONSE_MISMATCH (client code, details.issues). 원인 = 서버 · 생성 파일 불일치 (재생성 누락 · 배포 순서)
                 output 스키마 없는 명령어 = 검사 없음
 검사기          @obov/mext/client 내장 JSON Schema 부분 검사기 (의존성 없음). 지원 = §8.2 판정 대상 키워드 + format (email · uuid · date-time · uri)
+                문자열 길이 = UTF-16 (Zod 와 같은 판정). 추가 키 = 그 키 경로의 unrecognized_keys
                 모르는 키워드 = 통과 (서버가 최종). eval · new Function 없음 (CSP)
 불일치 경고     HTTP 모드 = 응답 Mext-Contract ≠ schemas.versions[version].contract, MCP 모드 = 응답 manifestHash ≠ schemas.manifestHash
                 → 개발 모드 console.warn 1회 ("mext types 재생성 · 배포 확인"). 호출 결과는 바꾸지 않는다
