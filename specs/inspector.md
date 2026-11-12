@@ -72,6 +72,7 @@ mext inspect call [플래그] <id> [입력]  호출. 입력 = mext run 과 같�
 mext inspect run [<시나리오...>]        시나리오 실행 (§4). 경로 생략 = inspect/scenarios. --bail · --agent <모듈> (§7)
 mext inspect profiles                   프로필 목록 (이름 · 설명 · 토큰 환경변수 이름과 설정 여부 · 헤더 이름). 값은 출력하지 않는다
 mext inspect mcp-config                 에이전트 (Happy 봇) 가 이 서버를 MCP 서버로 쓰게 하는 설정 스니펫을 출력 (§7.1 전제). 파일을 쓰지 않는다
+mext inspect app [<id>]                 MCP Apps 화면 명령어 점검 (브라우저 없음). --strict. 사양 = specs/apps.md §10.7
 ```
 
 ```text

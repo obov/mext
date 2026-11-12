@@ -61,6 +61,15 @@ MEXT_TOKEN=demo-host-token npm run mext -- run --url http://127.0.0.1:3300/mcp r
 
 저장소는 프로세스 메모리 (data.ts). 로컬 `mext run refunds approve` 는 자기 프로세스의 저장소를 본다 (서버의 요청은 원격 CLI 로 승인).
 
+## mext inspect app 로 확인
+
+```bash
+MEXT_TOKEN=demo-host-token npm run mext -- inspect app --url http://127.0.0.1:3300/mcp --strict
+# sales.report = resourceUri · visibility · resource (mimeType · 크기) · _meta.ui. App-only: refunds.request
+```
+
+브라우저 없이 화면 명령어마다 UI 자원을 read 해서 mimeType · URI · csp 를 본다. 오류 = exit 1, `--strict` = 경고도 exit 1.
+
 ## 공식 MCP Inspector 로 확인
 
 ```bash
