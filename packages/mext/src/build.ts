@@ -20,7 +20,8 @@ import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
-import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri } from "./ui.ts"
+import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri, uiViewFile } from "./ui.ts"
+import { bundleUiViews } from "./ui-bundle.ts"
 import { mextVersion } from "./version.ts"
 
 /** mext build 산출 폴더 (도입 프로젝트 루트 기준) */
@@ -47,6 +48,8 @@ export interface RolldownOutputItem {
   code?: string
   isEntry?: boolean
   name?: string
+  /** chunk 에 든 모듈 (실행 순서). 화면 번들의 CSS 순서 · 감시 대상 */
+  moduleIds?: readonly string[]
 }
 
 export interface BuildOptions {
@@ -65,9 +68,10 @@ export interface BuildWarning {
    * UNDECLARED_DEPENDENCY = 외부로 남긴 패키지가 package.json dependencies · peerDependencies · optionalDependencies 에 없음.
    * LOCAL_BIN_UNDECLARED = cli.local 인데 package.json bin["<bin>"] 이 .mext/bin.js 가 아님.
    * RETIRED_VERSION_FILES = retired 버전의 변환 파일 폴더 (쓰지 않는다, specs/http.md §7).
-   * UI_APPROVAL = 화면에서 부를 수 있는 ui 명령어에 승인 (specs/apps.md §8)
+   * UI_APPROVAL = 화면에서 부를 수 있는 ui 명령어에 승인 (specs/apps.md §8).
+   * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9)
    */
-  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES" | "UI_APPROVAL"
+  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES" | "UI_APPROVAL" | "UI_EXTERNAL_URL"
   message: string
 }
 
@@ -90,8 +94,9 @@ export interface BuildResult {
 export class RolldownUnavailableError extends Error {
   readonly installCommand: string
 
-  constructor(installCommand: string, cause?: unknown) {
-    super(`mext build requires rolldown (optional peer dependency of @obov/mext). Install it: ${installCommand}`, { cause })
+  /** requirer = 메시지 주어 (기본 mext build. mext dev · mext serve = ui.entry 화면 번들, specs/apps.md §9) */
+  constructor(installCommand: string, cause?: unknown, requirer = "mext build") {
+    super(`${requirer} requires rolldown (optional peer dependency of @obov/mext). Install it: ${installCommand}`, { cause })
     this.name = "RolldownUnavailableError"
     this.installCommand = installCommand
   }
@@ -112,10 +117,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   if (up === "" || (!up.startsWith("..") && !isAbsolute(up))) {
     throw new Error(`mext build: outDir must not be the project directory or its parent (${outDir})`)
   }
-  const rolldown = await (options.importRolldown ?? importRolldown)().catch((error: unknown) => {
-    if (isModuleNotFound(error, "rolldown")) throw new RolldownUnavailableError(installCommand(cwd), error)
-    throw error
-  })
+  const rolldown = await requireRolldown(cwd, "mext build", options.importRolldown)
 
   const config = await loadConfig(cwd)
   const commandsDir = resolveCommandsDir(cwd, config)
@@ -134,6 +136,15 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const versionsDir = api ? resolve(cwd, api.versionsDir) : undefined
   const versionScan = api ? await collectVersionFiles(versionsDir!, registry, api) : undefined
   const http = httpPaths(registry, api, routes.routes, versionScan?.entries ?? [])
+  const uiOptions = {
+    commandsDir,
+    cwd,
+    tools: config.tools,
+    serverName: config.mcp?.name,
+    resourceUris: resourceEntries(resources).map((r) => r.uri),
+  }
+  // 화면 번들 (specs/apps.md §9): 검사 단계에서. 번들 실패 = INVALID_UI (다른 issue 와 함께 한 번에)
+  const views = await bundleUiViews(registry, { ...uiOptions, rolldown })
   const issues = [
     ...scanned.issues,
     ...registryIssues,
@@ -146,14 +157,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...routes.issues,
     ...(versionScan?.issues ?? []),
     ...http.issues,
-    // MCP Apps 화면 (specs/apps.md §3 · §4 · §5): entry 파일 · 예약 접두 · dispatcher 이름
-    ...uiProjectIssues(registry, {
-      commandsDir,
-      cwd,
-      tools: config.tools,
-      serverName: config.mcp?.name,
-      resourceUris: resourceEntries(resources).map((r) => r.uri),
-    }),
+    // MCP Apps 화면 (specs/apps.md §3 · §4 · §5 · §9): entry 파일 · 예약 접두 · dispatcher 이름 · 번들
+    ...uiProjectIssues(registry, uiOptions),
+    ...views.issues,
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
 
@@ -206,6 +212,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const warnings: BuildWarning[] = [
     ...(versionScan?.warnings ?? []).map((message) => ({ code: "RETIRED_VERSION_FILES" as const, message })),
     ...uiApprovalWarnings(registry).map((message) => ({ code: "UI_APPROVAL" as const, message })),
+    ...views.warnings.map((message) => ({ code: "UI_EXTERNAL_URL" as const, message })),
   ]
   /** 외부 패키지 이름 → 처음 import 한 파일 */
   const externals = new Map<string, string | undefined>()
@@ -280,7 +287,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
         module: moduleOf.get(c.id)!,
         ...(expose ? { expose: { ...expose } as Record<string, boolean> } : {}),
         ...(httpMeta !== undefined ? { http: httpMeta === false ? false : structuredClone(httpMeta) } : {}),
-        ...(ui !== undefined ? { ui: manifestUi(ui, uiUri(config.mcp?.name, c.id)) } : {}),
+        ...(ui !== undefined
+          ? { ui: manifestUi(ui, uiUri(config.mcp?.name, c.id), views.bundles.has(c.id) ? uiViewFile(registered!.file!) : undefined) }
+          : {}),
       }
     }),
     ...(resourceList.length > 0
@@ -332,6 +341,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     "server.js": SERVER_JS,
     "handler.js": HANDLER_JS,
   }
+  // 화면 (specs/apps.md §9): .mext/ui/<명령어 경로>.html. mext start 가 manifest ui.file 로 읽는다
+  for (const [id, bundle] of views.bundles) generated[uiViewFile(registry.commands.get(id)!.file!)] = bundle.html
   // OpenAPI (specs/http.md §5): 활성 버전마다 .mext/openapi/<ver>.json. mext start 가 그대로 제공
   if (api) {
     for (const doc of openApiDocuments(registry, api, http.table!, openApiContext(cwd, config, api)).values()) {
@@ -447,6 +458,14 @@ import { createFetchHandler } from "${START_ENTRY}"
 
 export default createFetchHandler(new URL(".", import.meta.url))
 `
+
+/** rolldown (선택 peer) 로드. 없음 = RolldownUnavailableError (프로젝트 패키지 관리자의 설치 명령) */
+export async function requireRolldown(cwd: string, requirer = "mext build", load: () => Promise<RolldownModule> = importRolldown): Promise<RolldownModule> {
+  return load().catch((error: unknown) => {
+    if (isModuleNotFound(error, "rolldown")) throw new RolldownUnavailableError(installCommand(cwd), error, requirer)
+    throw error
+  })
+}
 
 async function importRolldown(): Promise<RolldownModule> {
   // 문자열 변수: 타입 검사 · 번들러가 선택 peer 를 정적 의존으로 취급하지 않게

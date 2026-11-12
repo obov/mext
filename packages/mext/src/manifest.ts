@@ -112,12 +112,14 @@ export interface BuildManifestCommand extends ManifestCommand {
   ui?: BuildManifestUi
 }
 
-/** .mext/manifest.json 의 commands[].ui. entry 가 있으면 uri (UI 자원) 와 entry (명령어 파일 기준 원래 경로) */
+/** .mext/manifest.json 의 commands[].ui. entry 가 있으면 uri (UI 자원) · entry (명령어 파일 기준 원래 경로) · file (번들 HTML) */
 export interface BuildManifestUi extends Omit<CommandUi, "entry"> {
   /** ui://<mcp.name>/<명령어 ID>. entry 가 있을 때만 */
   uri?: string
   /** 선언한 entry (명령어 파일 기준). 참고용 */
   entry?: string
+  /** 번들 HTML (.mext 기준, ui/<명령어 경로>.html). mext start 가 읽는다 (specs/apps.md §9) */
+  file?: string
 }
 
 /** mext build 의 .mext/manifest.json 자원: 자원 메타데이터 + 번들 모듈 경로 */

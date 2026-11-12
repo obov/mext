@@ -196,6 +196,7 @@ export default defineCommand({ description: "Ping", input: z.object({}), readOnl
     assert.deepEqual(byId["sales.report"]!.ui, {
       uri: "ui://shop/sales.report",
       entry: "./_report/view.html",
+      file: "ui/sales/report.html",
       csp: { connectDomains: ["https://api.example.com"] },
       prefersBorder: true,
     })

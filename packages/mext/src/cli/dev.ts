@@ -1,8 +1,8 @@
 import { fork, type ChildProcess } from "node:child_process"
-import { existsSync, watch, type FSWatcher } from "node:fs"
+import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs"
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
-import { basename, dirname, extname, relative, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { Writable } from "node:stream"
 import { fileURLToPath } from "node:url"
 import {
@@ -20,7 +20,9 @@ import { redirectStdout, serveMcpStdio } from "../mcp/stdio.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRegistry } from "../scan.ts"
-import { assertUiProject, uiProjectOptions } from "../ui.ts"
+import { requireRolldown } from "../build.ts"
+import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
+import { sourceUiViews } from "../ui-bundle.ts"
 import { createDevAuditHub, newAuditToken, type DevAuditHub } from "./dev-audit.ts"
 import { acquireDevLock, releaseDevLock, updateDevLock, type DevLock } from "./dev-lock.ts"
 import type { DevChildMessage, DevParentMessage } from "./dev-server.ts"
@@ -108,10 +110,18 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
     // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 로드 오류
-    assertUiProject(registry, uiProjectOptions(io.cwd, resolveCommandsDir(io.cwd, config), config, registry))
+    const uiOptions = uiProjectOptions(io.cwd, resolveCommandsDir(io.cwd, config), config, registry)
+    assertUiProject(registry, uiOptions)
+    // 화면 번들 (§9): mext serve = 시작 시 1회 (실패 = 시작 실패), mext dev = 첫 요청에서 (감시 없음)
+    const views = await sourceUiViews(registry, {
+      ...uiOptions,
+      mode: prog === DEV_PROG ? "lazy" : "eager",
+      importRolldown: () => requireRolldown(io.cwd, prog),
+      warn: (line) => void io.stderr.write(`${prog}: ${line}\n`),
+    })
     const principal = await resolveLocalPrincipal(config, "stdio")
     const server = serveMcpStdio({
-      registry,
+      registry: withViews(registry, views),
       instrumentation,
       principal,
       ...(config.app ? { app: config.app } : {}),
@@ -241,6 +251,8 @@ class DevSupervisor {
   private seq = 0
   private closing = false
   private watchers = new Map<string, FSWatcher>()
+  /** 화면 번들 입력 중 감시 폴더 밖 파일 (절대 경로, specs/apps.md §9). 자식이 번들 후 보고. 누적 */
+  private readonly viewFiles = new Set<string>()
   private debounce: NodeJS.Timeout | undefined
   private changed = new Set<string>()
   private firstConfig: ((server: { host?: string; port?: number } | undefined) => void) | undefined
@@ -302,6 +314,7 @@ class DevSupervisor {
       if (message.type === "config") this.onConfig(child, message)
       else if (message.type === "ready") this.onReady(child, message.port, message.commands)
       else if (message.type === "audit") this.audit.push(message.event)
+      else if (message.type === "watch") this.onWatch(message.files)
       else if (message.type === "error") {
         failed = true
         this.onLoadFailed(child, message.message)
@@ -492,9 +505,37 @@ class DevSupervisor {
     const rootNames = new Set(DEV_WATCHED_ROOT_FILES)
     if (dirname(this.commandsDir) === this.cwd) rootNames.add(basename(this.commandsDir))
     for (const dir of this.optionalDirs) if (dirname(dir) === this.cwd) rootNames.add(basename(dir))
-    this.addWatcher(this.cwd, false, (name) => (rootNames.has(name) ? name : undefined))
+    const realCwd = realPath(this.cwd)
+    this.addWatcher(this.cwd, false, (name) => (rootNames.has(name) || this.viewFiles.has(resolve(realCwd, name)) ? name : undefined))
     for (const dir of new Set([this.commandsDir, ...this.optionalDirs])) {
       if (existsSync(dir)) this.addWatcher(dir, true, (name) => relative(this.cwd, resolve(dir, name)))
+    }
+    this.watchViewFiles()
+  }
+
+  /** 화면 번들 입력 보고 (실제 경로): node_modules · 이미 감시하는 폴더 밖 파일만 추가 */
+  private onWatch(files: readonly string[]): void {
+    const trees = [this.commandsDir, ...this.optionalDirs].map(realPath)
+    const inTree = (file: string): boolean =>
+      trees.some((dir) => {
+        const up = relative(dir, file)
+        return up !== "" && !up.startsWith("..") && !isAbsolute(up)
+      })
+    const added = files.filter((f) => !this.viewFiles.has(f) && !f.split(sep).includes("node_modules") && !inTree(f))
+    if (added.length === 0) return
+    for (const f of added) this.viewFiles.add(f)
+    if (this.watchers.size > 0) this.watchViewFiles()
+  }
+
+  /** 화면 입력 파일의 폴더 (비재귀, 그 파일 이름만). 프로젝트 루트 = 루트 감시가 처리 */
+  private watchViewFiles(): void {
+    const realCwd = realPath(this.cwd)
+    for (const dir of new Set([...this.viewFiles].map((f) => dirname(f)))) {
+      if (dir === realCwd || this.watchers.has(dir)) continue
+      this.addWatcher(dir, false, (name) => {
+        const file = resolve(dir, name)
+        return this.viewFiles.has(file) ? relative(realCwd, file) : undefined
+      })
     }
   }
 
@@ -613,4 +654,13 @@ export function devHelp(): string {
     'Register with an MCP client: "mext mcp install".',
   ]
   return `${lines.join("\n")}\n`
+}
+
+/** symlink 해석 경로 (화면 번들 입력 = rolldown 모듈 ID 와 같은 기준). 없는 경로 = 그대로 */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
 }
