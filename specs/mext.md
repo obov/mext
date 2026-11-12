@@ -605,6 +605,12 @@ Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts
                지정 = 항목과 origin 이 정확히 일치 (https://app.example.com · chrome-extension://<id>). "*" = 전체
                "loopback" 항목 = 미지정일 때의 loopback 허용을 목록에 포함. 예: ["loopback", "chrome-extension://<id>"]
                http · https 외 scheme (브라우저 확장) = 목록에 같은 문자열이 있거나 "*" 일 때만 통과 (loopback 해당 없음)
+               함수 = (origin) => boolean | Promise<boolean>. 요청마다 Origin 원문으로 호출, true 만 통과 (loopback 기본 없음, 함수가 전부 판정)
+                      예외 · reject · true 외 반환 = 403 (예외 = onerror 보고). 실행 중 바뀌는 목록 (확장 ID 추가) 용
+                      목록 규칙을 함께 쓰려면 함수 안에서 originAllowed(origin, ["loopback"]) (@obov/mext)
+               형식 검사 = 문자열 배열 또는 함수. 그 외 = 설정 오류
+               적용 = /mcp · routes/ (export origin) · HTTP API (specs/http.md §4.3) 같은 판정
+               미구현: allowedOrigins 함수 형태
 Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 때 403 (DNS rebinding 방어: 같은 출처 GET 은 Origin 이 없어 Origin 검사를 지난다)
                미지정 = 검사 없음 (기본. 기존 배포의 실제 호스트 이름 요청이 그대로 통과)
                범위 = 이 서버의 모든 HTTP 요청: /mcp · routes/ (export 무관) · /.well-known/oauth-protected-resource* · 없는 경로. 맨 먼저 판정
@@ -613,8 +619,11 @@ Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 �
                비교 = 대소문자 무시 · 끝 "." 무시. Host = Host 헤더 (없으면 요청 URL 의 host). 형식 오류 = 403
                403 본문 = /mcp: JSON-RPC 오류 -32000 "Forbidden: host <host> is not allowed.", 그 외 경로: { "error": { code: "REQUEST_REJECTED", message, reason: "host" } }
                프록시 뒤 = 프록시가 mext 로 넘기는 Host 를 적는다 (X-Forwarded-Host 는 보지 않는다)
-               형식 검사 = 문자열 배열 · 항목마다 위 형식. 그 외 = 설정 오류
+               함수 = (host) => boolean | Promise<boolean>. 요청마다 Host 원문 (포트 포함) 으로 호출, true 만 통과
+                      예외 · reject · true 외 반환 = 403 (예외 = onerror 보고). 목록 규칙을 함께 쓰려면 hostAllowed(host, [...]) (@obov/mext)
+               형식 검사 = 문자열 배열 (항목마다 위 형식) 또는 함수. 그 외 = 설정 오류
                권장 = 배포 서버는 공개 호스트 이름, 로컬 개발은 ["loopback"]
+               미구현: allowedHosts 함수 형태
 바인딩         기본 127.0.0.1
 본문 상한      POST /mcp 본문 = server.maxBodyBytes (양의 정수, 기본 4_194_304 = 4 MiB). 넘으면 413 + JSON-RPC 오류 (Content-Length · 스트림 모두)
                stdio = 해당 없음 (줄 단위). routes/ = route 의 export maxBodyBytes (§12.4)
