@@ -566,7 +566,11 @@ discover       server/discover 구현
 보안
 
 ```text
-Origin         존재하고 허용 목록 밖이면 403
+Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts server.allowedOrigins
+               미지정 = loopback (localhost · 127.0.0.1 · [::1], http · https, 포트 무관) 만
+               지정 = 항목과 origin 이 정확히 일치 (https://app.example.com · chrome-extension://<id>). "*" = 전체
+               "loopback" 항목 = 미지정일 때의 loopback 허용을 목록에 포함. 예: ["loopback", "chrome-extension://<id>"]
+               http · https 외 scheme (브라우저 확장) = 목록에 같은 문자열이 있거나 "*" 일 때만 통과 (loopback 해당 없음)
 바인딩         기본 127.0.0.1
 권한           readOnly · destructive · scopes 를 서버가 검사. 클라이언트 표시 (annotations) 에 의존하지 않는다
 노출           expose 로 숨긴 표면의 호출 = 없는 명령어 (§4 표면별 노출). 목록 표시에 의존하지 않는다
