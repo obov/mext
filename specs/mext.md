@@ -867,7 +867,6 @@ handler.js 초기화 (manifest 검증 · instrumentation register · config) = �
 manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.
 
 app 시작 · 종료 hook. `mext.config.ts` 의 `onStart` · `onClose`
-미구현: app 시작 · 종료 hook (onStart · onClose)
 
 ```ts
 export default defineConfig({

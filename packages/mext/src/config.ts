@@ -8,6 +8,7 @@ import type { MextApp } from "./command.ts"
 import { apiConfigProblem, metaProblem, type ApiConfig, type MetaAccess } from "./http/config.ts"
 import { isSegment } from "./ids.ts"
 import type { TypesConfig } from "./typegen.ts"
+import type { Transport } from "./instrumentation.ts"
 import { allowedHostProblem, type AllowedHosts, type AllowedOrigins } from "./mcp/host.ts"
 import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
@@ -28,8 +29,15 @@ export interface MextConfig {
    * 객체 = { file, schemas }: schemas = 클라이언트 검사용 JSON Schema 파일 (specs/http.md §10)
    */
   types?: TypesConfig
-  /** ctx.app 팩토리. 실행 프로세스당 1회 */
+  /** ctx.app 팩토리. 실행 프로세스당 1회 (onStart · onClose 없음 = 첫 요청에서, 있음 = 시작 시) */
   app?: () => MextApp | Promise<MextApp>
+  /**
+   * app 시작 hook (§10). 있으면 app 을 시작 시 만들고 요청을 받기 전 호출. 예외 = 시작 실패 (onClose 없음).
+   * CLI 실행 (transport local) = 명령어 실행마다 핸들러 전
+   */
+  onStart?: (app: MextApp, info: AppLifecycleInfo) => void | Promise<void>
+  /** app 종료 hook (§10). onStart 가 끝난 뒤 종료 전 1회, 서버 정리 후. 상한 5초 · 예외 = stderr 보고. handler.js = 호출 없음 */
+  onClose?: (app: MextApp, info: AppLifecycleInfo) => void | Promise<void>
   /**
    * HTTP 전용. 요청마다 주체 생성. 잘못된 토큰 = unauthenticated() throw.
    * req = { authorization, headers, surface, client } (McpAuthRequest). client 는 자가 신고 값 (판정 근거 아님).
@@ -88,6 +96,12 @@ export interface MextConfig {
   api?: ApiConfig
   /** 루트 메타 (GET / · /.well-known/mext) · /health 공개 범위 (specs/http.md §9). 기본 false = 없음 */
   meta?: MetaAccess
+}
+
+/** onStart · onClose 의 두 번째 인자 */
+export interface AppLifecycleInfo {
+  /** http = dev · serve · start · server.js · handler.js, stdio = --stdio · <bin> mcp serve, local = mext run · 로컬 bin · 코드로 조립한 CLI */
+  transport: Transport
 }
 
 /** localPrincipal 함수의 인자 */
@@ -163,7 +177,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -294,6 +308,49 @@ export async function createApp(config: MextConfig): Promise<MextApp> {
   return config.app ? await config.app() : ({} as MextApp)
 }
 
+/** onClose 대기 상한 (ms). 넘으면 보고 후 종료 진행 */
+export const APP_CLOSE_TIMEOUT_MS = 5_000
+
+/** startApp 결과. app = 어댑터의 app 옵션 (없음 = ctx.app {}), close = onClose 1회 (거부하지 않는다) */
+export interface StartedApp {
+  app?: () => MextApp | Promise<MextApp>
+  close(): Promise<void>
+}
+
+/**
+ * app 시작 (§10). onStart · onClose 없음 = config.app 그대로 (첫 요청에서 1회) · close no-op.
+ * 있음 = app() → onStart(app, info) 후 그 인스턴스 고정. app() · onStart 예외 = reject (onClose 없음).
+ * close = onClose(app, info) 1회, 상한 APP_CLOSE_TIMEOUT_MS, 예외 · 시간 초과 = report
+ */
+export async function startApp(config: MextConfig, transport: Transport, report: (error: unknown) => void): Promise<StartedApp> {
+  if (!config.onStart && !config.onClose) return { ...(config.app ? { app: config.app } : {}), close: async () => {} }
+  const info: AppLifecycleInfo = { transport }
+  const app = await createApp(config)
+  await config.onStart?.(app, info)
+  let closing: Promise<void> | undefined
+  return {
+    app: () => app,
+    close: () => (closing ??= closeApp(config, app, info, report)),
+  }
+}
+
+async function closeApp(config: MextConfig, app: MextApp, info: AppLifecycleInfo, report: (error: unknown) => void): Promise<void> {
+  if (!config.onClose) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<"timeout">((resolve) => {
+    // unref 하지 않는다: 끝나지 않는 onClose (대기 핸들 없음) 에서도 상한까지 기다린 뒤 종료 경로로 돌아온다
+    timer = setTimeout(() => resolve("timeout"), APP_CLOSE_TIMEOUT_MS)
+  })
+  try {
+    const result = await Promise.race([Promise.resolve().then(() => config.onClose!(app, info)), timeout])
+    if (result === "timeout") report(new Error(`onClose did not finish within ${APP_CLOSE_TIMEOUT_MS}ms`))
+  } catch (error) {
+    report(error)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function validateConfig(value: unknown): MextConfig {
   const fail = (message: string): never => {
     throw new TypeError(`${CONFIG_FILE}: ${message}`)
@@ -317,6 +374,8 @@ function validateConfig(value: unknown): MextConfig {
   if (c.promptsDir !== undefined && typeof c.promptsDir !== "string") fail("promptsDir must be a string")
   if (c.types !== undefined && typesProblem(c.types) !== undefined) fail(typesProblem(c.types)!)
   if (c.app !== undefined && typeof c.app !== "function") fail("app must be a function")
+  if (c.onStart !== undefined && typeof c.onStart !== "function") fail("onStart must be a function")
+  if (c.onClose !== undefined && typeof c.onClose !== "function") fail("onClose must be a function")
   if (c.auth !== undefined && typeof c.auth !== "function") fail("auth must be a function")
   if (c.tools !== undefined && c.tools !== "execute" && c.tools !== "split" && c.tools !== "command") {
     fail('tools must be "execute", "split" or "command"')

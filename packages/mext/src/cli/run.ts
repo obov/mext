@@ -1,5 +1,5 @@
 import { auditHidden, startAudit } from "../audit.ts"
-import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal, type MextConfig } from "../config.ts"
+import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal, startApp, type MextConfig } from "../config.ts"
 import { surfaceOf } from "../caller.ts"
 import { MextError } from "../errors.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
@@ -169,7 +169,9 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
     // deprecated (specs/http.md §6.2) = stderr 1줄. 출력 · exit code 불변
     if (entry.command.deprecated !== undefined) io.stderr.write(deprecationWarning(entry.id, entry.command.deprecated))
     const yes = lead.yes || parsed.yes
-    const app = await createApp(config)
+    // onStart (§10) = 핸들러 전 (실패 = 실행 오류). onClose = 핸들러 뒤 (성공 · 실패 · Ctrl-C), 반환 전
+    const started = await startApp(config, "local", (error) => void io.stderr.write(`${prog}: ${error instanceof Error ? error.message : String(error)}\n`))
+    const app = await createApp({ ...(started.app ? { app: started.app } : {}) })
 
     const controller = new AbortController()
     const onAbort = (): void => controller.abort(io.signal?.reason)
@@ -199,6 +201,7 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
       throw error
     } finally {
       io.signal?.removeEventListener("abort", onAbort)
+      await started.close()
     }
   } catch (error) {
     return report(error, io, prog, json, formatter)

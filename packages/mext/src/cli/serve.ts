@@ -9,6 +9,8 @@ import {
   resolveRoutesDir,
   resolveSecret,
   SECRET_ENV,
+  startApp,
+  type StartedApp,
 } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { DEFAULT_HOST, DEFAULT_PORT } from "../mcp/constants.ts"
@@ -58,6 +60,8 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
   io.signal?.addEventListener("abort", stop, { once: true })
   process.once("SIGTERM", stop)
   let server: McpHttpServer | undefined
+  let started: StartedApp | undefined
+  const report = (error: unknown): void => void io.stderr.write(`${SERVE_PROG}: ${error instanceof Error ? error.message : String(error)}\n`)
   try {
     // register() = 설정 · 명령어 import 전
     const instrumentation = await loadProjectInstrumentation(io.cwd)
@@ -89,10 +93,12 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     const meta = sourceMeta(io.cwd, config, io.env, false)
     const metaWarned = metaWarning(config.meta, config.auth !== undefined || resolveApi(config.api)?.auth !== undefined)
     if (metaWarned) io.stderr.write(metaWarned)
+    // onStart (§10) = listen 전. hook 없음 = config.app 그대로 (첫 요청에서)
+    started = await startApp(config, "http", report)
     server = await startMcpHttpServer({
       registry: withViews(registry, views),
       instrumentation,
-      ...(config.app ? { app: config.app } : {}),
+      ...(started.app ? { app: started.app } : {}),
       ...(config.auth ? { auth: config.auth } : {}),
       ...(config.tools ? { tools: config.tools } : {}),
       ...(config.oauth ? { oauth: config.oauth } : {}),
@@ -112,9 +118,11 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       controller.signal.addEventListener("abort", () => done(), { once: true })
     })
     await server.close()
+    await started.close()
     return EXIT.ok
   } catch (error) {
     await server?.close().catch(() => {})
+    await started?.close()
     io.stderr.write(formatError(error, SERVE_PROG))
     return exitCodeOf(error)
   } finally {
