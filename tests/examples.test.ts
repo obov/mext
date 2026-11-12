@@ -12,6 +12,7 @@ import { startDevAuthServer, type DevAuthServer } from "../examples/03-auth-conf
 import { issueToken } from "../examples/03-auth-confirm/auth/token.ts"
 import { findArticle } from "../examples/06-resources/data.ts"
 import { DEMO_ENV, DEMO_TOKENS } from "../examples/08-actions/demo-tokens.ts"
+import { DEMO_TOKENS as APPS_TOKENS } from "../examples/10-apps/demo-tokens.ts"
 import { schemas as httpApiSchemas } from "../examples/09-http-api/mext.schemas.gen.ts"
 import { MODE, startFakeDaemon } from "./fixtures/happy/daemon.ts"
 
@@ -22,6 +23,7 @@ import { MODE, startFakeDaemon } from "./fixtures/happy/daemon.ts"
 // 06 = resources · prompts · completion · tools: "command" (MCP 요청 수준). 07 = tasks · subscriptions/listen · URL 모드 · routes
 // 08 = 호출자별 결과 (expose · authorize · 승인) · 감사 · mext inspect 시나리오 (agent 단계 = 가짜 Happy 데몬) · 데모 실행 스크립트
 // 09 = HTTP API (쿠키 세션 · 버전 2개 · 변환 파일) 결과 = MCP structuredContent · 타입 client HTTP 모드 · 웹 앱 route
+// 10 = MCP Apps: ui 명령어 도구 · _meta.ui · UI 자원 (번들 HTML) · 화면 전용 명령어 authorize · 도메인 상태 승인
 
 const VERSION = "2026-07-28"
 const root = join(import.meta.dirname, "..")
@@ -36,6 +38,7 @@ const RESOURCES = example("06-resources")
 const STATEFUL = example("07-stateful")
 const ACTIONS = example("08-actions")
 const HTTP_API = example("09-http-api")
+const APPS = example("10-apps")
 
 let tmp: string
 let credentials: string
@@ -1771,6 +1774,95 @@ describe("09-http-api: 쿠키 세션 · 버전 2개 (변환 파일) · 타입 cl
       const dev = clientOf(base, "v1", await login(base, "ada"))
       assert.deepEqual(await clientOf(server, "v1", cookie).call("notes.get", { id: "n1" }), await dev.call("notes.get", { id: "n1" }))
       assert.deepEqual(await clientOf(server, "v2", cookie).call("notes.list", {}), (await call(start.url, "notes.list", {})).structuredContent)
+    } finally {
+      await start.child.kill()
+    }
+  })
+})
+
+/* ================================================================ 10-apps */
+
+describe("10-apps: MCP Apps 화면 (ui) · 화면 전용 명령어 (authorize) · 도메인 상태 승인", () => {
+  const UI_CLIENT = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } }
+  const host = { token: APPS_TOKENS.host, capabilities: UI_CLIENT }
+  const admin = { token: APPS_TOKENS.admin, confirmed: true }
+  let http: { child: Child; url: string }
+  before(async () => {
+    http = await startHttp(APPS)
+  })
+  after(() => http.child.kill())
+
+  /** 도구 이름으로 tools/call (execute · split 에 더한 ui 명령어 도구) */
+  const tool = async (url: string, name: string, args: Record<string, unknown>, options: CallOptions = host) =>
+    (await rpc(url, "tools/call", { name, arguments: args }, options)).result
+
+  test("tools/list: 지원 호스트 = ui 명령어 도구 + _meta.ui, 미지원 클라이언트 = execute 만. 확장 선언", async () => {
+    const { tools } = (await rpc(http.url, "tools/list", {}, host)).result
+    assert.deepEqual(tools.map((t: any) => t.name), ["execute", "refunds.request", "sales.report"])
+    const byName = Object.fromEntries(tools.map((t: any) => [t.name, t]))
+    assert.deepEqual(byName["sales.report"]._meta.ui, { resourceUri: "ui://shop/sales.report" })
+    assert.deepEqual(byName["refunds.request"]._meta.ui, { visibility: ["app"] })
+    // 화면 전용 명령어 = dispatcher 설명에 없다. 승인 명령어 = mcp 표면에서 숨김 (expose)
+    assert.match(byName.execute.description, /- sales\.report:/)
+    assert.doesNotMatch(byName.execute.description, /refunds\./)
+    const plain = (await rpc(http.url, "tools/list", {}, { token: APPS_TOKENS.host })).result.tools
+    assert.deepEqual(plain.map((t: any) => t.name), ["execute"])
+    const discover = (await rpc(http.url, "server/discover", {}, host)).result
+    assert.deepEqual(discover.capabilities.extensions["io.modelcontextprotocol/ui"], {})
+  })
+
+  test("resources/read ui://shop/sales.report = 단일 HTML (ext-apps App 번들 · CSS 인라인), anonymous 도 읽는다", async () => {
+    const { resources } = (await rpc(http.url, "resources/list")).result
+    assert.deepEqual(resources.map((r: any) => [r.uri, r.name, r.mimeType]), [["ui://shop/sales.report", "sales.report", "text/html;profile=mcp-app"]])
+    const read = (await rpc(http.url, "resources/read", { uri: "ui://shop/sales.report" })).result
+    const [content] = read.contents
+    assert.equal(content.mimeType, "text/html;profile=mcp-app")
+    assert.doesNotMatch(content.text, /src="\.\/|href="\.\//)
+    assert.match(content.text, /<script type="module">/)
+    assert.match(content.text, /mext-sales-report/)
+    assert.match(content.text, /border-collapse: collapse/)
+    // mext dev = 캐시 0 (화면 수정이 바로 보이게)
+    assert.equal(read.ttlMs, 0)
+  })
+
+  test("화면 (호스트 토큰) 의 환불 요청 → 사람 (admin, web) 승인 → 매출 반영. authorize · expose 거부", async () => {
+    const before = (await tool(http.url, "sales.report", { region: "kr" })).structuredContent
+    // authorize: 주문 금액 초과 = PERMISSION_DENIED. 화면 전용이어도 모델이 부를 수 있다고 보고 지킨다
+    assert.equal(errorOf(await tool(http.url, "refunds.request", { orderId: "o-102", amount: 999, reason: "too much" })).code, "PERMISSION_DENIED")
+    const requested = (await tool(http.url, "refunds.request", { orderId: "o-102", amount: 30, reason: "damaged" })).structuredContent
+    assert.equal(requested.status, "pending")
+    // 같은 주문에 열린 요청 = 거부. dispatcher 로 불러도 같은 판정
+    assert.equal(errorOf(await call(http.url, "refunds.request", { orderId: "o-102", amount: 10, reason: "again" }, host)).code, "PERMISSION_DENIED")
+    // 승인 명령어 = mcp 표면 (호스트 · 화면) 에서 없는 명령어
+    assert.equal(errorOf(await call(http.url, "refunds.approve", { id: requested.id }, host)).code, "UNKNOWN_COMMAND")
+    const approved = (await call(http.url, "refunds.approve", { id: requested.id }, admin)).structuredContent
+    assert.deepEqual(approved, { id: requested.id, status: "refunded", decidedBy: "ada" })
+    const after = (await tool(http.url, "sales.report", { region: "kr" })).structuredContent
+    const total = (r: any, month: string) => r.months.find((m: any) => m.month === month).total
+    assert.equal(total(after, "2026-10"), total(before, "2026-10") - 30)
+    assert.deepEqual(after.refunds.find((r: any) => r.id === requested.id), { id: requested.id, orderId: "o-102", amount: 30, status: "refunded" })
+    // 원격 CLI (admin) = 같은 승인 경로. 이미 처리된 요청 = NOT_PENDING
+    const again = await mext(APPS, ["run", "--url", http.url, "refunds", "approve", requested.id, "--yes", "--json"], { env: { MEXT_TOKEN: APPS_TOKENS.admin } })
+    assert.equal(json(again.stderr).code, "NOT_PENDING")
+  })
+
+  test("mext build → mext start: 도구 · UI 자원 · 호출 결과 = mext dev (캐시 ttlMs 만 다르다)", async () => {
+    const built = await buildCopy(APPS)
+    const start = await startHttp(built, {}, "start")
+    try {
+      const requests: [string, Record<string, unknown>][] = [
+        ["tools/list", {}],
+        ["resources/list", {}],
+        ["resources/read", { uri: "ui://shop/sales.report" }],
+        ["tools/call", { name: "sales.report", arguments: { region: "us" } }],
+      ]
+      const view = (m: any) => (m.error ? m.error : { ...m.result, _meta: undefined, ttlMs: undefined, cacheScope: undefined })
+      for (const [method, params] of requests) {
+        const [got, want] = await Promise.all([rpc(start.url, method, params, host), rpc(http.url, method, params, host)])
+        assert.deepEqual(view(got), view(want), `${method} ${JSON.stringify(params)}`)
+      }
+      const read = (await rpc(start.url, "resources/read", { uri: "ui://shop/sales.report" }, host)).result
+      assert.deepEqual([read.ttlMs, read.cacheScope], [300_000, "private"])
     } finally {
       await start.child.kill()
     }

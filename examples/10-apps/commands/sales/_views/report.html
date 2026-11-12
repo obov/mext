@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sales report</title>
+    <link rel="stylesheet" href="./report.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Sales <span id="region">-</span></h1>
+      <button id="refresh" type="button">Refresh</button>
+    </header>
+    <table>
+      <thead>
+        <tr><th>Order</th><th>Month</th><th>Amount</th><th>Refunded</th><th></th></tr>
+      </thead>
+      <tbody id="orders"></tbody>
+    </table>
+    <h2>Refund requests</h2>
+    <ul id="refunds"></ul>
+    <p id="status" role="status"></p>
+    <script type="module" src="./report.ts"></script>
+  </body>
+</html>
