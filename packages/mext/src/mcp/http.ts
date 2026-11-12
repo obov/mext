@@ -18,7 +18,8 @@ import type { MextState } from "../state.ts"
 import { bridgeResourceUpdates, narrowListenRequest, resourceUpdatedFn, trackBody } from "./subscriptions.ts"
 import { hasTaskCommands, requestsTask } from "./tasks.ts"
 import { createHttpApi, type HttpApiHandler } from "../http/adapter.ts"
-import type { ApiConfig } from "../http/config.ts"
+import { resolveApi, type ApiConfig } from "../http/config.ts"
+import { createMetaHandler, type MetaOptions } from "../http/meta.ts"
 import { docsPage, openApiDocuments, type OpenApiDocuments } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import type { VersionFileEntry } from "../http/version.ts"
@@ -115,6 +116,8 @@ export interface McpHttpOptions {
   apiDocuments?: OpenApiDocuments
   /** 변환 파일 (specs/http.md §7. loadVersionFiles · manifest). 없음 = 모든 버전이 commands/ 모양 */
   apiVersionFiles?: readonly VersionFileEntry[]
+  /** 루트 메타 · /health (config.meta, specs/http.md §9). 없음 = 없음 (GET / = 404) */
+  meta?: MetaOptions
 }
 
 /** fetch 의 두 번째 인자. waitUntil = 응답 후 실행 유지 (handler.js 플랫폼, tasks §10) */
@@ -152,7 +155,7 @@ export interface McpFetchHandler {
 
 /**
  * Streamable HTTP (2026-07-28) 의 transport 무관 처리 (Web Request → Response).
- * 순서: Host (allowedHosts, 모든 경로 403) → OAuth well-known → HTTP API (api, specs/http.md) → 경로 (routes · 404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
+ * 순서: Host (allowedHosts, 모든 경로 403) → OAuth well-known → 루트 메타 · /health (meta) → HTTP API (api, specs/http.md) → 경로 (routes · 404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
  * SDK 가 요청별 버전 · 헤더 검증 (-32020) · server/discover · Mcp-Param-Command · 2025 레거시 stateless 를 처리.
  * progressToken 있는 2026-07-28 요청 = SSE 응답 (진행률 알림), 그 외 = JSON.
  */
@@ -206,6 +209,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
 
   const allowedHosts = options.server?.allowedHosts
   const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes)
+  const meta = options.meta === undefined ? undefined : metaHandler(options, options.meta, report)
 
   const handle = async (request: Request, context: McpFetchContext | undefined): Promise<Response> => {
     const url = new URL(request.url)
@@ -222,6 +226,10 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
       if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" })
       return jsonResponse(200, protectedResourceMetadata(oauth, url))
+    }
+    if (meta) {
+      const answered = await meta(request, url)
+      if (answered) return answered
     }
     if (httpApi) {
       const answered = await httpApi(request, url, context)
@@ -473,6 +481,22 @@ function httpApiHandler(
     ...(options.audit ? { audit: options.audit } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
+  })
+}
+
+/** 루트 메타 · /health (specs/http.md §9). auth = api.auth > 최상위 auth. routes/index.ts · routes/health.ts 가 있으면 그 경로는 사용자 route */
+function metaHandler(options: McpHttpOptions, meta: MetaOptions, report: (error: unknown) => void): (request: Request, url: URL) => Promise<Response | undefined> {
+  const api = resolveApi(options.api)
+  const auth = api?.auth ?? options.auth
+  return createMetaHandler({
+    meta,
+    registry: options.registry,
+    ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
+    ...(api ? { api } : {}),
+    ...(auth ? { auth } : {}),
+    challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, url) : undefined),
+    report,
+    routePaths: new Set((options.routes ?? []).map((r) => r.path)),
   })
 }
 

@@ -10,6 +10,7 @@ import { exposedRegistry } from "./expose.ts"
 import { manifestApi, resolveApi } from "./http/config.ts"
 import { openApiContext, openApiDocuments } from "./http/openapi.ts"
 import { httpPaths } from "./http/paths.ts"
+import { buildRelease } from "./http/release.ts"
 import { collectVersionFiles, type VersionFileEntry } from "./http/version.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
 import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
@@ -54,6 +55,8 @@ export interface BuildOptions {
   outDir?: string
   /** rolldown 로더 (테스트 주입). 기본 import("rolldown") (선택 peer dependency) */
   importRolldown?: () => Promise<RolldownModule>
+  /** manifest.release 의 MEXT_RELEASE_ID · SOURCE_DATE_EPOCH (meta 설정이 있을 때, specs/http.md §9). 기본 process.env */
+  env?: Record<string, string | undefined>
 }
 
 export interface BuildWarning {
@@ -291,6 +294,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
         }
       : {}),
     ...(api ? { api: manifestApi(api) } : {}),
+    // 루트 메타 (specs/http.md §9). buildId 계산 뒤 (같은 코드 = 같은 buildId)
+    ...(config.meta === "public" || config.meta === "auth" ? { release: buildRelease(cwd, options.env ?? process.env) } : {}),
     ...(versionScan && versionScan.entries.length > 0
       ? {
           versions: versionScan.entries.map((f) => ({

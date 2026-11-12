@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: §9 ~ §12 (메타 · 타입 · client HTTP 모드 · UI 코어). 구현: §2 ~ §8 · §13.
+미구현: §10 ~ §12 (타입 · client HTTP 모드 · UI 코어). 구현: §2 ~ §9 · §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -588,7 +588,10 @@ manifestHash    요청 주체에게 보이는 명령어 기준 (mext.md §5 와 
 api             api 설정이 있을 때. retired 포함
 links           켜진 것만. basePath 반영
 형식            draft-inadarei-api-health-check 의 version (공개 버전) · releaseId (배포 식별) 구분을 따른다. 여기서 version = 앱 버전, API 버전 = api
-주입            mext build = manifest.json 의 release { id, builtAt } (선택 필드, schemaVersion 1 유지). mext start 는 그 값을 쓴다
+주입            mext build = manifest.json 의 release { id?, builtAt, name?, version? } (meta 가 있을 때만, 선택 필드, schemaVersion 1 유지).
+                mext start · handler.js 는 그 값을 쓴다 (package.json 을 읽지 않는다). release 없는 빌드 = builtAt 시작 시각
+                mext dev · serve = 시작 시 1회 (git · package.json). builtAt 형식 = 초 단위 ISO (2026-11-12T08:00:00Z)
+dirty           git status --porcelain --untracked-files=no 가 비어 있지 않으면 (추적 파일 변경만)
 ```
 
 ```text
@@ -600,6 +603,10 @@ meta            "public" = 누구나 · "auth" = anonymous 아닌 주체만 (ano
 /health         meta 가 켜져 있으면. routes/health.ts 가 있으면 사용자 route
                 항상 공개. application/health+json. 본문 = { status: "pass", version, releaseId } (meta "public"), { status: "pass" } (meta "auth")
                 판정 = 프로세스가 응답함. 의존성 검사 (DB 등) = 도입 프로젝트 route
+사용자 route    routes/ 경로가 정확히 "/" · "/health" 일 때만 양보 (동적 경로 /[x] 는 메타가 먼저)
+public 토큰     public 에서 auth 가 UNAUTHENTICATED 를 던짐 = anonymous 보기로 200 (공개 문서). auth = 401 + WWW-Authenticate
+응답            Cache-Control: no-store. 405 = { error: { code: REQUEST_REJECTED, reason: "method" } } + Allow: GET, HEAD
+경고            auth 미설정 + "auth" = mext dev · serve · start 시작 시 stderr 1줄
 routes 설정     mext.config.ts routes: { auth · origin · maxBodyBytes } (mext.md §12.4) = routes/ 파일에만. 메타 · /health · HTTP API 에는 적용하지 않는다
                 (메타 공개 범위 = meta, HTTP API = §4). server.allowedHosts 는 모든 경로 (맨 먼저)
 ```
