@@ -269,8 +269,6 @@ build 출력        명령어 표에 UI 열 (화면 · app · model)
 
 ## 10. 인스펙터 (`mext inspect`)
 
-10.1 ~ 10.6 (웹 UI) 은 P10 (app-bridge 의존 방식) 확정 후 구현한다. 10.7 (CLI 점검) · 10.8 (공식 도구 검증) 은 P10 과 무관하다.
-
 `mext inspect` (inspector.md) 가 화면 명령어를 호스트처럼 그리고 점검한다. inspector 는 이때 MCP Apps 호스트 역할이다:
 화면을 sandbox iframe 에 띄우고, 화면의 요청 (tools/call · resources/read) 을 선택한 프로필로 중계하고, 호스트 규칙 (visibility · CSP) 을 적용한다.
 대상 · 프로필 · 중계 · 감사 연결은 inspector.md 그대로. 이 절은 화면에 필요한 것만 더한다.
@@ -286,15 +284,14 @@ inspector 페이지 (127.0.0.1:<port>)                                    sandbo
 
 ```text
 화면 렌더 코드    @modelcontextprotocol/ext-apps/app-bridge (AppBridge · sandbox proxy). mext 본체 · 서버 실행 · 고객 CLI 는 import 하지 않는다
-충돌              inspector 페이지 = 의존성 · 빌드 단계 없는 단일 HTML (inspector.md §5). app-bridge 는 브라우저용 번들이 필요하다
-제안              ui.html 은 그대로 두고 Apps 패널 스크립트를 따로 둔다. 대상 서버가 화면 명령어를 가질 때만 페이지가 그 스크립트를 읽는다
-                  스크립트 = 도입 프로젝트에 설치된 @modelcontextprotocol/ext-apps 를 mext inspect ui 시작 시 rolldown 으로 번들 (.mext/inspect/apps.js)
+ui.html           그대로 (의존성 · 빌드 단계 없는 단일 HTML, inspector.md §5). Apps 패널 스크립트는 따로 둔다
+                  대상 서버가 화면 명령어를 가질 때만 페이지가 그 스크립트를 읽는다
+번들              도입 프로젝트에 설치된 @modelcontextprotocol/ext-apps 를 mext inspect ui 시작 시 rolldown 으로 번들 (.mext/inspect/apps.js)
+                  mext 의 의존성 (dependencies · peerDependencies) 에 ext-apps 를 추가하지 않는다
                   화면 명령어 프로젝트는 이미 rolldown (§9) 과 ext-apps (화면 코드의 App) 를 가진다
-없음              ext-apps 또는 rolldown 이 없음 = Apps 패널 "사용 불가" + 설치 안내. 다른 기능은 지금과 같다
+없음              ext-apps 또는 rolldown 이 설치되지 않은 프로젝트 = Apps 패널 비활성 + 설치 안내. 다른 기능은 지금과 같다
 대상              화면 명령어를 가진 서버 (tools/list 의 _meta.ui.resourceUri). mext 서버가 아니어도 같다 (표준 MCP Apps)
 ```
-
-미결: P10 app-bridge 의존 방식. 제안 = 위 (프로젝트 의존을 inspector 시작 시 번들, ui.html 무변경). 대안 = @obov/mext 패키지 빌드 때 app-bridge 를 번들해 dist 에 싣는다 (설치 불필요, 패키지 크기 · ext-apps 버전 고정) · 호스트 쪽 프로토콜을 ui.html 안에 직접 구현 (의존 없음, 사양 추적 비용)
 
 ### 10.2 화면 미리보기 · 생명주기
 
@@ -380,7 +377,7 @@ MCPJam            MCP Apps 지원 호스트 (§11). 렌더 · 화면발 호출�
 mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 비교 · 감사 이벤트 연결 · 시나리오 · expose · authorize 결과
 ```
 
-미결: P11 화면 시나리오 (inspect/scenarios 에 화면 단계). 브라우저 자동화가 필요해 inspector 의 의존 없음 원칙과 충돌. 제안 = 이번 범위 밖 (10.7 CLI 점검만 시나리오 · CI 대상)
+화면 시나리오 (inspect/scenarios 에 화면 단계 · 브라우저 자동화) = 범위 밖. 시나리오 · CI 대상은 10.7 CLI 점검만
 
 ## 11. 호스트 지원
 
@@ -407,7 +404,7 @@ ui 없음           tools/list · resources/list · capabilities · server/disco
 새 선택 필드      defineCommand ui · manifest commands[].ui (schemaVersion 1 유지)
 manifestHash      불변 (ui 는 해시 입력이 아니다)
 고객 CLI          변경 없음 (화면 없음, 원격 경로 = dispatcher 그대로)
-mext inspect      화면 명령어가 없는 대상 = 지금과 같다 (Apps 패널 · sandbox 포트 · 추가 스크립트 없음)
+mext inspect      화면 명령어가 없는 대상 = 지금과 같다 (Apps 패널 · sandbox 포트 · 추가 스크립트 없음). ui.html 무변경
 타입 client       클라이언트 capability 옵션 (§10.3) = 선택. 주지 않으면 지금 요청과 같다
 http.md           영향 없음. 화면은 HTTP API 를 직접 부르지 않는다 (호스트가 /mcp 로 중계. HTTP API 는 CORS 를 보내지 않는다, http.md §4.3)
 ```
