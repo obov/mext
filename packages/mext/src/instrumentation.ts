@@ -180,11 +180,13 @@ export interface ObserveOptions {
   principal: Principal
   /** W3C trace context carrier (MCP params._meta 의 traceparent · tracestate) */
   traceContext?: Record<string, unknown>
+  /** HTTP API 요청 경로의 버전 (span 속성 mext.api.version, specs/http.md §13) */
+  apiVersion?: string
 }
 
 /**
  * 명령어 실행 1회를 `mext.command <id>` span 으로 감싼다 (otel 있을 때만, 없으면 fn 그대로).
- * 속성 = mext.command.id · mext.transport · mext.principal.kind. 인자 · 결과 · 토큰은 기록하지 않는다.
+ * 속성 = mext.command.id · mext.transport · mext.principal.kind (HTTP API = mext.api.version). 인자 · 결과 · 토큰은 기록하지 않는다.
  * 실패: status ERROR + mext.error.code. 핸들러 예외만 recordException (MextError · CommandError 메시지는 입력 일부를 담을 수 있어 제외).
  * 취소 (signal abort · MRTR 대기) = status 없음.
  * fn 인자 = span 의 traceId · spanId (span 없음 = undefined)
@@ -195,7 +197,8 @@ export function observeCommand<T>(
   signal: () => AbortSignal | undefined,
   fn: (trace?: TraceIds) => Promise<T>,
 ): Promise<T> {
-  return observeSpan(`mext.command ${command}`, { "mext.command.id": command }, options, signal, fn)
+  const attributes = { "mext.command.id": command, ...(options.apiVersion !== undefined ? { "mext.api.version": options.apiVersion } : {}) }
+  return observeSpan(`mext.command ${command}`, attributes, options, signal, fn)
 }
 
 /**

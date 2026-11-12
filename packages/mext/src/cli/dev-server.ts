@@ -89,6 +89,7 @@ async function main(): Promise<void> {
     ...(config.oauth ? { oauth: config.oauth } : {}),
     ...(config.routes ? { routeDefaults: config.routes } : {}),
     ...(routes.length > 0 ? { routes } : {}),
+    ...(config.api !== undefined ? { api: config.api } : {}),
     ...mcpDeclarations(config),
     audit: tapped.audit,
     server: httpServerOptions(config),

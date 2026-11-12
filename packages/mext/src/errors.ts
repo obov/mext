@@ -76,6 +76,8 @@ export interface MextErrorDetails {
     /** input JSON Schema 2020-12 */
     expected_schema: Record<string, unknown>
     examples: unknown[]
+    /** HTTP API (specs/http.md §3.3 · §4.4) 의 요청 형식 오류. invalid_json = 본문 JSON 파싱 실패, input_state · input_responses = 입력 요청 헤더 */
+    reason?: "invalid_json" | "input_state" | "input_responses"
   }
   UNAUTHENTICATED: {
     reason: "missing_token" | "invalid_token"

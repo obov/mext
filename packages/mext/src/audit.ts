@@ -1,5 +1,5 @@
 import type { ApprovalSignal } from "./approval.ts"
-import { callerOf, type ReportedClient, type Surface } from "./caller.ts"
+import { callerOf, type BuiltinSurface, type ReportedClient, type Surface } from "./caller.ts"
 import type { Command } from "./command.ts"
 import { isDeclaredError, isMextError } from "./errors.ts"
 import type { TraceIds, Transport } from "./instrumentation.ts"
@@ -73,6 +73,8 @@ export interface AuditEvent {
   spanId?: string
   /** 분리 실행 (tasks 확장) 의 taskId */
   taskId?: string
+  /** HTTP API 호출의 요청 경로 버전 (specs/http.md §13). /mcp · stdio · CLI = 없음 */
+  apiVersion?: string
 }
 
 /** 취소 (ctx.signal abort 후 예외) 의 error.code */
@@ -86,6 +88,10 @@ export interface AuditContext {
   client?: ReportedClient
   /** W3C trace context carrier. span 이 없을 때 traceparent 의 traceId */
   traceContext?: Record<string, unknown>
+  /** 어댑터 기본 표면 (InvokeOptions.surface) */
+  surface?: BuiltinSurface
+  /** HTTP API 요청 경로의 버전 */
+  apiVersion?: string
 }
 
 /** 호출 1건의 기록. finish · skip 중 먼저 온 것만 적용 (이벤트는 많아야 1건) */
@@ -180,15 +186,16 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
   }
 }
 
-/** 이벤트의 호출자 필드 (ctx.caller 와 같은 계산) */
-function callerFields(context: AuditContext): Pick<AuditEvent, "surface" | "transport" | "actor" | "client" | "principal"> {
-  const caller = callerOf(context.principal, context.transport ?? "local", context.client)
+/** 이벤트의 호출자 필드 (ctx.caller 와 같은 계산) · apiVersion */
+function callerFields(context: AuditContext): Pick<AuditEvent, "surface" | "transport" | "actor" | "client" | "principal" | "apiVersion"> {
+  const caller = callerOf(context.principal, context.transport ?? "local", context.client, context.surface)
   return {
     surface: caller.surface,
     transport: caller.transport,
     ...(caller.actor !== undefined ? { actor: caller.actor } : {}),
     ...(caller.client !== undefined ? { client: caller.client } : {}),
     principal: { id: context.principal.id, kind: context.principal.kind },
+    ...(context.apiVersion !== undefined ? { apiVersion: context.apiVersion } : {}),
   }
 }
 

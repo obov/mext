@@ -17,6 +17,9 @@ import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "
 import type { MextState } from "../state.ts"
 import { bridgeResourceUpdates, narrowListenRequest, resourceUpdatedFn, trackBody } from "./subscriptions.ts"
 import { hasTaskCommands, requestsTask } from "./tasks.ts"
+import { createHttpApi, type HttpApiHandler } from "../http/adapter.ts"
+import type { ApiConfig } from "../http/config.ts"
+import { assertHttpPaths } from "../http/paths.ts"
 
 export { MAX_BODY_BYTES }
 
@@ -99,6 +102,11 @@ export interface McpHttpOptions {
   audit?: McpCoreOptions["audit"]
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
   approval?: McpCoreOptions["approval"]
+  /**
+   * HTTP API (config.api, specs/http.md). {basePath}/<버전>/** 경로. 없음 = HTTP API 없음.
+   * 경로 표 검사 실패 (빌드 오류와 같은 issue) = 생성 시 MextBuildError
+   */
+  api?: ApiConfig
 }
 
 /** fetch 의 두 번째 인자. waitUntil = 응답 후 실행 유지 (handler.js 플랫폼, tasks §10) */
@@ -136,7 +144,7 @@ export interface McpFetchHandler {
 
 /**
  * Streamable HTTP (2026-07-28) 의 transport 무관 처리 (Web Request → Response).
- * 순서: Host (allowedHosts, 모든 경로 403) → 경로 (routes · 404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
+ * 순서: Host (allowedHosts, 모든 경로 403) → OAuth well-known → HTTP API (api, specs/http.md) → 경로 (routes · 404) → Origin (403) → 메서드 (POST 외 405) → 본문 (413) → auth (401) → SDK createMcpHandler.
  * SDK 가 요청별 버전 · 헤더 검증 (-32020) · server/discover · Mcp-Param-Command · 2025 레거시 stateless 를 처리.
  * progressToken 있는 2026-07-28 요청 = SSE 응답 (진행률 알림), 그 외 = JSON.
  */
@@ -189,6 +197,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
 
   const allowedHosts = options.server?.allowedHosts
+  const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes)
 
   const handle = async (request: Request, context: McpFetchContext | undefined): Promise<Response> => {
     const url = new URL(request.url)
@@ -205,6 +214,10 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
       if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" })
       return jsonResponse(200, protectedResourceMetadata(oauth, url))
+    }
+    if (httpApi) {
+      const answered = await httpApi(request, url, context)
+      if (answered) return answered
     }
     if (routes && url.pathname !== MCP_PATH) {
       const routed = await routes(request, url)
@@ -422,6 +435,33 @@ function routeGuard(options: McpHttpOptions, report: (error: unknown) => void): 
       return principal
     },
   }
+}
+
+/** HTTP API (specs/http.md) 처리기. /mcp 와 같은 Origin 판정 · WWW-Authenticate · 본문 상한 · state · 감사 */
+function httpApiHandler(
+  options: McpHttpOptions,
+  app: () => Promise<MextApp>,
+  resourceUpdated: (uri: string) => Promise<void>,
+  report: (error: unknown) => void,
+  maxBodyBytes: number,
+): HttpApiHandler {
+  const { api, table } = assertHttpPaths(options.registry, options.api, options.routes ?? [])
+  return createHttpApi({
+    registry: options.registry,
+    api: api!,
+    table: table!,
+    app,
+    resourceUpdated,
+    report,
+    maxBodyBytes,
+    originAllowed: (origin) => originAllowed(origin, options.server?.allowedOrigins),
+    challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, url) : undefined),
+    ...(options.auth ? { auth: options.auth } : {}),
+    ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
+    ...(options.audit ? { audit: options.audit } : {}),
+    ...(options.approval ? { approval: options.approval } : {}),
+    ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
+  })
 }
 
 export interface McpHttpServer {
