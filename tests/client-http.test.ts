@@ -155,6 +155,22 @@ describe("HTTP 모드 호출 (§11)", () => {
     assert.equal(retired.details.current, "v2")
   })
 
+  test("fetch 실패 = CallError REMOTE_ERROR (cause 원래 예외), 취소 = signal.reason", async () => {
+    const down = new TypeError("fetch failed")
+    const fetch = (async () => {
+      throw down
+    }) as typeof globalThis.fetch
+    const client = createClient({ url: BASE, version: "v2", fetch })
+    const failed = await client.call("users.get", { id: "u1" }).catch((e: unknown) => e)
+    assert.ok(isCallError(failed, "REMOTE_ERROR"))
+    assert.equal(failed.cause, down)
+    assert.ok(isCallError(await client.commands().catch((e: unknown) => e), "REMOTE_ERROR"))
+    const controller = new AbortController()
+    const reason = new Error("stop")
+    controller.abort(reason)
+    assert.equal(await client.call("users.get", { id: "u1" }, { signal: controller.signal }).catch((e: unknown) => e), reason)
+  })
+
   test("입력 요청 428 → onInput → 재시도 (Mext-Input-Responses · Mext-Input-State)", async () => {
     const { fetch, sent } = server()
     const client = createClient({ url: BASE, version: "v2", fetch })
