@@ -1144,7 +1144,6 @@ export 검사      auth = true · false · "optional", origin = boolean, maxBody
                  위 인증 · Origin · 본문 상한의 "기본" = 이 설정이 없을 때
 표시             mext build: 출력 Route 표에 Auth · Origin · Body 열, manifest routes[] 에 적용 값 auth (true · "optional" · false) · origin (boolean) ·
                  maxBodyBytes (바이트 수 · false. true = server.maxBodyBytes 값). 참고용 (실행은 모듈 export + 설정으로 판정, manifestHash 무관)
-                 미구현: routes 설정 기본값 · 표시 전체
 충돌             MCP 엔드포인트 경로 · /.well-known/oauth-protected-resource* · 같은 경로 = 빌드 오류
 적용             HTTP (dev · start · server.js · handler.js). stdio · CLI 없음
 폴더 설정         routesDir. 기본 "routes"

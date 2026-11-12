@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url"
 import {
   buildProject,
   createMcpFetchHandler,
+  formatBuildSummary,
+  loadConfig,
   createRegistry,
   loadRoutes,
   MextBuildError,
@@ -401,7 +403,7 @@ describe("route export auth · origin (§12.4)", () => {
       assert.equal((await send(bare, "/me")).status, 401)
       assert.equal((await send(bare, "/me")).headers.get("www-authenticate"), "Bearer")
       assert.deepEqual(await (await send(bare, "/maybe", bearer("good"))).json(), { id: "anonymous", kind: "anonymous" })
-      assert.deepEqual(warnings, ["route /me: export auth = true but mext.config.ts has no auth. Every request is 401"])
+      assert.deepEqual(warnings, ["route /me: auth = true (export auth or routes.auth) but mext.config.ts has no auth. Every request is 401"])
     } finally {
       await bare.close()
     }
@@ -561,6 +563,122 @@ describe("route export maxBodyBytes (§12.4 본문 상한)", () => {
 
 /* ---------------------------------------------------------------- mext build → handler.js · mext start */
 
+/* ---------------------------------------------------------------- 설정 routes 기본값 */
+
+const DEFAULTS_FILES: Record<string, string> = {
+  "package.json": FILES["package.json"]!,
+  "mext.config.ts": `import { ANONYMOUS, unauthenticated } from "@obov/mext"
+export default {
+  server: { allowedOrigins: ["loopback"], maxBodyBytes: 32 },
+  routes: { auth: true, origin: true, maxBodyBytes: 16 },
+  async auth({ authorization }) {
+    if (authorization === undefined) return ANONYMOUS
+    if (authorization === "Bearer good") return { id: "user_1", kind: "token", scopes: [] }
+    throw unauthenticated("invalid_token")
+  },
+}
+`,
+  "commands/ping.ts": PING,
+  // export 없음 = 설정 기본값 (auth · origin · 16 바이트)
+  "routes/plain.ts": `export const GET = (request, ctx) => Response.json({ id: ctx.principal.id })
+export const POST = async (request, ctx) => Response.json({ size: (await request.text()).length })
+`,
+  // export 로 끄기 (false 도 덮어쓴다)
+  "routes/webhook.ts": `export const auth = false
+export const origin = false
+export const maxBodyBytes = false
+export const POST = async (request, ctx) => Response.json({ size: (await request.text()).length, principal: ctx.principal ?? null })
+`,
+  // 키별 독립: auth 만 덮어쓰고 origin · maxBodyBytes 는 설정 값
+  "routes/maybe.ts": `export const auth = "optional"
+export const POST = async (request, ctx) => Response.json({ kind: ctx.principal.kind, size: (await request.text()).length })
+`,
+  "routes/server-limit.ts": `export const maxBodyBytes = true
+export const POST = async (request) => Response.json({ size: (await request.text()).length })
+`,
+}
+
+describe("설정 routes 기본값 (§12.4)", () => {
+  let dir: string
+  let dev: McpFetchHandler
+  let built: FetchHandler
+  let manifest: BuildManifest
+  let summary: string
+  const token = { Authorization: "Bearer good" }
+  const post = (body: string, headers: Record<string, string> = {}): RequestInit => ({ method: "POST", headers, body })
+  before(async () => {
+    dir = writeProject("defaults", DEFAULTS_FILES)
+    const config = await loadConfig(dir)
+    dev = createMcpFetchHandler({
+      registry: createRegistry({ commands: [] }),
+      routes: await loadRoutes(join(dir, "routes")),
+      auth: config.auth!,
+      server: { allowedOrigins: config.server!.allowedOrigins!, maxBodyBytes: config.server!.maxBodyBytes! },
+      routeDefaults: config.routes!,
+    })
+    const result = await buildProject({ cwd: dir, outDir: join(dir, ".mext") })
+    manifest = result.manifest
+    summary = formatBuildSummary(result, dir)
+    built = ((await import(pathToFileURL(join(dir, ".mext", "handler.js")).href)) as { default: FetchHandler }).default
+  })
+  after(() => dev.close())
+
+  for (const [name, target] of [
+    ["mext dev (loadRoutes)", () => dev],
+    ["mext build → handler.js", () => built],
+  ] as const) {
+    test(`${name}: export 없는 route = 설정 auth · origin · maxBodyBytes`, async () => {
+      assert.equal((await send(target(), "/plain")).status, 401)
+      assert.deepEqual(await (await send(target(), "/plain", { headers: token })).json(), { id: "user_1" })
+      assert.equal((await send(target(), "/plain", { headers: { ...token, Origin: "https://evil.example" } })).status, 403)
+      assert.equal((await send(target(), "/plain", post("x".repeat(17), token))).status, 413)
+      assert.deepEqual(await (await send(target(), "/plain", post("x".repeat(16), token))).json(), { size: 16 })
+    })
+
+    test(`${name}: export false = 설정 기본값을 끈다 · 키별 독립 · true = server.maxBodyBytes`, async () => {
+      const hook = await send(target(), "/webhook", post("x".repeat(100), { Origin: "https://evil.example" }))
+      assert.deepEqual(await hook.json(), { size: 100, principal: null })
+      assert.deepEqual(await (await send(target(), "/maybe", post("ok"))).json(), { kind: "anonymous", size: 2 })
+      assert.equal((await send(target(), "/maybe", post("ok", { Origin: "https://evil.example" }))).status, 403)
+      assert.equal((await send(target(), "/maybe", post("x".repeat(17)))).status, 413)
+      assert.equal((await send(target(), "/server-limit", post("x".repeat(32), token))).status, 200)
+      assert.equal((await send(target(), "/server-limit", post("x".repeat(33), token))).status, 413)
+    })
+  }
+
+  test("manifest routes[] = 적용 값 (true = server.maxBodyBytes 값) · 빌드 출력 Auth · Origin · Body 열", () => {
+    assert.deepEqual(
+      manifest.routes!.map(({ path, auth, origin, maxBodyBytes }) => ({ path, auth, origin, maxBodyBytes })),
+      [
+        { path: "/maybe", auth: "optional", origin: true, maxBodyBytes: 16 },
+        { path: "/plain", auth: true, origin: true, maxBodyBytes: 16 },
+        { path: "/server-limit", auth: true, origin: true, maxBodyBytes: 32 },
+        { path: "/webhook", auth: false, origin: false, maxBodyBytes: false },
+      ],
+    )
+    const rows = summary.split("\n").filter((l) => /^\s+(Route|\/)/.test(l)).map((l) => l.trim().split(/\s{2,}/))
+    assert.deepEqual(rows, [
+      ["Route", "Methods", "Auth", "Origin", "Body"],
+      ["/maybe", "POST", "optional", "yes", "16 B"],
+      ["/plain", "GET · POST", "yes", "yes", "16 B"],
+      ["/server-limit", "POST", "yes", "yes", "32 B"],
+      ["/webhook", "POST", "-", "-", "-"],
+    ])
+  })
+
+  test("mext.config.ts routes 형식 오류 = 설정 오류", async () => {
+    for (const [i, value] of ["true", "{ auth: 'yes' }", "{ origin: 1 }", "{ maxBodyBytes: 0 }", "{ cors: true }"].entries()) {
+      const sub = join(dir, "bad", String(i))
+      mkdirSync(sub, { recursive: true })
+      writeFileSync(join(sub, "mext.config.ts"), `export default { routes: ${value} }\n`)
+      await assert.rejects(loadConfig(sub), /mext\.config\.ts: routes/, value)
+    }
+  })
+})
+
+/** export · 설정 기본값 없음 = 적용 값 전부 false (manifest 표시) */
+const NONE = { auth: false, origin: false, maxBodyBytes: false } as const
+
 describe("mext build → handler.js · mext start (server.js)", () => {
   let dir: string
   let outDir: string
@@ -587,11 +705,11 @@ describe("mext build → handler.js · mext start (server.js)", () => {
 
   test("manifest.routes = 경로 · 파일 · 메서드 · 모듈 (경로 순, [name] → _name_)", () => {
     assert.deepEqual(manifest.routes, [
-      { path: "/", file: "index.ts", methods: ["GET"], module: "routes/index.js" },
-      { path: "/boom", file: "boom.ts", methods: ["GET", "POST"], module: "routes/boom.js" },
-      { path: "/connect/github", file: "connect/github.ts", methods: ["GET", "POST"], module: "routes/connect/github.js" },
-      { path: "/items/[id]", file: "items/[id].ts", methods: ["GET", "DELETE"], module: "routes/items/_id_.js" },
-      { path: "/items/new", file: "items/new.ts", methods: ["GET"], module: "routes/items/new.js" },
+      { path: "/", file: "index.ts", methods: ["GET"], module: "routes/index.js", ...NONE },
+      { path: "/boom", file: "boom.ts", methods: ["GET", "POST"], module: "routes/boom.js", ...NONE },
+      { path: "/connect/github", file: "connect/github.ts", methods: ["GET", "POST"], module: "routes/connect/github.js", ...NONE },
+      { path: "/items/[id]", file: "items/[id].ts", methods: ["GET", "DELETE"], module: "routes/items/_id_.js", ...NONE },
+      { path: "/items/new", file: "items/new.ts", methods: ["GET"], module: "routes/items/new.js", ...NONE },
     ])
     for (const r of manifest.routes!) assert.ok(readFileSync(join(outDir, r.module), "utf8").length > 0, r.module)
   })

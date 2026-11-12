@@ -84,6 +84,7 @@ async function main(): Promise<void> {
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
+    ...(config.routes ? { routeDefaults: config.routes } : {}),
     ...(routes.length > 0 ? { routes } : {}),
     ...mcpDeclarations(config),
     audit: tapped.audit,

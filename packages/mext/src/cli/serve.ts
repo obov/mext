@@ -71,6 +71,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       ...(config.auth ? { auth: config.auth } : {}),
       ...(config.tools ? { tools: config.tools } : {}),
       ...(config.oauth ? { oauth: config.oauth } : {}),
+      ...(config.routes ? { routeDefaults: config.routes } : {}),
       ...(routes.length > 0 ? { routes } : {}),
       ...mcpDeclarations(config, io.env),
       server: { ...httpServerOptions(config), host, port },

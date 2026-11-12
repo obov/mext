@@ -3,7 +3,7 @@ import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
 import type { ManifestPrompt } from "./prompt.ts"
 import type { ManifestResource } from "./resource.ts"
-import type { RouteMethod } from "./route.ts"
+import type { RouteAuth, RouteMethod } from "./route.ts"
 import { loadRegistry } from "./scan.ts"
 
 export const MANIFEST_SCHEMA_VERSION = 1
@@ -153,6 +153,11 @@ export interface BuildManifestRoute {
   methods: RouteMethod[]
   /** .mext/ 기준 상대 경로. routes/items/[id].ts → "routes/items/[id].js" */
   module: string
+  /** 적용 값 (export > 설정 routes > 없음 = false). 참고용: 실행은 모듈 export + 설정으로 판정. 0.7.0 전 빌드 = 없음 */
+  auth?: RouteAuth
+  origin?: boolean
+  /** 바이트 (true = server.maxBodyBytes 값) · false = 상한 없음 */
+  maxBodyBytes?: number | false
 }
 
 /**

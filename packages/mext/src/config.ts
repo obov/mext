@@ -9,6 +9,7 @@ import { isSegment } from "./ids.ts"
 import { allowedHostProblem } from "./mcp/host.ts"
 import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
+import { routeOptionsProblem, type RouteOptions } from "./route.ts"
 import { stateProblem, type MextState } from "./state.ts"
 
 /** mext.config.ts 의 default export */
@@ -61,6 +62,11 @@ export interface MextConfig {
   state?: MextState
   /** HTTP 경로 폴더 (§12.4). 설정 파일 위치 (cwd) 기준. 기본 "routes". 폴더 없음 = route 없음 */
   routesDir?: string
+  /**
+   * 모든 route 의 auth · origin · maxBodyBytes 기본값 (§12.4). route 모듈의 export 가 있으면 그 값 (false 포함).
+   * 없음 = route 마다 export 로 켠다 (기본 = 인증 · Origin 검사 · 본문 상한 없음)
+   */
+  routes?: RouteOptions
   /**
    * 감사 (§11.1). sink = 변경 명령어 호출 1건마다 AuditEvent 1건 (모든 어댑터). 없으면 감사 없음.
    * mext 는 저장소에 의존하지 않는다: 저장 · 조회는 sink 가 한다
@@ -146,7 +152,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "promptsDir", "audit", "approval", "types"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -290,6 +296,13 @@ function validateConfig(value: unknown): MextConfig {
   if (c.commandsDir !== undefined && typeof c.commandsDir !== "string") fail("commandsDir must be a string")
   if (c.resourcesDir !== undefined && typeof c.resourcesDir !== "string") fail("resourcesDir must be a string")
   if (c.routesDir !== undefined && typeof c.routesDir !== "string") fail("routesDir must be a string")
+  if (c.routes !== undefined) {
+    if (typeof c.routes !== "object" || c.routes === null || Array.isArray(c.routes)) fail("routes must be an object ({ auth, origin, maxBodyBytes })")
+    const extra = Object.keys(c.routes as object).filter((k) => k !== "auth" && k !== "origin" && k !== "maxBodyBytes")
+    if (extra.length > 0) fail(`routes: unknown key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")} (auth · origin · maxBodyBytes)`)
+    const problem = routeOptionsProblem(c.routes as Record<string, unknown>)
+    if (problem !== undefined) fail(problem.replace(/^export /, "routes."))
+  }
   if (c.promptsDir !== undefined && typeof c.promptsDir !== "string") fail("promptsDir must be a string")
   if (c.types !== undefined && typeof c.types !== "boolean" && (typeof c.types !== "string" || !c.types.endsWith(".ts"))) {
     fail('types must be true or a .ts file path (e.g. "./mext.gen.ts")')

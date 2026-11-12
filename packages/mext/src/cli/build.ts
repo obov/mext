@@ -47,7 +47,19 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
     ]).map((l) => `  ${l}`),
     "",
     ...(manifest.routes?.length
-      ? [...table([["Route", "Methods"], ...manifest.routes.map((r) => [r.path, r.methods.join(" · ")])]).map((l) => `  ${l}`), ""]
+      ? [
+          ...table([
+            ["Route", "Methods", "Auth", "Origin", "Body"],
+            ...manifest.routes.map((r) => [
+              r.path,
+              r.methods.join(" · "),
+              r.auth === "optional" ? "optional" : r.auth === true ? "yes" : "-",
+              r.origin === true ? "yes" : "-",
+              typeof r.maxBodyBytes === "number" ? formatBytes(r.maxBodyBytes) : "-",
+            ]),
+          ]).map((l) => `  ${l}`),
+          "",
+        ]
       : []),
     `Start: ${runtimeExec} ${dir}/server.js [--stdio]`,
   ]
@@ -83,7 +95,7 @@ export function buildHelp(): string {
     "",
     "Output (.mext/):",
     ...table([
-      ["manifest.json", "schemaVersion · mextVersion · buildId · manifestHash · namespaces · commands · resources · prompts · routes (+ module)"],
+      ["manifest.json", "schemaVersion · mextVersion · buildId · manifestHash · namespaces · commands · resources · prompts · routes (+ module · auth · origin · maxBodyBytes)"],
       ["server.js", "node .mext/server.js [--stdio]. PORT · HOST environment variables"],
       ["handler.js", "export default { fetch(request) } (Web Request → Response)"],
       ["config.js", "mext.config.ts bundle (when present)"],
@@ -102,4 +114,11 @@ export function buildHelp(): string {
     "All validation errors are reported at once (exit 1).",
   ]
   return `${lines.join("\n")}\n`
+}
+
+/** 본문 상한 표시: 1 KiB · 1 MiB 단위로 나누어 떨어지면 그 단위, 아니면 바이트 */
+function formatBytes(bytes: number): string {
+  if (bytes % (1024 * 1024) === 0) return `${bytes / 1024 / 1024} MiB`
+  if (bytes % 1024 === 0) return `${bytes / 1024} KiB`
+  return `${bytes} B`
 }

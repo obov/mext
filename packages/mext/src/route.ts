@@ -11,7 +11,7 @@ import type { Principal } from "./principal.ts"
 /**
  * Routes (§12.4): MCP 엔드포인트 밖 HTTP 경로. routes/**\/*.ts 파일 경로 = URL 경로.
  * HTTP (dev · start · server.js · handler.js) 전용. stdio · CLI 없음.
- * Origin 검사 · auth = 기본 없음. 모듈의 export origin · auth 로 route 마다 켠다.
+ * Origin 검사 · auth = 기본 없음. 모듈의 export origin · auth 로 route 마다 켠다 (설정 routes = 모든 route 의 기본값, export 가 덮어씀).
  * Registry 와 별개 집합 (D1): 명령어 계약 (help · tools · manifestHash) 과 공유하는 것이 없다
  */
 
@@ -70,6 +70,18 @@ export function routeOptionsProblem(mod: Record<string, unknown>): string | unde
     return "export maxBodyBytes must be a positive integer (bytes) or a boolean"
   }
   return undefined
+}
+
+/** 적용 값: export (undefined 가 아니면, false 포함) > 설정 기본값 (routes) > 없음. 키별 독립 */
+export function resolveRouteOptions(mod: RouteOptions, defaults: RouteOptions | undefined): RouteOptions {
+  const out: RouteOptions = {}
+  const auth = mod.auth ?? defaults?.auth
+  const origin = mod.origin ?? defaults?.origin
+  const maxBodyBytes = mod.maxBodyBytes ?? defaults?.maxBodyBytes
+  if (auth !== undefined) out.auth = auth
+  if (origin !== undefined) out.origin = origin
+  if (maxBodyBytes !== undefined) out.maxBodyBytes = maxBodyBytes
+  return out
 }
 
 /** route 본문 상한 초과 응답 (specs/http.md REQUEST_REJECTED too_large 와 같은 모양) */
@@ -271,6 +283,8 @@ export interface RouteDispatchOptions {
   guard?: RouteGuard
   /** export maxBodyBytes = true 의 상한 (server.maxBodyBytes). 기본 MAX_BODY_BYTES */
   maxBodyBytes?: number
+  /** 설정 routes: export 가 없는 키의 기본값 */
+  defaults?: RouteOptions
 }
 
 /**
@@ -350,15 +364,16 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
       // export origin · maxBodyBytes · auth (§12.4). 순서 = Origin → 본문 상한 → auth → 핸들러
       const problem = routeOptionsProblem(mod as Record<string, unknown>)
       if (problem !== undefined) throw new TypeError(`${route.file ?? route.path}: ${problem}`)
+      const applied = resolveRouteOptions(mod, options.defaults)
       const guard = options.guard
-      if (mod.origin === true) {
+      if (applied.origin === true) {
         if (!guard) throw new TypeError(`${route.file ?? route.path}: export origin needs the HTTP adapter`)
         const rejected = guard.origin(request)
         if (rejected) return head ? await withoutBody(rejected) : rejected
       }
       let input = request
-      if (mod.maxBodyBytes !== undefined && mod.maxBodyBytes !== false) {
-        const limit = mod.maxBodyBytes === true ? (options.maxBodyBytes ?? MAX_BODY_BYTES) : mod.maxBodyBytes
+      if (applied.maxBodyBytes !== undefined && applied.maxBodyBytes !== false) {
+        const limit = applied.maxBodyBytes === true ? (options.maxBodyBytes ?? MAX_BODY_BYTES) : applied.maxBodyBytes
         const body = limitBody(request, limit)
         if (body === "too-large") {
           await request.body?.cancel().catch(() => {})
@@ -368,9 +383,9 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
         limited = { exceeded: body.exceeded, limit }
       }
       let principal: Principal | undefined
-      if (mod.auth === true || mod.auth === "optional") {
+      if (applied.auth === true || applied.auth === "optional") {
         if (!guard) throw new TypeError(`${route.file ?? route.path}: export auth needs the HTTP adapter`)
-        const result = await guard.authenticate(request, mod.auth, { method, path: route.path })
+        const result = await guard.authenticate(request, applied.auth, { method, path: route.path })
         if (result instanceof Response) return head ? await withoutBody(result) : result
         principal = result
       }

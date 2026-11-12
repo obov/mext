@@ -11,7 +11,8 @@ import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifes
 import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
 import { collectRegistry } from "./registry.ts"
 import { collectResources, collectResourceSet, describeResource, resourceEntries } from "./resource.ts"
-import { collectRoutes } from "./route.ts"
+import { MAX_BODY_BYTES } from "./mcp/constants.ts"
+import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
 import { resolveTypesPath, writeTypes } from "./typegen.ts"
 import { mextVersion } from "./version.ts"
@@ -246,7 +247,20 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(routes.routes.length > 0
       ? {
           routes: routes.routes
-            .map((r) => ({ path: r.path, file: r.file, methods: r.methods, module: `${routeModuleName(r.file)}.js` }))
+            .map((r) => {
+              // 적용 값 (§12.4 표시). true = server.maxBodyBytes 값
+              const applied = resolveRouteOptions(r.module, config.routes)
+              const max = applied.maxBodyBytes ?? false
+              return {
+                path: r.path,
+                file: r.file,
+                methods: r.methods,
+                module: `${routeModuleName(r.file)}.js`,
+                auth: applied.auth ?? false,
+                origin: applied.origin ?? false,
+                maxBodyBytes: max === true ? (config.server?.maxBodyBytes ?? MAX_BODY_BYTES) : max,
+              }
+            })
             .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
         }
       : {}),

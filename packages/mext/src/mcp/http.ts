@@ -9,7 +9,7 @@ import { defaultSurface, reportedClient, surfaceOf, type BuiltinSurface, type Re
 import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
-import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod } from "../route.ts"
+import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod, type RouteOptions } from "../route.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, MCP_PATH } from "./constants.ts"
 import { hostAllowed, LOOPBACK_ENTRY, LOOPBACK_HOSTNAMES } from "./host.ts"
 import type { Instrumentation } from "../instrumentation.ts"
@@ -85,9 +85,11 @@ export interface McpHttpOptions {
   oauth?: OAuthResourceOptions
   /**
    * routes/ (§12.4). MCP 엔드포인트 밖 경로. ctx.app = MCP 와 같은 인스턴스.
-   * Origin 검사 · auth = 기본 없음. 모듈의 export origin · auth 가 있으면 allowedOrigins · auth 를 /mcp 와 같은 규칙으로
+   * Origin 검사 · auth = 기본 없음. 모듈의 export origin · auth (없으면 routeDefaults) 가 있으면 allowedOrigins · auth 를 /mcp 와 같은 규칙으로
    */
   routes?: readonly RouteEntry[]
+  /** 설정 routes (§12.4): 모든 route 의 auth · origin · maxBodyBytes 기본값. 모듈 export 가 덮어쓴다 */
+  routeDefaults?: RouteOptions
   /** 주입 state (§12.1). 자원 구독 · ctx.resourceUpdated (§12.5) */
   state?: MextState
   /** McpCoreOptions.taskTiming (테스트) */
@@ -152,6 +154,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
         resourceUpdated,
         guard: routeGuard(options, report),
         maxBodyBytes: options.server?.maxBodyBytes ?? MAX_BODY_BYTES,
+        ...(options.routeDefaults ? { defaults: options.routeDefaults } : {}),
       })
     : undefined
   const factory = createMcpServerFactory({
@@ -390,7 +393,7 @@ function routeGuard(options: McpHttpOptions, report: (error: unknown) => void): 
         if (mode === "optional") return ANONYMOUS
         if (!warned.has(route.path)) {
           warned.add(route.path)
-          report(new Error(`route ${route.path}: export auth = true but mext.config.ts has no auth. Every request is 401`))
+          report(new Error(`route ${route.path}: auth = true (export auth or routes.auth) but mext.config.ts has no auth. Every request is 401`))
         }
         return challenge(unauthenticated("missing_token"), request)
       }
