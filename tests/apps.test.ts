@@ -294,7 +294,12 @@ describe("UI 자원 (resources/list · read)", () => {
         {
           id: "sales.report",
           file: "sales/report.ts",
-          command: cmd({ description: "Sales report", readOnly: true, scopes: ["sales:read"], ui: { entry: "./_report/view.html", csp: { connectDomains: ["https://api.example.com"] }, prefersBorder: true } }),
+          command: cmd({
+            description: "Sales report",
+            readOnly: true,
+            scopes: ["sales:read"],
+            ui: { entry: "./_report/view.html", csp: { connectDomains: ["https://api.example.com"] }, permissions: ["clipboardWrite", "camera"], prefersBorder: true },
+          }),
         },
         { id: "sales.chart", file: "sales/chart.ts", command: cmd({ description: "Chart", readOnly: true, ui: "./_chart.html" }) },
         // 화면 없는 ui (visibility 만) = UI 자원 없음
@@ -320,7 +325,8 @@ describe("UI 자원 (resources/list · read)", () => {
   const auth = ({ authorization }: { authorization: string | undefined }): Principal => TOKENS[(authorization ?? "").replace(/^Bearer\s+/i, "")] ?? (() => { throw new Error("unknown token") })()
   /** 2026-07-28 resources/read (Mcp-Name = uri 헤더) */
   const readUi = (url: string, uri: string, who: RpcOptions = {}) => rpc(url, "resources/read", { uri }, { ...who, headers: { "Mcp-Name": uri } })
-  const REPORT_META = { ui: { csp: { connectDomains: ["https://api.example.com"] }, prefersBorder: true } }
+  // permissions = 사양 모양 { <이름>: {} } (defineCommand 의 배열을 바꾼다)
+  const REPORT_META = { ui: { csp: { connectDomains: ["https://api.example.com"] }, permissions: { clipboardWrite: {}, camera: {} }, prefersBorder: true } }
 
   test("목록 = 화면 있는 ui 명령어 (name = ID · mimeType · _meta.ui) · read = HTML · 캐시 public 300000 · scopes 없음 (anonymous) · capability", async () => {
     const registry = withViews(commands(), views())

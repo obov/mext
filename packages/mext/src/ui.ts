@@ -198,9 +198,11 @@ export interface UiResourceEntry {
   meta?: Record<string, unknown>
 }
 
-/** 자원 _meta.ui 값 (적은 것만, 키 순서 고정). 없음 = undefined */
+/** 자원 _meta.ui 값 (적은 것만, 키 순서 고정). permissions = 사양 모양 { <이름>: {} }. 없음 = undefined */
 export function uiResourceMeta(ui: Readonly<CommandUi>): Record<string, unknown> | undefined {
-  const meta = Object.fromEntries(RESOURCE_KEYS.filter((k) => ui[k] !== undefined).map((k) => [k, structuredClone(ui[k])]))
+  const value = (k: (typeof RESOURCE_KEYS)[number]): unknown =>
+    k === "permissions" ? Object.fromEntries(ui.permissions!.map((p) => [p, {}])) : structuredClone(ui[k])
+  const meta = Object.fromEntries(RESOURCE_KEYS.filter((k) => ui[k] !== undefined).map((k) => [k, value(k)]))
   return Object.keys(meta).length > 0 ? meta : undefined
 }
 
