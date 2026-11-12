@@ -281,7 +281,7 @@ Bun.serve({ fetch: (request) => (new URL(request.url).pathname === "/mcp" ? mext
                응답 text/event-stream = 버퍼링 · 압축 없이 흘려보낸다 (진행률이 끝에 한꺼번에 오거나, 취소가 서버에 닿지 않는다)
                mext 는 SSE 응답에 X-Accel-Buffering: no 를 붙인다 (nginx). 그 외 프록시는 버퍼링을 끈다
                클라이언트 연결 종료를 mext 요청 종료로 잇는다 (취소 = 응답 스트림 종료, mext.md §6)
-               요청 본문 상한 4MB. 프록시의 상한 · 읽기 시간 제한이 더 작으면 그 값
+               요청 본문 상한 = server.maxBodyBytes (기본 4 MiB, mext.md §6). 프록시의 상한 · 읽기 시간 제한이 더 작으면 그 값
 Origin 검사     mext 는 요청의 Origin 헤더를 server.allowedOrigins 와 비교한다 (mext.md §6 보안). 요청의 Host 와 비교하지 않는다:
                같은 출처 요청인지 mext 는 알지 못한다 (프록시 · 마운트 모두)
                브라우저는 같은 출처 POST 에도 Origin (웹 앱 출처) 을 붙이고, 프록시는 그 값을 그대로 넘긴다
