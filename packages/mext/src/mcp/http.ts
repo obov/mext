@@ -333,15 +333,22 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
       inflight.delete(controller)
     })
     const hasBody = req.method !== "GET" && req.method !== "HEAD"
+    const body = hasBody ? nodeBody(req) : undefined
+    // 응답이 끝났는데 읽지 않은 본문 (413 · 403 · 401 · 404 · 본문을 읽지 않는 핸들러) = 버리며 읽어 keep-alive 연결을 살린다
+    if (body) res.once("finish", () => body.discard(res))
     const request = new Request(requestUrl(req), {
       method: req.method ?? "GET",
       headers: nodeHeaders(req),
-      ...(hasBody ? { body: nodeBody(req), duplex: "half" as const } : {}),
+      ...(body ? { body: body.stream, duplex: "half" as const } : {}),
       signal: controller.signal,
     })
     core
       .fetch(request)
-      .then((response) => sendResponse(res, response))
+      .then((response) => {
+        // 남은 본문이 버림 상한보다 크다고 선언됨 = 읽지 않고 응답 후 연결 종료
+        if (body && !req.complete && Number(req.headers["content-length"] ?? 0) > DISCARD_BODY_BYTES) res.setHeader("Connection", "close")
+        return sendResponse(res, response)
+      })
       .catch((error: unknown) => {
         report(error)
         if (!res.headersSent && !res.destroyed) sendJson(res, 500, rpcError(-32_603, "Internal server error"))
@@ -491,14 +498,30 @@ function statelessHeaders(source: Headers): Headers {
   return headers
 }
 
+/** 응답 후 버리며 읽는 남은 요청 본문의 상한 (바이트). 넘으면 연결 종료 */
+const DISCARD_BODY_BYTES = 64 * 1024 * 1024
+
 /**
  * IncomingMessage → 요청 본문 스트림 (backpressure = pause · resume).
  * Readable.toWeb 대신 직접: Node 22 의 toWeb 스트림은 cancel (413 · 403 조기 거부) 뒤 남은 본문이 도착하면
- * 닫힌 controller 에 enqueue 해 프로세스가 죽는다 (ERR_INVALID_STATE). cancel = 남은 본문 버림 (Node 기본 동작과 같음)
+ * 닫힌 controller 에 enqueue 해 프로세스가 죽는다 (ERR_INVALID_STATE). cancel = 남은 본문 버림.
+ * discard = 응답 후 남은 본문을 버리며 읽는다 (pause 된 채 두면 클라이언트의 본문 쓰기가 멈추고 같은 연결의 다음 요청이
+ * 처리되지 않는다). DISCARD_BODY_BYTES 를 넘으면 연결 종료
  */
-function nodeBody(req: IncomingMessage): ReadableStream<Uint8Array> {
+function nodeBody(req: IncomingMessage): { stream: ReadableStream<Uint8Array>; discard(res: ServerResponse): void } {
   let done = false
-  return new ReadableStream<Uint8Array>({
+  const discard = (res: ServerResponse): void => {
+    done = true
+    if (req.complete || req.destroyed) return
+    let size = 0
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.byteLength
+      if (size > DISCARD_BODY_BYTES) req.socket.destroy()
+    })
+    // Connection: close 응답 = Node 가 응답 후 연결을 닫는다. 남은 본문을 읽을 필요 없음
+    if (res.getHeader("connection") !== "close") req.resume()
+  }
+  const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       req.on("data", (chunk: Buffer) => {
         if (done) return
@@ -525,6 +548,7 @@ function nodeBody(req: IncomingMessage): ReadableStream<Uint8Array> {
       req.resume()
     },
   })
+  return { stream, discard }
 }
 
 function nodeHeaders(req: IncomingMessage): Headers {
