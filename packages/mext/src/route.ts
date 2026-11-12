@@ -54,7 +54,7 @@ export type RouteModule = Partial<Record<RouteMethod, RouteHandler>> & RouteOpti
  */
 export interface RouteGuard {
   /** export origin = true. Origin 헤더가 있고 허용 밖 = 403 */
-  origin(request: Request): Response | undefined
+  origin(request: Request): Promise<Response | undefined>
   /** export auth. 반환 Principal = ctx.principal */
   authenticate(request: Request, auth: true | "optional", route: { method: RouteMethod; path: string }): Promise<Principal | Response>
 }
@@ -368,7 +368,7 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
       const guard = options.guard
       if (applied.origin === true) {
         if (!guard) throw new TypeError(`${route.file ?? route.path}: export origin needs the HTTP adapter`)
-        const rejected = guard.origin(request)
+        const rejected = await guard.origin(request)
         if (rejected) return head ? await withoutBody(rejected) : rejected
       }
       let input = request

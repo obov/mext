@@ -86,7 +86,7 @@ npx mext run --url https://api.example.com/mcp users get usr_123
 npx mext logout --url https://api.example.com/mcp
 ```
 
-설정 (`mext.config.ts`, 선택): `commandsDir` · `resourcesDir` · `promptsDir` · `routesDir` · `app` (ctx.app) · `auth` (Authorization → 주체) · `tools` (`execute` · `split` · `command`) · `server` (`host` · `port` · `allowedOrigins` · `allowedHosts` = 허용 Host, 기본 검사 없음 · `maxBodyBytes` = POST /mcp 본문 상한, 기본 4 MiB) · `routes` (모든 route 의 `auth` · `origin` · `maxBodyBytes` 기본값, route export 가 덮어씀) · `oauth` · `localPrincipal` · `cli` · `mcp` · `secret` · `state`.
+설정 (`mext.config.ts`, 선택): `commandsDir` · `resourcesDir` · `promptsDir` · `routesDir` · `app` (ctx.app) · `auth` (Authorization → 주체) · `tools` (`execute` · `split` · `command`) · `server` (`host` · `port` · `allowedOrigins` · `allowedHosts` = 허용 Host, 기본 검사 없음. 둘 다 목록 또는 요청마다 부르는 함수 `(origin) => boolean | Promise<boolean>` · `maxBodyBytes` = POST /mcp 본문 상한, 기본 4 MiB) · `routes` (모든 route 의 `auth` · `origin` · `maxBodyBytes` 기본값, route export 가 덮어씀) · `oauth` · `localPrincipal` · `cli` · `mcp` · `secret` · `state`.
 
 ## MCP 확장 기능 (resources · prompts · tasks …)
 

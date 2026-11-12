@@ -610,7 +610,6 @@ Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts
                       목록 규칙을 함께 쓰려면 함수 안에서 originAllowed(origin, ["loopback"]) (@obov/mext)
                형식 검사 = 문자열 배열 또는 함수. 그 외 = 설정 오류
                적용 = /mcp · routes/ (export origin) · HTTP API (specs/http.md §4.3) 같은 판정
-               미구현: allowedOrigins 함수 형태
 Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 때 403 (DNS rebinding 방어: 같은 출처 GET 은 Origin 이 없어 Origin 검사를 지난다)
                미지정 = 검사 없음 (기본. 기존 배포의 실제 호스트 이름 요청이 그대로 통과)
                범위 = 이 서버의 모든 HTTP 요청: /mcp · routes/ (export 무관) · /.well-known/oauth-protected-resource* · 없는 경로. 맨 먼저 판정
@@ -623,7 +622,6 @@ Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 �
                       예외 · reject · true 외 반환 = 403 (예외 = onerror 보고). 목록 규칙을 함께 쓰려면 hostAllowed(host, [...]) (@obov/mext)
                형식 검사 = 문자열 배열 (항목마다 위 형식) 또는 함수. 그 외 = 설정 오류
                권장 = 배포 서버는 공개 호스트 이름, 로컬 개발은 ["loopback"]
-               미구현: allowedHosts 함수 형태
 바인딩         기본 127.0.0.1
 본문 상한      POST /mcp 본문 = server.maxBodyBytes (양의 정수, 기본 4_194_304 = 4 MiB). 넘으면 413 + JSON-RPC 오류 (Content-Length · 스트림 모두)
                stdio = 해당 없음 (줄 단위). routes/ = route 의 export maxBodyBytes (§12.4)
