@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/obov/mext/compare/v0.7.1...v0.7.2) (2026-11-12)
+
+
+### Bug Fixes
+
+* 조기 거부 뒤 읽지 않은 요청 본문 때문에 keep-alive 연결이 멈추는 문제 (node:http 어댑터) ([f6095b1](https://github.com/obov/mext/commit/f6095b19449438e5d4fc8e4bee3f80c4103aca39))
+
 ## [0.7.1](https://github.com/obov/mext/compare/v0.7.0...v0.7.1) (2026-11-12)
 
 
