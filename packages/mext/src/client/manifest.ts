@@ -33,8 +33,13 @@ export function clientManifest(
     ...(manifest.tools !== undefined ? { tools: manifest.tools } : {}),
     namespaces: manifest.namespaces.map((n) => ({ ...n })),
     commands: manifest.commands.map((c) => {
-      // expose = 서버 판정용 (내장 manifest 는 이미 mcp 표면 기준으로 걸러진 목록). http = HTTP API 경로 (CLI 와 무관)
-      const { file: _file, module: _module, expose: _expose, http: _http, ...rest } = c as ManifestCommand & { module?: string; expose?: unknown; http?: unknown }
+      // expose = 서버 판정용 (내장 manifest 는 이미 mcp 표면 기준으로 걸러진 목록). http = HTTP API 경로 · ui = MCP Apps 화면 (CLI 와 무관)
+      const { file: _file, module: _module, expose: _expose, http: _http, ui: _ui, ...rest } = c as ManifestCommand & {
+        module?: string
+        expose?: unknown
+        http?: unknown
+        ui?: unknown
+      }
       return rest
     }),
   }

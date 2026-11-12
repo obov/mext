@@ -4,6 +4,7 @@ import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment, parentNamespace, RESERVED_ROOT_SEGMENTS } from "./ids.ts"
 import type { PromptSet } from "./prompt.ts"
 import type { ResourceSet } from "./resource.ts"
+import { normalizeUi, uiProblems, type CommandUi } from "./ui.ts"
 
 export type JsonSchema = Record<string, unknown>
 
@@ -43,6 +44,8 @@ export interface RegisteredCommand {
   inputSchema: JsonSchema
   /** output 의 JSON Schema 2020-12 (io: output) */
   outputSchema: JsonSchema | undefined
+  /** MCP Apps 화면 (specs/apps.md §3). 형식 검사를 통과한 정규형. 없음 = ui 없는 명령어 */
+  ui?: Readonly<CommandUi>
 }
 
 export interface NamespaceInfo {
@@ -106,6 +109,13 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
       issues.push({ code: "DUPLICATE_ID", message: `duplicate ID (also ${prev.file ?? prev.id})`, ...where })
       continue
     }
+    if (entry.command.ui !== undefined) {
+      const problems = uiProblems(entry.command.ui)
+      if (problems.length > 0) {
+        for (const message of problems) issues.push({ code: "INVALID_UI", message, ...where })
+        continue
+      }
+    }
     seen.set(entry.id, entry)
     accepted.push(entry)
   }
@@ -166,6 +176,7 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
       file: entry.file,
       inputSchema,
       outputSchema,
+      ...(entry.command.ui !== undefined ? { ui: normalizeUi(entry.command.ui) } : {}),
     })
   }
 
@@ -183,6 +194,8 @@ export interface LazyCommandInput {
   file?: string
   inputSchema: JsonSchema
   outputSchema?: JsonSchema
+  /** MCP Apps 화면 (manifest commands[].ui 에서) */
+  ui?: Readonly<CommandUi>
   /** 실행 시 1회 호출 (결과 캐시, 실패는 다음 호출에서 재시도) */
   load: () => Promise<Command>
 }
@@ -207,6 +220,7 @@ export function createLazyRegistry(input: {
       file: entry.file,
       inputSchema: entry.inputSchema,
       outputSchema: entry.outputSchema,
+      ...(entry.ui !== undefined ? { ui: entry.ui } : {}),
       load: () =>
         (pending ??= load().catch((error: unknown) => {
           pending = undefined

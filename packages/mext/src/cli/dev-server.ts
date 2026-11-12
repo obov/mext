@@ -21,6 +21,7 @@ import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath, type TypesConfig } from "../typegen.ts"
+import { assertUiProject, uiProjectOptions } from "../ui.ts"
 import { tapAudit } from "./dev-tap.ts"
 
 /** 자식 → 부모 */
@@ -84,6 +85,8 @@ async function main(): Promise<void> {
   // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
   const versionFiles = await loadVersionFiles(resolve(cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
   assertHttpPaths(registry, config.api, routes, versionFiles)
+  // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 로드 오류
+  assertUiProject(registry, uiProjectOptions(cwd, commandsDir, config, registry))
   generateTypes(cwd, config.types, commandsDir, () => projectTypeSources({ cwd, config, registry, routes, versionFiles }))
   // 감사 tap: 모든 호출의 이벤트를 감독 프로세스로 (전달을 기다리지 않는다). 프로젝트 audit 설정의 동작은 그대로
   const tapped = tapAudit(registry, config.audit, (event) => {

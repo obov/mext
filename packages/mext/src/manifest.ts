@@ -8,6 +8,7 @@ import type { ManifestPrompt } from "./prompt.ts"
 import type { ManifestResource } from "./resource.ts"
 import type { RouteAuth, RouteMethod } from "./route.ts"
 import { loadRegistry } from "./scan.ts"
+import type { CommandUi } from "./ui.ts"
 
 export const MANIFEST_SCHEMA_VERSION = 1
 
@@ -107,6 +108,16 @@ export interface BuildManifestCommand extends ManifestCommand {
   expose?: Record<string, boolean>
   /** HTTP API 메타데이터 (defineCommand http, specs/http.md §3.1). 없음 = 기본 경로. help · 고객 CLI 내장 manifest 에는 싣지 않는다 */
   http?: CommandHttp | false
+  /** MCP Apps 화면 (defineCommand ui, specs/apps.md §3). 없음 = ui 없는 명령어. help · 고객 CLI 내장 manifest 에는 싣지 않는다 */
+  ui?: BuildManifestUi
+}
+
+/** .mext/manifest.json 의 commands[].ui. entry 가 있으면 uri (UI 자원) 와 entry (명령어 파일 기준 원래 경로) */
+export interface BuildManifestUi extends Omit<CommandUi, "entry"> {
+  /** ui://<mcp.name>/<명령어 ID>. entry 가 있을 때만 */
+  uri?: string
+  /** 선언한 entry (명령어 파일 기준). 참고용 */
+  entry?: string
 }
 
 /** mext build 의 .mext/manifest.json 자원: 자원 메타데이터 + 번들 모듈 경로 */

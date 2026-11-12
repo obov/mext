@@ -20,6 +20,7 @@ import { redirectStdout, serveMcpStdio } from "../mcp/stdio.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRegistry } from "../scan.ts"
+import { assertUiProject, uiProjectOptions } from "../ui.ts"
 import { createDevAuditHub, newAuditToken, type DevAuditHub } from "./dev-audit.ts"
 import { acquireDevLock, releaseDevLock, updateDevLock, type DevLock } from "./dev-lock.ts"
 import type { DevChildMessage, DevParentMessage } from "./dev-server.ts"
@@ -106,6 +107,8 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
       withResources(await loadRegistry(resolveCommandsDir(io.cwd, config)), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
+    // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 로드 오류
+    assertUiProject(registry, uiProjectOptions(io.cwd, resolveCommandsDir(io.cwd, config), config, registry))
     const principal = await resolveLocalPrincipal(config, "stdio")
     const server = serveMcpStdio({
       registry,

@@ -20,6 +20,7 @@ import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
+import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri } from "./ui.ts"
 import { mextVersion } from "./version.ts"
 
 /** mext build 산출 폴더 (도입 프로젝트 루트 기준) */
@@ -63,9 +64,10 @@ export interface BuildWarning {
   /**
    * UNDECLARED_DEPENDENCY = 외부로 남긴 패키지가 package.json dependencies · peerDependencies · optionalDependencies 에 없음.
    * LOCAL_BIN_UNDECLARED = cli.local 인데 package.json bin["<bin>"] 이 .mext/bin.js 가 아님.
-   * RETIRED_VERSION_FILES = retired 버전의 변환 파일 폴더 (쓰지 않는다, specs/http.md §7)
+   * RETIRED_VERSION_FILES = retired 버전의 변환 파일 폴더 (쓰지 않는다, specs/http.md §7).
+   * UI_APPROVAL = 화면에서 부를 수 있는 ui 명령어에 승인 (specs/apps.md §8)
    */
-  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES"
+  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES" | "UI_APPROVAL"
   message: string
 }
 
@@ -144,6 +146,14 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...routes.issues,
     ...(versionScan?.issues ?? []),
     ...http.issues,
+    // MCP Apps 화면 (specs/apps.md §3 · §4 · §5): entry 파일 · 예약 접두 · dispatcher 이름
+    ...uiProjectIssues(registry, {
+      commandsDir,
+      cwd,
+      tools: config.tools,
+      serverName: config.mcp?.name,
+      resourceUris: resourceEntries(resources).map((r) => r.uri),
+    }),
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
 
@@ -193,7 +203,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
 
   cleanOutDir(outDir)
 
-  const warnings: BuildWarning[] = (versionScan?.warnings ?? []).map((message) => ({ code: "RETIRED_VERSION_FILES" as const, message }))
+  const warnings: BuildWarning[] = [
+    ...(versionScan?.warnings ?? []).map((message) => ({ code: "RETIRED_VERSION_FILES" as const, message })),
+    ...uiApprovalWarnings(registry).map((message) => ({ code: "UI_APPROVAL" as const, message })),
+  ]
   /** 외부 패키지 이름 → 처음 import 한 파일 */
   const externals = new Map<string, string | undefined>()
   let output: readonly RolldownOutputItem[]
@@ -257,14 +270,17 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(base.description !== undefined ? { description: base.description } : {}),
     namespaces: base.namespaces,
     commands: base.commands.map((c) => {
-      const command = registry.commands.get(c.id)?.command
+      const registered = registry.commands.get(c.id)
+      const command = registered?.command
       const expose = command?.expose
       const httpMeta = command?.http
+      const ui = registered?.ui
       return {
         ...c,
         module: moduleOf.get(c.id)!,
         ...(expose ? { expose: { ...expose } as Record<string, boolean> } : {}),
         ...(httpMeta !== undefined ? { http: httpMeta === false ? false : structuredClone(httpMeta) } : {}),
+        ...(ui !== undefined ? { ui: manifestUi(ui, uiUri(config.mcp?.name, c.id)) } : {}),
       }
     }),
     ...(resourceList.length > 0

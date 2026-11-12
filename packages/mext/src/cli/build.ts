@@ -38,12 +38,14 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   const { manifest } = result
   const dir = relative(cwd, result.outDir) || "."
   const n = manifest.commands.length
+  // UI 열 = ui 명령어가 있을 때만 (specs/apps.md §9). 없으면 지금 표 그대로
+  const hasUi = manifest.commands.some((c) => c.ui !== undefined)
   const lines = [
     `Built ${dir}/ (${n} command${n === 1 ? "" : "s"}, buildId ${manifest.buildId})`,
     "",
     ...table([
-      ["Command", "Safety", "Scopes"],
-      ...manifest.commands.map((c) => [c.id, safetyOf(c), c.scopes.join(", ") || "-"]),
+      ["Command", "Safety", "Scopes", ...(hasUi ? ["UI"] : [])],
+      ...manifest.commands.map((c) => [c.id, safetyOf(c), c.scopes.join(", ") || "-", ...(hasUi ? [uiOf(c)] : [])]),
     ]).map((l) => `  ${l}`),
     "",
     ...(manifest.routes?.length
@@ -84,6 +86,13 @@ function safetyOf(c: BuildManifestCommand): string {
     ...(c.requiresConfirmation ? ["confirm"] : c.needsApproval !== undefined ? ["confirm?"] : []),
   ]
   return flags.length === 0 ? "write" : flags.join(" · ")
+}
+
+/** 화면 (view) · visibility (model · app). ui 없음 = "-" */
+function uiOf(c: BuildManifestCommand): string {
+  if (c.ui === undefined) return "-"
+  const visibility = c.ui.visibility ?? ["model", "app"]
+  return [...(c.ui.uri !== undefined ? ["view"] : []), ...visibility].join(" · ")
 }
 
 export function buildHelp(): string {

@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: 이 문서 전부.
+미구현: §4 ~ §7 · §9 (UI 자원 · 도구 연결 · 확장 협상 · 번들) · §10 · manifest ui.file (§3). 구현: §3 (ui 필드 · 검사 · manifest) · §8 빌드 경고.
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -105,7 +105,10 @@ domain             선택. 문자열 그대로 (형식은 호스트마다 다르
 csp · permissions · prefersBorder · domain
                    entry 가 있을 때만. entry 없이 쓰면 빌드 오류
 검사 오류 code     INVALID_UI (빌드 오류 · mext dev 로드 오류)
-manifest           commands[].ui = { uri, file (.mext/ui/ 경로), visibility?, csp?, permissions?, prefersBorder?, domain? } (선택 필드, schemaVersion 1 유지)
+manifest           commands[].ui = { uri?, entry?, file?, visibility?, csp?, permissions?, prefersBorder?, domain? } (선택 필드, schemaVersion 1 유지)
+                   uri · entry (선언 그대로) · file (.mext/ui/ 경로) = entry 가 있을 때만
+검사 시점          형식 = Registry 생성 (mext build · mext dev · mext serve 로드). entry 파일 · 예약 접두 · dispatcher 이름 = 프로젝트 검사 (같은 시점)
+                   defineCommand 는 형식 오류에 TypeError 를 던지지 않는다 (빌드 오류로 다른 issue 와 함께 모은다)
 manifestHash       영향 없음 (CLI 입력 · 안전성과 무관)
 고객 CLI           내장 manifest 에 싣지 않는다
 필드 모양          ui 하나에 화면 · visibility 를 함께 둔다 (사양 도구 _meta.ui 와 같은 묶음)
@@ -114,7 +117,7 @@ manifestHash       영향 없음 (CLI 입력 · 안전성과 무관)
 ## 4. UI 자원
 
 ```text
-URI               ui://<mcp.name>/<명령어 ID>. mcp.name 기본 "mext" (mext.md §6). 예: ui://shop/sales.report
+URI               ui://<mcp.name>/<명령어 ID>. mcp.name 기본 "mext" (mext.md §6), URI 안에서는 퍼센트 인코딩. 예: ui://shop/sales.report
                   명령어마다 하나. 여러 명령어가 같은 entry = 같은 HTML, URI 는 명령어마다
 목록              resources/list 에 포함. name = 명령어 ID · description = 명령어 description · mimeType = text/html;profile=mcp-app ·
                   _meta.ui = csp · permissions · prefersBorder · domain (적은 것만)
