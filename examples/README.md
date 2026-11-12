@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-예제 8개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
+예제 9개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
 
 ## 준비 (저장소 루트, 1회)
 
@@ -41,6 +41,9 @@ npx mext run deploy staging                     # 로컬 = 동기. 서버 + task
 
 cd ../08-actions
 npm run demo                                    # 서버 (포트 3210) + mext inspect 웹 UI. 화면에서 호출자를 바꿔 가며 확인
+
+cd ../09-http-api
+npm run dev                                     # http://127.0.0.1:3290/ 웹 앱 · /api/docs. 다른 터미널 npm run client
 ```
 
 ## 서버로 실행 (원격 CLI · MCP)
@@ -64,3 +67,4 @@ npx mext run --url http://127.0.0.1:3100/mcp greet Ada   # 터미널 2
 | [06-resources](06-resources/README.md) | resources · prompts · completion · `tools: "command"` (outputSchema). stateless |
 | [07-stateful](07-stateful/README.md) | `state: memoryState()` · tasks · subscriptions/listen · URL 모드 `ctx.ask` · routes |
 | [08-actions](08-actions/README.md) | 호출자 (`ctx.caller`) · `expose` · `authorize` · 승인 (`needsApproval`) · 감사 · 타입 client · `mext inspect` 데모 (`npm run demo`) |
+| [09-http-api](09-http-api/README.md) | 버전 있는 HTTP API (`api`) · 쿠키 세션 · 변환 파일 (`versions/v1`) · OpenAPI · 타입 client HTTP 모드 · `@obov/mext/action` 웹 앱 |

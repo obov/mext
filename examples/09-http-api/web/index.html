@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notes (mext HTTP API example)</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+      h1 { font-size: 1.4rem; }
+      form, section { margin: 1rem 0; }
+      input, textarea, select, button { font: inherit; }
+      input, textarea { width: 100%; box-sizing: border-box; margin: 0.2rem 0; }
+      li { margin: 0.4rem 0; }
+      .muted { color: #777; }
+      .error { color: #b00020; }
+    </style>
+  </head>
+  <body>
+    <h1>Notes</h1>
+    <p class="muted">Web app on the versioned HTTP API (<code>/api/v2</code>) with a cookie session. <a href="/docs">API docs</a></p>
+
+    <form id="login">
+      <select name="user">
+        <option value="ada">ada (editor)</option>
+        <option value="rin">rin (reader)</option>
+      </select>
+      <button>Sign in</button>
+      <button type="button" id="logout">Sign out</button>
+      <span id="me" class="muted"></span>
+    </form>
+
+    <section>
+      <ul id="notes"></ul>
+    </section>
+
+    <form id="create">
+      <input name="title" placeholder="Title" />
+      <textarea name="content" placeholder="Content" rows="3"></textarea>
+      <button>Create draft</button>
+      <span id="create-status" class="muted"></span>
+    </form>
+
+    <script type="module" src="/app"></script>
+  </body>
+</html>
