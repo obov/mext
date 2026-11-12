@@ -1,6 +1,6 @@
 // mext inspect Apps 패널 (specs/apps.md §10.1 · §10.2). 브라우저 원본: mext inspect ui 가 시작할 때 도입 프로젝트의
 // @modelcontextprotocol/ext-apps/app-bridge 와 함께 묶어 /apps.js 로 준다 (대상에 화면 명령어가 있을 때만 페이지가 읽는다).
-// ui.html 의 페이지 스크립트 위에 얹는다: 전역 S · h · getJson · postJson · stream · callOnce · askInput · auditFor · auditLine · readForm · renderCenter · toast · ask · jsonBlock 을 쓴다.
+// ui.html 의 페이지 스크립트 위에 얹는다: 전역 S · h · getJson · postJson · stream · involved · callOnce · askInput · auditFor · auditLine · readForm · renderCenter · toast · ask · jsonBlock 을 쓴다.
 // 화면 = 신뢰하지 않는 코드: sandbox 출처 (다른 포트) 의 proxy 문서 안 불투명 출처 iframe. 화면 ↔ 패널 = postMessage (AppBridge) 만.
 // 서버가 준 값은 textContent 로만 넣는다 (innerHTML 없음)
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge"
@@ -22,13 +22,15 @@ const STUCK_MS = 5000
 const MESSAGE_LIMIT = 500
 const TEARDOWN_MS = 2000
 
-const P = { views: new Map(), session: null, tab: "lifecycle", viewCall: false }
+/** sessions = 패널에 나란히 있는 화면 (프로필별 미리보기 = 여러 개, §10.6). session = 탭이 보여 주는 화면 */
+const P = { views: new Map(), sessions: [], session: null, tab: "lifecycle", viewCall: false }
+const live = (session) => P.sessions.includes(session)
 
 /* ---------------------------------------------------------------- 호스트 환경 (§10.3) */
 
 /** containerDimensions 프리셋. panel = 패널 폭 · 최대 높이 */
 const SIZES = {
-  panel: { label: "Panel width", dims: () => ({ width: Math.max(200, frameBox.clientWidth - 20), maxHeight: 2000 }) },
+  panel: { label: "Panel width", dims: (session) => ({ width: Math.max(200, (session ? session.frame.clientWidth : frameBox.clientWidth - 20)), maxHeight: 2000 }) },
   phone: { label: "Phone 375 × max 667", dims: () => ({ width: 375, maxHeight: 667 }) },
   tablet: { label: "Tablet 768 × max 1024", dims: () => ({ width: 768, maxHeight: 1024 }) },
   fixed: { label: "Fixed 600 × 400", dims: () => ({ width: 600, height: 400 }) },
@@ -86,6 +88,11 @@ style.textContent = `
 #apps .apps-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 440px; }
 #apps .apps-frame { overflow: auto; padding: 10px; background: var(--bg); }
 #apps .apps-frame iframe { display: block; width: 100%; height: 320px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+#apps .apps-frame.multi { display: grid; gap: 10px; align-items: start; }
+#apps .apps-col { min-width: 0; }
+#apps .apps-col-head { display: block; width: 100%; text-align: left; margin-bottom: 6px; }
+#apps .apps-col-head[hidden] { display: none; }
+#apps .apps-col-head.on { border-color: var(--accent); }
 #apps .apps-side { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 #apps .apps-pane { flex: 1; overflow: auto; padding: 8px; }
 #apps .step { display: grid; grid-template-columns: 16px 230px 1fr; gap: 6px; padding: 3px 0; border-bottom: 1px solid var(--line); }
@@ -127,8 +134,12 @@ function decorate() {
   const view = P.views.get(S.selected)
   if (!view || typeof view.resourceUri !== "string") return
   const id = S.selected
+  const names = involved()
   actions.append(
     h("button", { "data-apps-open": true, disabled: S.running !== null, title: `Call ${id} with this input and render its view (${view.resourceUri})`, onclick: () => void openView(id, view) }, `Open view as ${S.profile}`),
+    ...(names.length > 1
+      ? [h("button", { "data-apps-open-all": true, disabled: S.running !== null, title: `Call ${id} as each profile and render the views side by side`, onclick: () => void openViews(id, view, names) }, `Open views as ${names.join(", ")}`)]
+      : []),
   )
 }
 
@@ -157,35 +168,94 @@ async function openView(tool, view) {
   } catch (error) {
     return toast(error.message)
   }
-  await closeView()
-  const profile = S.profile
-  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], calls: [], violations: [], relays: new AbortController(), open: true }
-  P.session = session
-  dock.hidden = false
-  frameBox.replaceChildren(h("div", { class: "muted" }, "Reading the UI resource…"))
-  render()
+  await closeAll()
+  const session = newSession(tool, view, S.profile, input)
+  start([session])
   const call = runCall(session)
   session.callDone = call
   let resource
   try {
-    resource = await getJson(`/api/apps/resource?uri=${encodeURIComponent(view.resourceUri)}&as=${encodeURIComponent(profile)}`)
+    resource = await getJson(`/api/apps/resource?uri=${encodeURIComponent(view.resourceUri)}&as=${encodeURIComponent(session.profile)}`)
   } catch (error) {
     resource = { ok: false, errors: [error.message] }
   }
-  if (P.session !== session) return
+  if (!live(session)) return
+  await present(session, resource)
+  await call
+}
+
+/**
+ * 프로필별 미리보기 (§10.6): 같은 입력 · 같은 hostContext 로 프로필마다 화면을 나란히. 호출 = POST /api/apps/preview (프로필마다 기록).
+ * 그 프로필에게 없는 도구 = 렌더 없이 이유. 화면마다 자기 AppBridge · iframe, 화면의 호출 = 그 화면의 프로필로
+ */
+async function openViews(tool, view, profiles) {
+  let input
+  try {
+    input = readForm()
+  } catch (error) {
+    return toast(error.message)
+  }
+  await closeAll()
+  const sessions = profiles.map((profile) => newSession(tool, view, profile, input))
+  start(sessions)
+  let body
+  try {
+    body = await postJson("/api/apps/preview", { tool, input, as: profiles, confirmed: S.confirmed })
+  } catch (error) {
+    for (const session of sessions) stop(session, `Preview failed: ${error.message}`)
+    return render()
+  }
+  await Promise.all(
+    body.previews.map(async (preview) => {
+      const session = sessions.find((s) => s.profile === preview.profile)
+      if (!session || !live(session)) return
+      if (!preview.listed) {
+        session.missing = preview.reason || (preview.error && preview.error.message) || "Not listed."
+        return stop(session, `No tool for ${session.profile}: ${session.missing}`)
+      }
+      session.call = { at: now(), cancelled: false, record: preview.record, result: preview.result }
+      session.callDone = Promise.resolve()
+      if (!preview.resource) return stop(session, `${tool} has no _meta.ui.resourceUri for ${session.profile}.`)
+      await present(session, preview.resource)
+    }),
+  )
+  render()
+}
+
+function newSession(tool, view, profile, input) {
+  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], calls: [], violations: [], relays: new AbortController(), open: true }
+  session.frame = h("div", { class: "apps-slot" }, h("div", { class: "muted" }, "Reading the UI resource…"))
+  session.label = h("button", { class: "apps-col-head", onclick: () => ((P.session = session), render()) })
+  session.col = h("div", { class: "apps-col" }, session.label, session.frame)
+  return session
+}
+
+/** 화면들을 패널에 (여러 개 = 나란히). 탭 = 첫 화면 */
+function start(sessions) {
+  P.sessions = sessions
+  P.session = sessions[0]
+  frameBox.classList.toggle("multi", sessions.length > 1)
+  frameBox.style.gridTemplateColumns = sessions.length > 1 ? `repeat(${sessions.length}, minmax(0, 1fr))` : ""
+  frameBox.replaceChildren(...sessions.map((s) => s.col))
+  dock.hidden = false
+  render()
+}
+
+/** 렌더하지 않는 화면: 이유만 */
+function stop(session, reason) {
+  session.open = false
+  session.frame.replaceChildren(h("div", { class: "note" }, reason))
+  render()
+}
+
+/** UI 자원 read 결과 → 생명주기 첫 단계 · 렌더 (결과 없음 호출 = 렌더하지 않고 이유, §10.2) */
+async function present(session, resource) {
   const size = typeof resource.html === "string" ? `${new Blob([resource.html]).size} bytes` : "no content"
   const warned = resource.warnings && resource.warnings.length ? ` · ${resource.warnings.length} CSP warning(s), see the CSP tab` : ""
   mark(session, "resources/read", resource.ok ? `${resource.mimeType}, ${size}${warned}` : resource.errors.join("; "), !resource.ok)
-  if (!resource.ok) {
-    // 결과 없음 호출: 렌더하지 않고 이유 (§10.2)
-    session.open = false
-    frameBox.replaceChildren(h("div", { class: "note" }, `Not rendered: ${resource.errors.join("; ")}`))
-    render()
-    return
-  }
+  if (!resource.ok) return stop(session, `Not rendered: ${resource.errors.join("; ")}`)
   session.resource = resource
   await mount(session)
-  await call
 }
 
 /** inspector 의 호출 (가운데 결과 카드 · 승인 확인 창 · 입력 요청 · 기록 그대로) */
@@ -205,7 +275,7 @@ async function runCall(session) {
   const card = S.cards[S.cards.length - 1]
   const record = card && card.record
   session.call = { at: now(), cancelled: signal.aborted || !record, record }
-  if (P.session !== session) return
+  if (!live(session)) return
   render()
   deliver(session)
 }
@@ -216,13 +286,13 @@ async function mount(session) {
   const params = `host=${encodeURIComponent(location.origin)}&csp=${base64url(JSON.stringify(meta.csp || {}))}&permissions=${base64url(JSON.stringify(meta.permissions || {}))}`
   const iframe = h("iframe", { title: `${session.tool} view`, src: `${SANDBOX}/?${params}` })
   if (session.resource.allow) iframe.setAttribute("allow", session.resource.allow)
-  frameBox.replaceChildren(iframe)
+  session.frame.replaceChildren(iframe)
   session.iframe = iframe
   const bridge = new AppBridge(
     null,
     { name: "mext inspect", version: S.state.version },
     { openLinks: {}, downloadFile: {}, logging: {}, serverTools: {}, message: { text: {}, image: {}, resource: {}, resourceLink: {} }, updateModelContext: { text: {}, image: {}, resource: {}, resourceLink: {}, structuredContent: {} } },
-    { hostContext: hostContext() },
+    { hostContext: hostContext(session) },
   )
   session.bridge = bridge
   bridge.addEventListener("sandboxready", () => {
@@ -242,7 +312,7 @@ async function mount(session) {
   })
   bridge.addEventListener("requestteardown", () => {
     note(session, "ui/notifications/request-teardown", {})
-    void closeView()
+    void closeView(session)
   })
   // 모델 쪽 요청 = 표시만 (보내지 않는다). 링크 · 내려받기 = 확인 후 실행
   bridge.onmessage = async (params) => (note(session, "ui/message", params), {})
@@ -292,7 +362,7 @@ async function mount(session) {
 function applySize(session) {
   const iframe = session.iframe
   if (!iframe) return
-  const dims = SIZES[P.host.size].dims()
+  const dims = SIZES[P.host.size].dims(session)
   const mode = P.host.displayMode
   iframe.style.width = mode === "pip" ? "320px" : mode === "fullscreen" || P.host.size === "panel" ? "100%" : `${dims.width}px`
   let height = typeof session.height === "number" && session.height > 0 ? Math.ceil(session.height) : 320
@@ -306,10 +376,10 @@ function applySize(session) {
 /** 호스트 환경을 바꾼다 → 크기 반영 + ui/notifications/host-context-changed (바뀐 값만, 다시 렌더하지 않는다) */
 function setHost(change) {
   Object.assign(P.host, change)
-  const session = P.session
-  if (session && session.open && session.bridge) {
+  for (const session of P.sessions) {
+    if (!session.open || !session.bridge) continue
     applySize(session)
-    session.bridge.setHostContext(hostContext())
+    session.bridge.setHostContext(hostContext(session))
   }
   renderPane()
 }
@@ -322,12 +392,11 @@ function deliver(session) {
     void session.bridge.sendToolCancelled({ reason: "The call was cancelled in the inspector." }).then(() => mark(session, "tool-cancelled"))
     return
   }
-  void session.bridge.sendToolResult(toolResultOf(session.call.record)).then(() => mark(session, "tool-result"))
+  void session.bridge.sendToolResult(session.call.result || toolResultOf(session.call.record)).then(() => mark(session, "tool-result"))
 }
 
 /** 닫기 = ui/resource-teardown (응답 대기 TEARDOWN_MS) → iframe 제거. 기록은 남긴다 */
-async function closeView() {
-  const session = P.session
+async function closeView(session = P.session) {
   if (!session || !session.open) return
   session.open = false
   session.relays.abort()
@@ -345,9 +414,11 @@ async function closeView() {
     await session.bridge.close().catch(() => {})
   }
   if (session.cleanup) session.cleanup()
-  if (P.session === session) frameBox.replaceChildren(h("div", { class: "muted" }, "Closed."))
+  if (live(session)) session.frame.replaceChildren(h("div", { class: "muted" }, "Closed."))
   render()
 }
+
+const closeAll = () => Promise.all(P.sessions.map((session) => closeView(session)))
 
 /**
  * 화면의 tools/call → POST /api/apps/call (같은 프로필, 부모 = 화면을 띄운 호출). 입력 요청 = 입력 창, 승인 필요 (unconfirmed) = 확인 창 →
@@ -404,7 +475,7 @@ function toolResultOf(record) {
   return { isError: true, content: [{ type: "text", text: JSON.stringify(record.error) }] }
 }
 
-function hostContext() {
+function hostContext(session) {
   const host = P.host
   return {
     theme: host.theme,
@@ -413,14 +484,14 @@ function hostContext() {
     platform: host.platform,
     locale: host.locale || navigator.language,
     timeZone: host.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
-    containerDimensions: SIZES[host.size].dims(),
+    containerDimensions: SIZES[host.size].dims(session),
     ...(host.styles === "none" ? {} : { styles: { variables: STYLE_SETS[host.theme] } }),
   }
 }
 
 /** 화면의 CSP 위반 (sandbox 의 securitypolicyviolation listener 가 알림. 화면이 보낼 수도 있는 값이라 표시만) */
 function violated(session, v) {
-  if (P.session !== session || session.violations.length >= MESSAGE_LIMIT) return
+  if (!live(session) || session.violations.length >= MESSAGE_LIMIT) return
   const text = (value) => (typeof value === "string" ? value : value === undefined || value === null ? "" : String(value))
   session.violations.push({ at: now(), directive: text(v.directive), blocked: text(v.blockedURI), source: text(v.sourceFile), line: Number(v.line) || 0, column: Number(v.column) || 0, sample: text(v.sample) })
   render()
@@ -440,7 +511,7 @@ function save(resource) {
 /* ---------------------------------------------------------------- 메시지 기록 · 모델 쪽 요청 */
 
 function record(session, direction, message) {
-  if (P.session !== session || session.messages.length >= MESSAGE_LIMIT) return
+  if (!live(session) || session.messages.length >= MESSAGE_LIMIT) return
   session.messages.push({ at: now(), direction, message })
   if (message && typeof message === "object") {
     if (direction === "in" && message.method === "ui/initialize") {
@@ -452,7 +523,7 @@ function record(session, direction, message) {
       mark(session, "host-context", message.error ? `error: ${message.error.message}` : `protocol ${message.result && message.result.protocolVersion}`, Boolean(message.error))
     }
   }
-  if (P.tab === "messages") renderPane()
+  if (P.tab === "messages" && P.session === session) renderPane()
 }
 
 function note(session, kind, params) {
@@ -465,6 +536,13 @@ function note(session, kind, params) {
 function render() {
   const session = P.session
   if (!session) return
+  // 나란히 (§10.6): 화면마다 프로필 · 첫 결과. 누르면 탭이 그 화면을 보여 준다
+  for (const s of P.sessions) {
+    s.label.hidden = P.sessions.length < 2
+    s.label.classList.toggle("on", s === session)
+    const r = s.call && s.call.record
+    s.label.textContent = `${s.profile} · ${s.missing ? "no tool" : !r ? "calling…" : r.ok ? "✓ ok" : `✗ ${r.error.code}${typeof r.error.reason === "string" ? ` (${r.error.reason})` : ""}`}`
+  }
   head.replaceChildren(
     h("strong", {}, "View"),
     h("code", {}, session.tool),
@@ -475,9 +553,9 @@ function render() {
       : []),
     ...(session.violations.length ? [h("button", { class: "chip bad", title: "Requests the view's CSP blocked", onclick: () => ((P.tab = "csp"), renderPane()) }, `CSP violations ${session.violations.length}`)] : []),
     h("span", { class: "grow" }),
-    h("button", { onclick: () => void openView(session.tool, session.view), disabled: S.running !== null }, "Reopen"),
-    h("button", { onclick: () => void closeView(), disabled: !session.open }, "Close"),
-    h("button", { onclick: () => (void closeView(), (dock.hidden = true)) }, "Hide"),
+    h("button", { onclick: () => void (P.sessions.length > 1 ? openViews(session.tool, session.view, P.sessions.map((s) => s.profile)) : openView(session.tool, session.view)), disabled: S.running !== null }, "Reopen"),
+    h("button", { onclick: () => void closeAll(), disabled: !P.sessions.some((s) => s.open) }, "Close"),
+    h("button", { onclick: () => (void closeAll(), (dock.hidden = true)) }, "Hide"),
   )
   renderPane()
 }
@@ -570,7 +648,7 @@ function viewCallEntry(session, entry) {
     h("div", {}, h("code", {}, entry.tool), " ", status, " ", h("small", { class: "muted" }, `${since}${facts ? ` · ${facts}` : ""}`)),
     ...(r && !r.ok ? [h("small", {}, r.error.message)] : []),
     ...(r && r.via && r.via.note ? [h("small", { class: "muted" }, r.via.note)] : []),
-    ...(r && r.exchanges.length ? [h("small", { class: "muted" }, events.length ? `Audit events (trace ${r.traceId.slice(0, 8)}…): ${events.length}` : `No audit event for trace ${r.traceId.slice(0, 8)}… yet`)] : []),
+    ...(r && r.exchanges.length && S.state.audit.available ? [h("small", { class: "muted" }, events.length ? `Audit events (trace ${r.traceId.slice(0, 8)}…): ${events.length}` : `No audit event for trace ${r.traceId.slice(0, 8)}… yet`)] : []),
     ...events.map((e) => jsonBlock(auditLine(e))),
     h("details", {}, h("summary", {}, "Arguments · result sent to the view"), jsonBlock({ arguments: entry.arguments, result: entry.result })),
   )

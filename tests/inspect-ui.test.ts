@@ -951,3 +951,86 @@ describe("CSP 점검 (specs/apps.md §10.5)", () => {
     assert.equal(permissionsAllow("camera"), "")
   })
 })
+
+describe("프로필별 미리보기 (specs/apps.md §10.6)", () => {
+  // 사람 (web 표면) · 에이전트 (mcp 표면). sales.report = 에이전트는 authorize 거부, sales.audit = web 에만 노출 (에이전트에게 없는 도구)
+  test("POST /api/apps/preview: 숨긴 프로필 = 없는 도구 (호출 · 렌더 없음), authorize 거부 = isError 결과. 프로필별 기록 · UI 자원. 화면 = 불투명 출처", async () => {
+    const env = { PREVIEW_HUMAN: "tok-human-6a1e", PREVIEW_AGENT: "tok-agent-0b7c" }
+    const principals: Record<string, Principal> = {
+      [env.PREVIEW_HUMAN]: { id: "hu", kind: "token", scopes: [], surface: "web", actor: { kind: "human", id: "hu" } },
+      [env.PREVIEW_AGENT]: { id: "bot", kind: "token", scopes: [], actor: { kind: "agent", id: "bot" } },
+    }
+    const html = "<!doctype html><html><body><p>view</p></body></html>"
+    const view = (description: string, more: object) =>
+      defineCommand({ description, readOnly: true, input: z.object({}), ui: { entry: "./v.html" }, execute: () => ({ ok: true }), ...more } as never)
+    const mext = await startMcpHttpServer({
+      registry: withViews(
+        createRegistry({
+          commands: [
+            { id: "sales.report", file: "sales/report.ts", command: view("Report", { authorize: (_input: unknown, ctx: { caller: { actor?: { kind: string } } }) => ctx.caller.actor?.kind === "human" }) },
+            { id: "sales.audit", file: "sales/audit.ts", command: view("Audit", { expose: { mcp: false } }) },
+          ],
+        }),
+        { html: async () => html },
+      ),
+      name: "shop",
+      auth: ({ authorization }) => {
+        const principal = principals[(authorization ?? "").replace(/^Bearer\s+/i, "")]
+        if (!principal) throw unauthenticated("invalid_token")
+        return principal
+      },
+      server: { port: 0 },
+    })
+    const project = tmp("mext-inspect-preview-")
+    mkdirSync(join(project, "node_modules"))
+    for (const pkg of ["@modelcontextprotocol", "zod"]) symlinkSync(join(repo, "node_modules", pkg), join(project, "node_modules", pkg), "dir")
+    const profiles = parseProfiles({ default: "human", profiles: { human: { token: { env: "PREVIEW_HUMAN" } }, agent: { token: { env: "PREVIEW_AGENT" } } } }, "inline")
+    const inspector = createInspector({ url: mext.url, profiles, env })
+    const apps = await prepareApps({ inspector, cwd: project })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: project, port: 0, apps: apps! })
+    const post = async (body: unknown): Promise<any> =>
+      (await fetch(new URL("/api/apps/preview", ui.url), { method: "POST", headers: { "X-Mext-Inspect": ui.token, "Content-Type": "application/json" }, body: JSON.stringify(body) })).json()
+    try {
+      // authorize: 사람 = 결과, 에이전트 = isError (PERMISSION_DENIED). 둘 다 UI 자원은 읽는다 (화면은 결과를 받아 그린다)
+      const report = await post({ tool: "sales.report", as: ["human", "agent"] })
+      assert.deepEqual(
+        report.previews.map((p: any) => [p.profile, p.listed, p.record.ok, p.result.isError === true, p.resource.ok]),
+        [
+          ["human", true, true, false, true],
+          ["agent", true, false, true, true],
+        ],
+      )
+      const [human, agent] = report.previews
+      assert.deepEqual(human.result.structuredContent, { ok: true })
+      assert.deepEqual([agent.record.error.code, agent.record.error.reason, agent.result.structuredContent.error.code], ["PERMISSION_DENIED", "authorize", "PERMISSION_DENIED"])
+      assert.deepEqual([human.ui, human.resource.html], [{ resourceUri: "ui://shop/sales.report" }, html])
+      // 프로필별 호출 기록 (MCP Apps 선언)
+      assert.deepEqual(
+        inspector.history().slice(-2).map((r) => [r.profile, r.command, r.ok]),
+        [
+          ["human", "sales.report", true],
+          ["agent", "sales.report", false],
+        ],
+      )
+
+      // expose: 에이전트에게 없는 도구 = 호출 · UI 자원 read 없이 이유만
+      const before = inspector.history().length
+      const audit = await post({ tool: "sales.audit", as: "human,agent" })
+      assert.deepEqual(audit.previews.map((p: any) => [p.profile, p.listed]), [["human", true], ["agent", false]])
+      assert.match(audit.previews[1].reason, /^No tool named sales\.audit in tools\/list for agent/)
+      assert.deepEqual([audit.previews[1].record, audit.previews[1].resource], [undefined, undefined])
+      assert.equal(inspector.history().length, before + 1)
+
+      // 격리: 화면마다 불투명 출처 (sandbox 에 allow-same-origin 없음, 화면끼리 · sandbox 출처와 저장소를 나누지 않는다)
+      const proxy = await (await fetch(`${ui.sandbox!.origin}/?host=${encodeURIComponent(`http://127.0.0.1:${ui.port}`)}`)).text()
+      assert.ok(proxy.includes('"sandbox":"allow-scripts allow-forms"') && !proxy.includes("allow-same-origin"))
+
+      assert.equal((await post({ as: ["human"] })).message, "tool must be a tool name")
+      assert.equal((await post({ tool: "sales.report", as: [1] })).message, "as must be a profile name or a list of profile names")
+    } finally {
+      await ui.close()
+      inspector.close()
+      await mext.close()
+    }
+  })
+})
