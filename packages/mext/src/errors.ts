@@ -18,6 +18,9 @@ export type BuildIssueCode =
   | "ROUTE_CONFLICT"
   | "DUPLICATE_ROUTE"
   | "INVALID_ROUTE"
+  | "INVALID_HTTP"
+  | "HTTP_CONFLICT"
+  | "INVALID_DEPRECATION"
 
 export interface BuildIssue {
   code: BuildIssueCode
@@ -181,6 +184,9 @@ export const RESERVED_ERROR_CODES: readonly string[] = [
   "INTERRUPTED",
   "BUILD_ERROR",
   "REMOTE_ERROR",
+  // HTTP API (specs/http.md §3.3). REQUEST_REJECTED 본문은 routes/ · Host 검사도 쓴다
+  "API_VERSION_RETIRED",
+  "REQUEST_REJECTED",
 ]
 
 const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/

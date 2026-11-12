@@ -318,6 +318,9 @@ function metadataCommand(c: BuildManifestCommand): Command {
     ...(c.task !== undefined ? { task: Object.freeze({ ttlMs: c.task.ttlMs }) } : {}),
     // expose 판정 = 모듈 import 전 (목록 · UNKNOWN_COMMAND 는 manifest 만으로)
     ...(c.expose !== undefined ? { expose: Object.freeze({ ...c.expose }) } : {}),
+    // HTTP API 경로 표 · deprecated 표시 = 모듈 import 전 (manifest 만으로)
+    ...(c.http !== undefined ? { http: c.http === false ? false : Object.freeze({ ...c.http, ...(c.http.errors ? { errors: Object.freeze({ ...c.http.errors }) } : {}) }) } : {}),
+    ...(c.deprecated !== undefined ? { deprecated: Object.freeze({ ...c.deprecated }) } : {}),
     execute: notLoaded,
   })
 }

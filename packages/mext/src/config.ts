@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import type { MextApp } from "./command.ts"
+import { apiConfigProblem, metaProblem, type ApiConfig, type MetaAccess } from "./http/config.ts"
 import { isSegment } from "./ids.ts"
 import { allowedHostProblem } from "./mcp/host.ts"
 import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
@@ -77,6 +78,13 @@ export interface MextConfig {
    * surfaces: { web: "client" } = web 표면은 클라이언트가 확인받고 요청에 확인 표시를 싣는다
    */
   approval?: ApprovalConfig
+  /**
+   * 버전 있는 HTTP API (specs/http.md). 없음 = HTTP API 없음 (기본). true = { versions: { v1: { status: "current" } } }.
+   * /mcp · stdio · CLI 는 그대로
+   */
+  api?: ApiConfig
+  /** 루트 메타 (GET / · /.well-known/mext) · /health 공개 범위 (specs/http.md §9). 기본 false = 없음 */
+  meta?: MetaAccess
 }
 
 /** localPrincipal 함수의 인자 */
@@ -152,7 +160,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -313,6 +321,14 @@ function validateConfig(value: unknown): MextConfig {
     fail('tools must be "execute", "split" or "command"')
   }
   if (c.server !== undefined && (typeof c.server !== "object" || c.server === null)) fail("server must be an object")
+  if (c.api !== undefined) {
+    const problem = apiConfigProblem(c.api)
+    if (problem !== undefined) fail(problem)
+  }
+  if (c.meta !== undefined) {
+    const problem = metaProblem(c.meta)
+    if (problem !== undefined) fail(problem)
+  }
   const maxBodyBytes = (c.server as { maxBodyBytes?: unknown } | undefined)?.maxBodyBytes
   if (maxBodyBytes !== undefined && !isPositiveInteger(maxBodyBytes)) fail("server.maxBodyBytes must be a positive integer (bytes)")
   const allowedHosts = (c.server as { allowedHosts?: unknown } | undefined)?.allowedHosts

@@ -7,6 +7,8 @@ import { cliBuildIssues } from "./cli/args.ts"
 import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
 import { exposedRegistry } from "./expose.ts"
+import { manifestApi, resolveApi } from "./http/config.ts"
+import { httpPaths } from "./http/paths.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
 import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
 import { collectRegistry } from "./registry.ts"
@@ -119,6 +121,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const promptsDir = resolvePromptsDir(cwd, config)
   const scannedPrompts = await collectPrompts(promptsDir)
   const { prompts, issues: promptIssues } = collectPromptSet(scannedPrompts.inputs, basename(promptsDir))
+  // HTTP API (specs/http.md §3.1 · §6.2): deprecated.replacement · http 검사 · 경로 충돌 · routes 충돌
+  const api = resolveApi(config.api)
+  const http = httpPaths(registry, api, routes.routes)
   const issues = [
     ...scanned.issues,
     ...registryIssues,
@@ -129,6 +134,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...scannedPrompts.issues,
     ...promptIssues,
     ...routes.issues,
+    ...http.issues,
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
 
@@ -235,8 +241,15 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(base.description !== undefined ? { description: base.description } : {}),
     namespaces: base.namespaces,
     commands: base.commands.map((c) => {
-      const expose = registry.commands.get(c.id)?.command.expose
-      return { ...c, module: moduleOf.get(c.id)!, ...(expose ? { expose: { ...expose } as Record<string, boolean> } : {}) }
+      const command = registry.commands.get(c.id)?.command
+      const expose = command?.expose
+      const httpMeta = command?.http
+      return {
+        ...c,
+        module: moduleOf.get(c.id)!,
+        ...(expose ? { expose: { ...expose } as Record<string, boolean> } : {}),
+        ...(httpMeta !== undefined ? { http: httpMeta === false ? false : structuredClone(httpMeta) } : {}),
+      }
     }),
     ...(resourceList.length > 0
       ? { resources: resourceList.map((r) => ({ ...describeResource(r), module: resourceModuleOf.get(r.uri)! })) }
@@ -264,6 +277,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
             .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
         }
       : {}),
+    ...(api ? { api: manifestApi(api) } : {}),
   }
 
   const generated: Record<string, string> = {
