@@ -16,7 +16,8 @@
     "build": "npm run build -w @obov/mext && npm rebuild @obov/mext",
     "test": "NODE_OPTIONS=--conditions=src node --test 'tests/**/*.test.ts'",
     "test:bun": "BUN_OPTIONS=--conditions=src bun test --timeout 60000 tests/",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "check": "npm run typecheck && npm run lint && npm test",
+    "verify:release": "node scripts/verify-release.mjs"
   },
   "devDependencies": {
     "@obov/gnam": "^0.8.0",
