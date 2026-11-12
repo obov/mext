@@ -504,6 +504,35 @@ cli: {
 없음          login · logout · 토큰 · 서버 URL · 스키마 캐시
 ```
 
+코드로 CLI 조립 = 도입 프로젝트가 자기 bin 에서 mext run (로컬) · 로컬 bin 과 같은 실행 코어를 부른다 (`@obov/mext`).
+미구현: 코드로 CLI 조립 (runLocalCommand · LocalRunSource · saveContent 공개)
+
+```ts
+import { createRegistry, runLocalCommand } from "@obov/mext"
+
+process.exitCode = await runLocalCommand(process.argv.slice(2), {}, {
+  prog: "pipint",
+  load: async () => ({ registry: createRegistry(commands), config }),   // config · instrumentation 선택
+})
+```
+
+```text
+runLocalCommand(argv, io, source)
+                반환 = exit code. 파서 · help · 출력 · ctx (principal · signal · progress · ask) · 결과 콘텐츠 저장 · 오류 출력 · exit code ·
+                --json · --yes = mext run (로컬) 과 같다. 프로세스 종료 · SIGINT 연결은 호출자 (io.signal abort = exit 130)
+  argv          실행 파일 뒤 인자. 명령 경로 · 플래그 · help [target]
+  io            Partial<CliIo>. 없는 항목 = process (stdin · stdout · stderr · isTTY · env · cwd)
+  source        LocalRunSource = { prog, footer?, load(setFormatter) }
+                prog = help · 오류 안내의 이름. 첫 단어 = 결과 콘텐츠 폴더 환경변수 <PROG>_MEDIA_DIR
+                footer = 루트 help 뒤 텍스트
+                load = { registry, config?, instrumentation? }. config 없음 = {} (localPrincipal · app · audit · approval 기본),
+                instrumentation 없음 = 계측 없음. setFormatter(formatter) = cli.errors 와 같은 CliErrorFormatter 적용 (이후 오류)
+                load 예외 = 오류 출력 · exit code (명령어 실행 오류와 같은 경로). CLI 변환 검사 (assertCliConvertible) 는 load 가 한다
+saveContent(blocks, options)
+                결과 콘텐츠 (MCP content 블록) 저장 = 위 결과 콘텐츠 CLI 줄. invoke 를 직접 부르는 조립용. 반환 = 저장 파일 경로 (블록 순서)
+                options = { command (파일 이름 접두), bin (<BIN>_MEDIA_DIR), env, cwd, stderr }
+```
+
 고객 CLI 산출물 = `.mext/cli/` npm 패키지. `package.json` (name · version · bin · engines, dependencies 없음) + 번들된 실행 파일 하나 (mext 클라이언트 포함). 서버 코드 · MCP 서버 SDK · 핸들러 · 서버 환경변수 없음.
 고객 CLI 명령 = `<bin> help` · `<bin> <ns> <cmd> [flags]` · `<bin> login` · `<bin> logout` · `<bin> mcp install` · `<bin> --version`.
 
