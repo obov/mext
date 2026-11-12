@@ -294,7 +294,7 @@ export default defineCommand({
 판정            expose[surface] → expose["*"] → true. expose 없음 = 모든 표면 노출
 호출자 기준     전송 경로가 아니라 요청마다 주체의 표면으로 판정. 같은 POST /mcp 요청도 auth 가 정한 principal.surface 에 따라 다르다
                 근거 = 서버가 정한 값만. client 신고 값 (clientInfo) · auth 가 읽지 않은 헤더는 표면을 바꾸지 못한다
-인증 없는 표면  mext run · 로컬 bin = cli, stdio (mext dev --stdio · mext start --stdio · <bin> mcp serve) = stdio,
+인증 없는 표면  mext run · 로컬 bin = cli, stdio (mext dev --stdio · mext serve --stdio · mext start --stdio · <bin> mcp serve) = stdio,
                 auth 미설정 HTTP = mcp. localPrincipal 이 principal.surface 를 주면 그 값
 숨김            그 표면에서 없는 명령어와 같다. help (목록 · 대상) · tools/list (도구 · 도구 설명의 명령어 목록) ·
                 UNKNOWN_COMMAND 의 suggested 에 없고, 호출 = UNKNOWN_COMMAND (없는 ID 와 같은 본문). 별칭도 같다
@@ -445,7 +445,7 @@ url 요청 (§12.4) 에는 `--yes` 를 적용하지 않는다. 원격 실행에�
 ```
 
 ```text
-mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 원격. mext dev · mext build · mext start (§10)
+mext CLI     mext run = 로컬. --url (또는 환경변수 MEXT_URL) 지정 시 원격. mext dev · mext serve · mext build · mext start (§10)
 고객 CLI     원격만. 서버 URL 은 빌드 설정. 핸들러 코드 · 서버 비밀 없음
 로컬 bin     cli.local. 이름 붙은 bin 이 핸들러를 사용자 PC 에서 실행 (아래 로컬 bin)
 ```
@@ -615,7 +615,7 @@ Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts
 stdio
 
 ```text
-실행           mext dev --stdio · mext start --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
+실행           mext dev --stdio · mext serve --stdio · mext start --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
 메시지         stdin · stdout 줄 단위 JSON-RPC. stdout 에는 MCP 메시지만, 그 외 출력은 stderr
                (console.* · process.stdout.write 모두. Bun 의 console 은 process.stdout.write 를 거치지 않는다)
 취소           notifications/cancelled → ctx.signal abort
@@ -645,7 +645,7 @@ conn.onNotification
                (예: notifications/claude/channel/permission_request). SDK 가 처리하는 사양 알림은 대상 아님
                반환 = 해제 함수. 같은 method 재등록 = 교체. handler 예외 = stderr 보고
 종료           stdin EOF · close() · SIGINT · SIGTERM = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
-               대상 = mext dev --stdio · mext start --stdio · <bin> mcp serve
+               대상 = mext dev --stdio · mext serve --stdio · mext start --stdio · <bin> mcp serve
 HTTP           stateless 라 서버 발신 경로 없음. onConnect 무시
 stdioEra       auto = 2026-07-28 · 2025 모두 (SDK serveStdio 판별). legacy = 2025 만
                legacy: server/discover = -32601 → 클라이언트가 initialize 로 재시도
@@ -727,7 +727,7 @@ Next.js 의 `next dev` · `next build` · `next start` 와 같은 3단계.
 런타임
 
 ```text
-지원           Node.js >= 22.18 · Bun >= 1.4. 운영자 mext CLI (run · dev · build · start · login · mcp) · server.js ·
+지원           Node.js >= 22.18 · Bun >= 1.4. 운영자 mext CLI (run · dev · serve · build · start · login · mcp) · server.js ·
                handler.js · 고객 CLI · 로컬 bin 모두. 두 런타임의 동작 · 출력 · exit code 는 같다
 TypeScript     dev · run · build 의 .ts 파일 = 런타임이 직접 import (Node 타입 제거 · Bun 내장). 별도 로더 없음
 안내 명령      실행 안내 (mext build 의 Start: · mext mcp install 의 stdio 명령) = 현재 런타임 기준.
@@ -744,6 +744,17 @@ mext dev [--stdio]       개발. 런타임 스캔 + 파일 감시. HTTP 기본
 mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번에 출력, 성공 시 명령어 표 (ID · 안전성 · scopes)
 mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 · TypeScript 없음. .mext/ 없음 = "mext build 먼저" 오류
                          HTTP 포트 · 호스트 = --port · --host > PORT · HOST > mext.config.ts server
+mext serve [--stdio]     운영 (빌드 없이). 소스 (commands/ · resources/ · prompts/ · routes/ · mext.config.ts · instrumentation.ts) 를 시작 시 1회 스캔 · import
+                         감시 · 재시작 · 잠금 · 감사 tap · 타입 생성 없음. 프로세스 1개. 로드 오류 (빌드 오류 포함) = 시작 실패 (exit 1)
+                         HTTP 포트 · 호스트 · secret 경고 = mext start 와 같다. 종료 = SIGINT · SIGTERM (진행 중 요청 · task 정리 후 exit 0)
+                         미구현: mext serve 전체
+```
+
+```text
+              입력          감시 · 재시작   프로세스            잠금 · 감사 tap · 타입 생성   명령어 import         용도
+mext dev      소스 스캔     있음 (HTTP)     감독 + 서버 자식    있음 (HTTP)                  시작 시 전부          개발
+mext serve    소스 스캔     없음            1개                 없음                         시작 시 전부          빌드 없이 운영 (소스 배포 · 컨테이너 · 사내 서버)
+mext start    .mext/ 만     없음            1개                 없음                         호출할 때 그 명령어   빌드 산출물 운영 (TypeScript · 소스 없음)
 ```
 
 `mext dev`
