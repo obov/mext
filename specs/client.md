@@ -162,6 +162,37 @@ INPUT_UNAVAILABLE   client 생성: onInput 없이 입력 요청을 받음 · 라
 취소           signal.reason (CallError 아님)
 ```
 
+### 2.4 자원 갱신 구독
+
+```ts
+const sub = await client.subscribe(["docs://readme", "users://usr_1/profile"], {
+  onUpdate: ({ uri }) => refetch(uri),       // notifications/resources/updated 마다
+  signal,                                    // 선택. abort = close()
+})
+sub.resources                                // 서버가 받아들인 URI (ack)
+sub.close()                                  // 스트림 종료
+const end = await sub.closed                 // { reason: "client" } · { reason: "server" } · { reason: "error", error: CallError }
+```
+
+```text
+요청          POST /mcp subscriptions/listen { notifications: { resourceSubscriptions: uris } } 1회. 응답 SSE 스트림을 열어 둔다 (mext.md §12.5)
+              subscribe 1회 = 스트림 1개. URI 를 바꾸려면 새로 subscribe 하고 이전 것을 close
+resolve       첫 메시지 notifications/subscriptions/acknowledged 를 받은 때. resources = ack 의 resourceSubscriptions (요청 순서 · 중복 제거)
+              subscribe: true 자원이 아니거나 scopes 가 없는 URI 는 오류 없이 빠진다 (서버 판정). 하나도 없으면 [] (서버는 곧 스트림을 닫는다)
+ack 전 실패    reject. 401 = CallError UNAUTHENTICATED · JSON-RPC 오류 · 연결 실패 = REMOTE_ERROR (§2.3) · ack 전 abort = signal.reason
+onUpdate      ({ uri }) = notifications/resources/updated 마다. 알림 순서 그대로. 콜백 예외는 스트림에 영향 없음
+              close · abort 뒤에는 부르지 않는다
+closed        스트림이 끝나면 resolve (reject 하지 않는다)
+              client = close() · signal abort
+              server = 서버의 완료 result · 스트림 정상 종료 (서버 종료 · 배포 · mext dev 재시작 · closeSubscriptions)
+              error = ack 뒤 연결 오류 (error = CallError REMOTE_ERROR)
+재연결        자동 재연결 없음. server · error 이후 다시 받으려면 호출 코드가 subscribe 를 다시 부른다
+              끊긴 동안의 갱신은 다시 보내지 않는다 → 재구독 후 자원을 한 번 다시 읽는다
+keepalive     서버 15초 주석은 읽고 버린다. client 쪽 무응답 시간 제한 없음 (프록시의 읽기 시간 제한이 더 짧으면 그 값에 끊긴다 = server · error)
+listChanged   요청하지 않는다 (mext 서버는 ack 에서 항상 뺀다, mext.md §12.5)
+미구현:        client.subscribe 전체
+```
+
 ## 3. 타입
 
 ```ts
@@ -263,4 +294,22 @@ Origin 검사     mext 는 요청의 Origin 헤더를 server.allowedOrigins 와 
 토큰            token 함수가 돌려준 값은 브라우저 메모리 · 요청 헤더에 있다. 쿠키 세션이면 token · headers 없이 auth 가 쿠키를 읽는다
                (auth 인자 headers, mext.md §4)
 OAuth 메타데이터  프록시 · TLS 뒤에서는 oauth.resource 를 공개 URL 로 지정한다 (기본 = 요청 Host 기준)
+```
+
+## 6. 후속 — 임의 이벤트 푸시 (설계 · 미채택)
+
+자원 갱신 (§2.4) 이 아닌 서버 이벤트 (주문 상태 변경 · 작업 완료 알림 등) 를 값과 함께 받는 기능. 이 문서 범위 밖이고 아래는 채택 전 설계다.
+
+```text
+지금 가능한 방법  이벤트 = 자원. resources/events/<topic>.ts (subscribe: true · scopes) + 명령어 · route 의 ctx.resourceUpdated("events://<topic>")
+                 → client.subscribe(["events://<topic>"]) → onUpdate 에서 자원을 다시 읽는다. 새 메커니즘 없음 · 값은 읽기로 받는다
+후보 1 (MCP)     같은 listen 스트림에 값을 싣는다: notifications/resources/updated 의 _meta["dev.mext/event"] = 값
+                 SDK 2.4 ServerEventBus 의 이벤트 종류 = list_changed 3종 · resource_updated 뿐이고 params 를 그대로 전달한다 (확인)
+                 → 자원 갱신 알림에 값을 덧붙이는 방식만 SDK 변경 없이 가능. 별도 알림 메서드 (notifications/<custom>) 는 SDK listen router 밖
+후보 2 (HTTP)    HTTP API (http.md) 채택 뒤 GET {basePath}/<ver>/events?topic=… = SSE. http.md §4.5 와 같은 형식:
+                 event: <topic> · data: <JSON> · 15초 keepalive 주석 · X-Accel-Buffering: no · 연결 종료 = 구독 종료
+                 정의 = events/<topic>.ts (defineEvent { schema, scopes }) → 타입 생성 (Events 표) · 발행 = ctx.emit(topic, value) → bus 채널
+권장             필요가 생기면 후보 1 (MCP · HTTP 모드 공통 client API, 기존 구독 경로 재사용). 후보 2 는 http.md 채택 뒤 같은 정의로 HTTP 표면만 추가
+미결:            Q1 값 전달 필요 여부 (지금 방법 = 읽기 1회 더) · Q2 전달 보장 (지금 = 최대 1회, 끊긴 동안 유실. Last-Event-ID 재전송 여부)
+                 Q3 권한 단위 (topic scopes 로 충분한지, 레코드별 필터 필요한지) · Q4 이벤트 정의 위치 (resources/ 재사용 · events/ 신설)
 ```
