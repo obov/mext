@@ -538,6 +538,8 @@ describe("defineCommand task · manifest · span", () => {
       state.release!()
       const taskId = (created.detached as { taskId: string }).taskId
       for (let i = 0; i < 100 && (await runtime.get(taskId, principal)).status !== "completed"; i++) await sleep(10)
+      // completed 기록 (store) 뒤 span 종료까지 비동기 단계가 남는다 (bus 구독 해제 · invoke 반환). 기록을 본 직후 = 아직 열려 있을 수 있다
+      for (let i = 0; i < 100 && exporter.getFinishedSpans().length === 0; i++) await sleep(10)
       assert.deepEqual(
         exporter.getFinishedSpans().map((s) => s.name),
         ["mext.command jobs.hang"],
