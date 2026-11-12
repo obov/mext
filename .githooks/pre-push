@@ -1,0 +1,14 @@
+#!/bin/sh
+# main 직접 push 차단. 모든 변경 = 작업 브랜치 push → PR → CI 통과 → gh pr merge (AGENTS.md)
+# 설치 = core.hooksPath .githooks (npm install 의 postinstall gnam link 가 설정. 이 파일은 저장소에 커밋되어 clone 과 함께 온다)
+# 입력 (stdin) = 줄마다 <local ref> <local sha> <remote ref> <remote sha>
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "pre-push: main 직접 push 금지 ($local_ref → $remote_ref)." >&2
+    echo "  작업 브랜치를 push 하고 PR 을 연다: git push origin HEAD:<branch> → gh pr create → CI 통과 → gh pr merge" >&2
+    echo "  push 전 사전 검사: npm run verify:release. --no-verify 로 우회하지 않는다" >&2
+    status=1
+  fi
+done
+exit $status
