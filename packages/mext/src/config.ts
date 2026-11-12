@@ -33,7 +33,10 @@ export interface MextConfig {
   auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
   /** MCP 노출 방식. 기본 "execute". command = 명령어별 도구 (§12.2) */
   tools?: "execute" | "split" | "command"
-  server?: { host?: string; port?: number; allowedOrigins?: string[] }
+  /**
+   * HTTP 서버. maxBodyBytes = POST /mcp 본문 상한 (기본 4 MiB). routes/ 는 상한 없음 (route 의 export maxBodyBytes = true 가 이 값을 쓴다)
+   */
+  server?: { host?: string; port?: number; allowedOrigins?: string[]; maxBodyBytes?: number }
   /** HTTP 전용. OAuth 보호 자원 메타데이터 (인가 서버 위치). mext login · MCP 클라이언트의 discovery */
   oauth?: OAuthResourceOptions
   /**
@@ -231,6 +234,15 @@ export function mcpDeclarations(
   }
 }
 
+/** HTTP 처리기의 server 옵션 (host · port 제외): allowedOrigins · maxBodyBytes */
+export function httpServerOptions(config: MextConfig): { allowedOrigins?: string[]; maxBodyBytes?: number } {
+  const server = config.server
+  return {
+    ...(server?.allowedOrigins ? { allowedOrigins: server.allowedOrigins } : {}),
+    ...(server?.maxBodyBytes !== undefined ? { maxBodyBytes: server.maxBodyBytes } : {}),
+  }
+}
+
 /** stdio 옵션 = 선언 + onConnect */
 export function mcpStdioDeclarations(
   config: MextConfig,
@@ -286,6 +298,8 @@ function validateConfig(value: unknown): MextConfig {
     fail('tools must be "execute", "split" or "command"')
   }
   if (c.server !== undefined && (typeof c.server !== "object" || c.server === null)) fail("server must be an object")
+  const maxBodyBytes = (c.server as { maxBodyBytes?: unknown } | undefined)?.maxBodyBytes
+  if (maxBodyBytes !== undefined && !isPositiveInteger(maxBodyBytes)) fail("server.maxBodyBytes must be a positive integer (bytes)")
   if (c.oauth !== undefined) {
     const o = c.oauth as { authorizationServers?: unknown } | null
     if (typeof o !== "object" || o === null || !Array.isArray(o.authorizationServers) || o.authorizationServers.length === 0) {
@@ -338,6 +352,10 @@ function validateMcp(value: unknown, fail: (message: string) => never): void {
       }
     }
   }
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
 }
 
 function isPlainObject(value: unknown): boolean {

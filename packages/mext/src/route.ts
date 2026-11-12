@@ -5,7 +5,7 @@ import type { MextApp } from "./command.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import { assertResourceUri } from "./invoke.ts"
-import { MCP_PATH } from "./mcp/constants.ts"
+import { MAX_BODY_BYTES, MCP_PATH } from "./mcp/constants.ts"
 import type { Principal } from "./principal.ts"
 
 /**
@@ -37,10 +37,12 @@ export type RouteHandler = (request: Request, ctx: RouteContext) => Response | P
  * route 모듈의 선택 export.
  * auth   true = 설정 auth 필수 (anonymous · UNAUTHENTICATED = 401), "optional" = anonymous 허용 (UNAUTHENTICATED = 401). 없음 · false = auth 없음
  * origin true = /mcp 와 같은 Origin 규칙 (server.allowedOrigins). 없음 · false = 검사 없음
+ * maxBodyBytes  양의 정수 = 본문 상한 (바이트), true = server.maxBodyBytes (기본 4 MiB). 없음 · false = 상한 없음. 넘으면 413
  */
 export interface RouteOptions {
   auth?: RouteAuth
   origin?: boolean
+  maxBodyBytes?: number | boolean
 }
 
 export type RouteAuth = boolean | "optional"
@@ -57,13 +59,56 @@ export interface RouteGuard {
   authenticate(request: Request, auth: true | "optional", route: { method: RouteMethod; path: string }): Promise<Principal | Response>
 }
 
-/** export auth · origin 의 형식 문제. 없으면 undefined */
+/** export auth · origin · maxBodyBytes 의 형식 문제. 없으면 undefined */
 export function routeOptionsProblem(mod: Record<string, unknown>): string | undefined {
   if (mod.auth !== undefined && typeof mod.auth !== "boolean" && mod.auth !== "optional") {
     return 'export auth must be true, false or "optional"'
   }
   if (mod.origin !== undefined && typeof mod.origin !== "boolean") return "export origin must be a boolean"
+  const max = mod.maxBodyBytes
+  if (max !== undefined && typeof max !== "boolean" && !(typeof max === "number" && Number.isSafeInteger(max) && max > 0)) {
+    return "export maxBodyBytes must be a positive integer (bytes) or a boolean"
+  }
   return undefined
+}
+
+/** route 본문 상한 초과 응답 (specs/http.md REQUEST_REJECTED too_large 와 같은 모양) */
+function tooLarge(limit: number): Response {
+  const error = { code: "REQUEST_REJECTED", message: "Request body too large.", reason: "too_large", limit }
+  return new Response(JSON.stringify({ error }), { status: 413, headers: { "Content-Type": "application/json" } })
+}
+
+/**
+ * 본문을 limit 바이트로 제한한 Request. Content-Length 초과 = "too-large" (본문을 읽지 않는다).
+ * 스트림이 넘으면 본문 읽기가 실패하고 exceeded() = true
+ */
+function limitBody(request: Request, limit: number): { request: Request; exceeded: () => boolean } | "too-large" {
+  const declared = Number(request.headers.get("content-length") ?? "")
+  if (Number.isFinite(declared) && declared > limit) return "too-large"
+  if (request.body === null) return { request, exceeded: () => false }
+  let size = 0
+  let over = false
+  const counted = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength
+        if (size > limit) {
+          over = true
+          controller.error(new RangeError(`request body exceeds ${limit} bytes`))
+          return
+        }
+        controller.enqueue(chunk)
+      },
+    }),
+  )
+  const limited = new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body: counted,
+    signal: request.signal,
+    duplex: "half",
+  } as RequestInit)
+  return { request: limited, exceeded: () => over }
 }
 
 export interface ScannedRoute {
@@ -224,6 +269,8 @@ export interface RouteDispatchOptions {
   resourceUpdated?: (uri: string) => Promise<void>
   /** export origin · auth 판정 (HTTP 어댑터). 없으면 그 export 를 둔 route = 500 (구성 오류) */
   guard?: RouteGuard
+  /** export maxBodyBytes = true 의 상한 (server.maxBodyBytes). 기본 MAX_BODY_BYTES */
+  maxBodyBytes?: number
 }
 
 /**
@@ -294,24 +341,38 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
         headers: { Allow: allow.join(", "), "Content-Type": "text/plain; charset=utf-8" },
       })
     }
+    // export maxBodyBytes 의 스트림 초과 = 핸들러 결과 · 예외와 무관하게 413
+    let limited: { exceeded: () => boolean; limit: number } | undefined
     try {
       const mod = await loadModule(route)
       const handler = mod[method]
       if (typeof handler !== "function") throw new TypeError(`${route.file ?? route.path}: export ${method} is not a function`)
-      // export origin · auth (§12.4). 순서 = Origin → auth → 핸들러
+      // export origin · maxBodyBytes · auth (§12.4). 순서 = Origin → 본문 상한 → auth → 핸들러
       const problem = routeOptionsProblem(mod as Record<string, unknown>)
       if (problem !== undefined) throw new TypeError(`${route.file ?? route.path}: ${problem}`)
-      let principal: Principal | undefined
-      if (mod.origin === true || mod.auth === true || mod.auth === "optional") {
-        const guard = options.guard
-        if (!guard) throw new TypeError(`${route.file ?? route.path}: export origin · auth need the HTTP adapter`)
-        const rejected = mod.origin === true ? guard.origin(request) : undefined
+      const guard = options.guard
+      if (mod.origin === true) {
+        if (!guard) throw new TypeError(`${route.file ?? route.path}: export origin needs the HTTP adapter`)
+        const rejected = guard.origin(request)
         if (rejected) return head ? await withoutBody(rejected) : rejected
-        if (mod.auth === true || mod.auth === "optional") {
-          const result = await guard.authenticate(request, mod.auth, { method, path: route.path })
-          if (result instanceof Response) return head ? await withoutBody(result) : result
-          principal = result
+      }
+      let input = request
+      if (mod.maxBodyBytes !== undefined && mod.maxBodyBytes !== false) {
+        const limit = mod.maxBodyBytes === true ? (options.maxBodyBytes ?? MAX_BODY_BYTES) : mod.maxBodyBytes
+        const body = limitBody(request, limit)
+        if (body === "too-large") {
+          await request.body?.cancel().catch(() => {})
+          return tooLarge(limit)
         }
+        input = body.request
+        limited = { exceeded: body.exceeded, limit }
+      }
+      let principal: Principal | undefined
+      if (mod.auth === true || mod.auth === "optional") {
+        if (!guard) throw new TypeError(`${route.file ?? route.path}: export auth needs the HTTP adapter`)
+        const result = await guard.authenticate(request, mod.auth, { method, path: route.path })
+        if (result instanceof Response) return head ? await withoutBody(result) : result
+        principal = result
       }
       const ctx: RouteContext = {
         params: Object.freeze(params),
@@ -320,10 +381,15 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
         resourceUpdated,
         ...(principal !== undefined ? { principal } : {}),
       }
-      const response: unknown = await handler(request, ctx)
+      const response: unknown = await handler(input, ctx)
+      if (limited?.exceeded()) {
+        if (response instanceof Response) await response.body?.cancel().catch(() => {})
+        return tooLarge(limited.limit)
+      }
       if (!(response instanceof Response)) throw new TypeError(`route ${method} ${route.path} did not return a Response`)
       return head ? await withoutBody(response) : response
     } catch (error) {
+      if (limited?.exceeded()) return tooLarge(limited.limit)
       try {
         log(`route ${request.method} ${route.path}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
       } catch {

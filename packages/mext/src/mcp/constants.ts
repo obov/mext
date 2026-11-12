@@ -2,6 +2,8 @@
 export const MCP_PATH = "/mcp"
 export const DEFAULT_HOST = "127.0.0.1"
 export const DEFAULT_PORT = 3100
+/** 요청 본문 상한 기본값 (SDK 기본과 같음, 4 MiB). server.maxBodyBytes 로 바꾼다 */
+export const MAX_BODY_BYTES = 4 * 1024 * 1024
 
 /**
  * server/discover · tools/call 결과 _meta 의 현재 manifestHash 키 (스키마 drift 감지, §5).

@@ -1,5 +1,7 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 import {
@@ -7,6 +9,7 @@ import {
   createRegistry,
   defineCommand,
   invoke,
+  loadConfig,
   loadRegistry,
   mcpInstallText,
   OutputValidationError,
@@ -640,6 +643,69 @@ test("mcp install 안내: claude mcp add (HTTP · stdio), 설정 파일은 쓰�
   const remoteOnly = mcpInstallText({ name: "myapp", url: "https://api.example.com/mcp", stdioCommand: false })
   assert.doesNotMatch(remoteOnly, /--stdio/)
   assert.match(mcpInstallText(), /claude mcp add --transport http mext http:\/\/127\.0\.0\.1:3100\/mcp/)
+})
+
+describe("server.maxBodyBytes (§6 본문 상한)", () => {
+  /** Content-Length 없는 스트림 본문 */
+  const streamed = (text: string): RequestInit =>
+    ({
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(text))
+          controller.close()
+        },
+      }),
+      duplex: "half",
+    }) as RequestInit
+
+  test("지정 = 그 값을 넘는 본문 413 (Content-Length · 스트림), 이하 = 처리", async () => {
+    await withServer({ auth: bearerAuth, server: { maxBodyBytes: 1024 } }, async ({ url }) => {
+      const ok = await call(url, "execute", { command: "ping" }, { headers: { Authorization: "Bearer admin" } })
+      assert.deepEqual(ok.structuredContent, { pong: true, principal: "user_admin" })
+      const declared = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "x".repeat(1025) })
+      assert.equal(declared.status, 413)
+      assert.deepEqual(((await declared.json()) as { error: unknown }).error, { code: -32_000, message: "Request body too large." })
+      const stream = await fetch(url, streamed(" ".repeat(1025)))
+      assert.equal(stream.status, 413)
+      await stream.body?.cancel()
+      // 1024 바이트 = 상한 안 (JSON 아님 → 413 이 아닌 다른 거부)
+      const edge = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "x".repeat(1024) })
+      assert.notEqual(edge.status, 413)
+      await edge.body?.cancel()
+    })
+  })
+
+  test("4 MiB 보다 크게 = SDK 가 읽는 본문 (JSON 아님) 도 같은 상한. 미지정 = 4 MiB (기존)", async () => {
+    const big = "x".repeat(5 * 1024 * 1024)
+    await withServer({ server: { maxBodyBytes: 8 * 1024 * 1024 } }, async ({ url }) => {
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: big })
+      assert.notEqual(res.status, 413)
+      await res.body?.cancel()
+    })
+    await withServer({}, async ({ url }) => {
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: big })
+      assert.equal(res.status, 413)
+      await res.body?.cancel()
+    })
+  })
+
+  test("mext.config.ts server.maxBodyBytes 형식 = 양의 정수", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mext-body-"))
+    try {
+      for (const [i, value] of ["0", "-1", "1.5", "'4mb'", "Infinity"].entries()) {
+        const sub = join(dir, String(i))
+        mkdirSync(sub)
+        writeFileSync(join(sub, "mext.config.ts"), `export default { server: { maxBodyBytes: ${value} } }\n`)
+        await assert.rejects(loadConfig(sub), /server\.maxBodyBytes must be a positive integer/, value)
+      }
+      writeFileSync(join(dir, "mext.config.ts"), "export default { server: { maxBodyBytes: 1048576 } }\n")
+      assert.equal((await loadConfig(dir)).server?.maxBodyBytes, 1_048_576)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 /** JSON 또는 SSE 응답에서 JSON-RPC 응답 메시지 */

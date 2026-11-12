@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { COMMAND, isCommand, type Command } from "./command.ts"
-import { mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, resolveSecret, SECRET_ENV, type MextConfig } from "./config.ts"
+import { httpServerOptions, mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, resolveSecret, SECRET_ENV, type MextConfig } from "./config.ts"
 import { loadInstrumentation, type Instrumentation } from "./instrumentation.ts"
 import { MANIFEST_SCHEMA_VERSION, type BuildManifest, type BuildManifestCommand } from "./manifest.ts"
 import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
@@ -338,7 +338,7 @@ function httpOptions(
     ...(config.oauth ? { oauth: config.oauth } : {}),
     ...(build.routes.length > 0 ? { routes: build.routes } : {}),
     ...mcpDeclarations(config, env),
-    server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
+    server: httpServerOptions(config),
     onerror,
   }
 }

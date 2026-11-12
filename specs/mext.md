@@ -573,7 +573,7 @@ Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts
                http · https 외 scheme (브라우저 확장) = 목록에 같은 문자열이 있거나 "*" 일 때만 통과 (loopback 해당 없음)
 바인딩         기본 127.0.0.1
 본문 상한      POST /mcp 본문 = server.maxBodyBytes (양의 정수, 기본 4_194_304 = 4 MiB). 넘으면 413 + JSON-RPC 오류 (Content-Length · 스트림 모두)
-               미구현: server.maxBodyBytes 설정 (지금 4 MiB 고정). stdio = 해당 없음 (줄 단위)
+               stdio = 해당 없음 (줄 단위). routes/ = route 의 export maxBodyBytes (§12.4)
 권한           readOnly · destructive · scopes 를 서버가 검사. 클라이언트 표시 (annotations) 에 의존하지 않는다
 노출           expose 로 숨긴 표면의 호출 = 없는 명령어 (§4 표면별 노출). 목록 표시에 의존하지 않는다
 확인           승인이 필요한 호출 (needsApproval · requiresConfirmation, §4 승인) 은 ask 방식 표면 = InputRequiredResult (elicitation) 응답 후
@@ -1080,7 +1080,7 @@ ctx              params · app · signal · resourceUpdated(uri) · principal (e
                  auth 예외 · principal 형식 오류 = 500 + onerror (/mcp 와 같음). scopes · actor 판정 = 핸들러 (ctx.principal)
 Origin           기본 = 검사 없음. export const origin = true = /mcp 와 같은 규칙 (server.allowedOrigins, §6 보안)
                  밖 = 403 { "error": { code: "REQUEST_REJECTED", message, reason: "origin" } }. Origin 헤더 없는 요청 = 통과
-본문 상한        기본 = 없음 (핸들러가 request 본문을 직접 읽는다. server.maxBodyBytes 는 POST /mcp 만). 미구현: export maxBodyBytes
+본문 상한        기본 = 없음 (핸들러가 request 본문을 직접 읽는다. server.maxBodyBytes 는 POST /mcp 만)
                  export const maxBodyBytes = <바이트> (양의 정수) · true (= server.maxBodyBytes, 기본 4 MiB)
                  Content-Length 가 넘으면 핸들러 실행 전 413, 스트림 본문이 넘으면 본문 읽기가 실패하고 응답 = 413 (핸들러 반환값 무시)
                  413 본문 = { "error": { code: "REQUEST_REJECTED", message, reason: "too_large", limit } }

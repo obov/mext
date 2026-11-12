@@ -10,7 +10,7 @@ import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod } from "../route.ts"
-import { DEFAULT_HOST, DEFAULT_PORT, MCP_PATH } from "./constants.ts"
+import { DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, MCP_PATH } from "./constants.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "./server.ts"
@@ -18,8 +18,7 @@ import type { MextState } from "../state.ts"
 import { bridgeResourceUpdates, narrowListenRequest, resourceUpdatedFn, trackBody } from "./subscriptions.ts"
 import { hasTaskCommands, requestsTask } from "./tasks.ts"
 
-/** 요청 본문 상한 (SDK 기본과 같음) */
-export const MAX_BODY_BYTES = 4 * 1024 * 1024
+export { MAX_BODY_BYTES }
 
 export interface McpAuthRequest {
   /** Authorization 헤더 원문 */
@@ -53,6 +52,8 @@ export interface McpHttpOptions {
      * 미지정 = loopback (localhost · 127.0.0.1 · [::1], 포트 무관) 만. Origin 헤더 없는 요청은 항상 통과
      */
     allowedOrigins?: string[]
+    /** POST /mcp 본문 상한 (바이트). 기본 MAX_BODY_BYTES (4 MiB). 넘으면 413. route 의 export maxBodyBytes = true 도 이 값 */
+    maxBodyBytes?: number
   }
   /** serverInfo.name · 안내 문구. 기본 "mext" */
   name?: string
@@ -139,7 +140,13 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const report = reporter(options.onerror)
   const allowedOrigins = options.server?.allowedOrigins
   const routes = options.routes?.length
-    ? createRouteDispatcher({ routes: options.routes, app: onceApp(app), resourceUpdated, guard: routeGuard(options, report) })
+    ? createRouteDispatcher({
+        routes: options.routes,
+        app: onceApp(app),
+        resourceUpdated,
+        guard: routeGuard(options, report),
+        maxBodyBytes: options.server?.maxBodyBytes ?? MAX_BODY_BYTES,
+      })
     : undefined
   const factory = createMcpServerFactory({
     registry: options.registry,
@@ -160,7 +167,8 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     transport: "http",
   })
   const tasks = options.state?.store !== undefined && hasTaskCommands(options.registry)
-  const sdkOptions = options.onerror ? { onerror: report } : {}
+  const maxBodyBytes = options.server?.maxBodyBytes ?? MAX_BODY_BYTES
+  const sdkOptions = { ...(options.onerror ? { onerror: report } : {}), maxRequestBodySize: maxBodyBytes }
   // subscriptions/listen (§12.5) = 전용 SDK handler (ack · 15초 keepalive · 완료 result). 갱신 = state 허브 → SDK bus
   const listenBus = new InMemoryServerEventBus(report)
   const subscriptions = { state: options.state, resources: options.registry.resources }
@@ -192,7 +200,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
       return jsonResponse(405, rpcError(-32_000, "Method not allowed."), { Allow: "POST" })
     }
 
-    const body = await readBody(request.body, MAX_BODY_BYTES)
+    const body = await readBody(request.body, maxBodyBytes)
     if (body === "too-large") return jsonResponse(413, rpcError(-32_000, "Request body too large."))
     const parsed = parseJson(body)
     const id = requestId(parsed)
@@ -225,7 +233,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     })
     const parsedBody = parsed === NOT_JSON ? undefined : parsed
     // 2025-11-25 이하 (envelope 없음) = SDK stateless 레거시 경로. 진행률 기반 SSE 전환은 2026-07-28 요청만
-    const legacy = await isLegacyRequest(sdkRequest, parsedBody, { maxRequestBodySize: MAX_BODY_BYTES })
+    const legacy = await isLegacyRequest(sdkRequest, parsedBody, { maxRequestBodySize: maxBodyBytes })
     const listen = legacy ? undefined : narrowListenRequest(parsedBody, subscriptions, principal)
     if (listen !== undefined) {
       const { response, done } = trackBody(await listenHandler.fetch(sdkRequest, { authInfo: principalAuthInfo(principal), parsedBody: listen }))

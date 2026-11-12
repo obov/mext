@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { relative } from "node:path"
 import type { AuditEvent } from "../audit.ts"
-import { loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
+import { httpServerOptions, loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
@@ -87,7 +87,7 @@ async function main(): Promise<void> {
     ...(routes.length > 0 ? { routes } : {}),
     ...mcpDeclarations(config),
     audit: tapped.audit,
-    server: config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {},
+    server: httpServerOptions(config),
     onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
   })
   const server = createServer(listener)

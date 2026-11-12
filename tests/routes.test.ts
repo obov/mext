@@ -11,9 +11,11 @@ import {
   createRegistry,
   loadRoutes,
   MextBuildError,
+  startMcpHttpServer,
   walkRoutes,
   type BuildManifest,
   type McpFetchHandler,
+  type McpHttpServer,
 } from "@obov/mext"
 import { startFromBuild, type FetchHandler } from "@obov/mext/start"
 
@@ -438,6 +440,122 @@ describe("route export auth · origin (§12.4)", () => {
     })
     assert.equal((await send(built, "/hook", { method: "POST", headers: { Origin: "https://evil.example" } })).status, 403)
     assert.equal((await send(built, "/hook", { method: "POST", headers: { Origin: "https://app.example.com" } })).status, 200)
+  })
+})
+
+/* ---------------------------------------------------------------- export maxBodyBytes */
+
+const g3 = globalThis as { __uploadCalls?: number }
+
+const BODY_FILES: Record<string, string> = {
+  "package.json": FILES["package.json"]!,
+  "commands/ping.ts": PING,
+  "routes/upload.ts": `export const maxBodyBytes = 16
+export async function POST(request) {
+  globalThis.__uploadCalls = (globalThis.__uploadCalls ?? 0) + 1
+  return Response.json({ size: (await request.text()).length })
+}
+`,
+  "routes/swallow.ts": `export const maxBodyBytes = 16
+export async function POST(request) {
+  try {
+    await request.arrayBuffer()
+  } catch {
+    return new Response("read failed", { status: 400 })
+  }
+  return new Response("ok")
+}
+`,
+  "routes/server-limit.ts": `export const maxBodyBytes = true
+export const POST = async (request) => Response.json({ size: (await request.text()).length })
+`,
+  "routes/free.ts": `export const POST = async (request) => Response.json({ size: (await request.text()).length })
+`,
+}
+
+describe("route export maxBodyBytes (§12.4 본문 상한)", () => {
+  let server: McpHttpServer
+  let base: string
+  before(async () => {
+    const dir = writeProject("body", BODY_FILES)
+    server = await startMcpHttpServer({
+      registry: createRegistry({ commands: [] }),
+      routes: await loadRoutes(join(dir, "routes")),
+      server: { port: 0, maxBodyBytes: 32 },
+    })
+    base = server.url.replace(/\/mcp$/, "")
+  })
+  after(() => server.close())
+
+  /** Content-Length 없는 스트림 본문 (chunked) */
+  const chunked = (parts: string[]): RequestInit =>
+    ({
+      method: "POST",
+      body: new ReadableStream({
+        start(controller) {
+          for (const p of parts) controller.enqueue(new TextEncoder().encode(p))
+          controller.close()
+        },
+      }),
+      duplex: "half",
+    }) as RequestInit
+
+  test("Content-Length 초과 = 핸들러 실행 전 413, 이하 = 핸들러", async () => {
+    g3.__uploadCalls = 0
+    const over = await fetch(`${base}/upload`, { method: "POST", body: "x".repeat(17) })
+    assert.equal(over.status, 413)
+    assert.deepEqual(await over.json(), { error: { code: "REQUEST_REJECTED", message: "Request body too large.", reason: "too_large", limit: 16 } })
+    assert.equal(g3.__uploadCalls, 0)
+    assert.deepEqual(await (await fetch(`${base}/upload`, { method: "POST", body: "x".repeat(16) })).json(), { size: 16 })
+    assert.equal(g3.__uploadCalls, 1)
+  })
+
+  test("스트림 초과 = 본문 읽기 실패 → 413 (핸들러가 오류를 잡고 응답해도), 이하 = 그대로", async () => {
+    const over = await fetch(`${base}/upload`, chunked(["x".repeat(10), "y".repeat(10)]))
+    assert.equal(over.status, 413)
+    assert.equal(((await over.json()) as { error: { limit: number } }).error.limit, 16)
+    const swallowed = await fetch(`${base}/swallow`, chunked(["x".repeat(10), "y".repeat(10)]))
+    assert.deepEqual([swallowed.status, ((await swallowed.json()) as { error: { reason: string } }).error.reason], [413, "too_large"])
+    assert.deepEqual(await (await fetch(`${base}/upload`, chunked(["x".repeat(8), "y".repeat(8)]))).json(), { size: 16 })
+    assert.equal((await fetch(`${base}/swallow`, chunked(["x"]))).status, 200)
+  })
+
+  test("true = server.maxBodyBytes. export 없음 = 상한 없음 (server.maxBodyBytes 는 /mcp 만)", async () => {
+    assert.equal((await fetch(`${base}/server-limit`, { method: "POST", body: "x".repeat(33) })).status, 413)
+    assert.deepEqual(await (await fetch(`${base}/server-limit`, { method: "POST", body: "x".repeat(32) })).json(), { size: 32 })
+    const big = 5 * 1024 * 1024
+    assert.deepEqual(await (await fetch(`${base}/free`, { method: "POST", body: "x".repeat(big) })).json(), { size: big })
+    assert.equal((await fetch(server.url, { method: "POST", body: "x".repeat(33) })).status, 413)
+  })
+
+  test("mext build → handler.js: mext.config.ts server.maxBodyBytes = /mcp · export maxBodyBytes = true 의 상한", async () => {
+    const dir = writeProject("body-build", { ...BODY_FILES, "mext.config.ts": "export default { server: { maxBodyBytes: 32 } }\n" })
+    const outDir = join(dir, ".mext")
+    await buildProject({ cwd: dir, outDir })
+    const built = ((await import(pathToFileURL(join(outDir, "handler.js")).href)) as { default: FetchHandler }).default
+    assert.equal((await send(built, "/mcp", { method: "POST", body: "x".repeat(33) })).status, 413)
+    assert.equal((await send(built, "/server-limit", { method: "POST", body: "x".repeat(33) })).status, 413)
+    assert.deepEqual(await (await send(built, "/server-limit", { method: "POST", body: "x".repeat(32) })).json(), { size: 32 })
+    assert.equal((await send(built, "/upload", { method: "POST", body: "x".repeat(17) })).status, 413)
+  })
+
+  test("export maxBodyBytes 형식 오류 = INVALID_ROUTE", async () => {
+    const bad = writeProject("body-invalid", {
+      "package.json": FILES["package.json"]!,
+      "commands/ping.ts": PING,
+      "routes/a.ts": "export const maxBodyBytes = 0\nexport const POST = () => new Response('x')\n",
+      "routes/b.ts": "export const maxBodyBytes = '1mb'\nexport const POST = () => new Response('x')\n",
+    })
+    const error = await buildProject({ cwd: bad, outDir: join(bad, ".mext") }).then(
+      () => assert.fail("build succeeded"),
+      (e: unknown) => e,
+    )
+    assert.ok(error instanceof MextBuildError, String(error))
+    assert.deepEqual(
+      error.issues.map((i) => `${i.code} ${i.file}`).sort(),
+      ["INVALID_ROUTE a.ts", "INVALID_ROUTE b.ts"],
+    )
+    assert.match(error.message, /export maxBodyBytes must be a positive integer \(bytes\) or a boolean/)
   })
 })
 
