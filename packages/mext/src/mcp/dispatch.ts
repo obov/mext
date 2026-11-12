@@ -5,6 +5,7 @@ import { isDeclaredError, MextError } from "../errors.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
+import { withDeprecation } from "../http/definition.ts"
 import { COMMAND_META_KEY } from "./constants.ts"
 import { formatHelp, help, HELP_COMMAND } from "./help.ts"
 import {
@@ -131,7 +132,8 @@ function commandTool(entry: RegisteredCommand): DispatcherTool {
   const c = entry.command
   const tool: DispatcherTool = {
     name: id,
-    description: c.description,
+    // deprecated = 설명 앞에 "Deprecated: use <replacement>." (specs/http.md §6.2)
+    description: withDeprecation(c.description, c.deprecated),
     inputSchema: entry.inputSchema,
     annotations: c.readOnly
       ? { title: id, readOnlyHint: true, destructiveHint: false }
@@ -390,7 +392,7 @@ function describeTool(name: string, lead: string, commands: readonly RegisteredC
   if (note) lines.push(note)
   if (commands.length > 0 && commands.length <= DESCRIPTION_COMMAND_LIMIT) {
     lines.push("", "Commands:")
-    for (const e of commands) lines.push(`- ${e.id}: ${firstLine(e.command.description)}`)
+    for (const e of commands) lines.push(`- ${e.id}: ${withDeprecation(firstLine(e.command.description), e.command.deprecated)}`)
   }
   return lines.join("\n")
 }

@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: §8 ~ §12 (mext api · 메타 · 타입 · client HTTP 모드 · UI 코어) · deprecated 의 MCP · CLI 표시 (§6.2). 구현: §2 ~ §7 · §13.
+미구현: §9 ~ §12 (메타 · 타입 · client HTTP 모드 · UI 코어). 구현: §2 ~ §8 · §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -402,8 +402,9 @@ since · until   http 의 선택 필드. 설정된 버전 이름. since ≤ unti
 deprecated      명령어 수준 (모든 표면). true 또는 { replacement?: 명령어 ID, at?: YYYY-MM-DD, message? }
   HTTP          OpenAPI deprecated: true · 응답 헤더 Deprecation (at 이 있을 때) · Link: <…>; rel="successor-version" (replacement 가 그 버전 HTTP API 에 있을 때)
                 deprecated 버전의 명령어 = Deprecation 은 버전 값, Link 는 이어 붙인다 (rel="deprecation", rel="successor-version")
-  MCP           도구 설명 앞에 "Deprecated: use <replacement>." · _meta["dev.mext/command"].deprecated · help 표시
-  CLI           help 표시 · 실행 시 stderr 경고 1줄 (--json 출력 · exit code 불변)
+  MCP           도구 설명 앞에 "Deprecated: use <replacement>." (+ message, replacement 없음 = "Deprecated.") · _meta["dev.mext/command"].deprecated ·
+                dispatcher 도구 설명의 명령어 목록 · help (structured deprecated · 텍스트 앞 표시)
+  CLI           help 표시 (설명 앞, 원격 CLI 포함) · 실행 시 stderr 경고 1줄 "warning: <id> is deprecated; use <replacement>." (--json 출력 · exit code 불변)
   manifest      명령어 필드 deprecated (선택. schemaVersion 1 유지). manifestHash = 이 필드가 있는 명령어만 바뀐다 (needsApproval "conditional" 과 같은 방식)
   replacement   없는 ID = 빌드 오류
 ```
@@ -470,7 +471,9 @@ mext dev        versions/ 를 감시한다 (변경 = 재시작)
                 커밋한다 (CI 의 비교 기준)
 current         마지막으로 받아들인 current 계약. mext api snapshot 이 갱신 (깨지는 변경이 있으면 거부, --force 로만)
 이전 버전       bump 시점에 굳힌 계약. bump 만 만든다. 이후 그 버전 문서 (변환 파일 + current 로 생성) 는 이 스냅샷 대비 깨지면 안 된다
-mcp.json        api 설정과 무관하게 쓸 수 있다 (MCP 규칙만 검사하는 프로젝트)
+mcp.json        api 설정과 무관하게 쓸 수 있다 (MCP 규칙만 검사하는 프로젝트). api 없음 = versions/_snapshot/mcp.json
+서식            <ver>.json = 서버가 주는 문서와 바이트 동일 (§5). mcp.json = ID 순 · aliases · scopes 정렬 · 2칸 들여쓰기 + 줄바꿈
+비교            경로 = 버전 접두를 뺀 값 (bump 전후 문서끼리 비교). 입력 = path · query · 본문을 합친 객체 (필드별 위치 함께 비교)
 외부 도구       스냅샷 = 표준 OpenAPI 라 oasdiff (oasdiff breaking a b) 같은 도구로도 비교할 수 있다. 선택. mext 는 의존하지 않는다
 ```
 
@@ -515,6 +518,22 @@ mext api bump <ver> [--dry-run]
 
 mext api snapshot [--force]
                 current · mcp 스냅샷을 지금 계약으로. 깨짐이 있으면 거부 (--force = 사람의 결정으로 기준을 바꾼다)
+                굳힌 스냅샷이 없는 deprecated 버전 (스냅샷 도입 전 버전) = 지금 문서로 처음 1회. 있으면 건드리지 않는다
+```
+
+```text
+출력            범위 (v<N> · mcp · scenario · config) 별 표: 수준 · 명령어 · 필드 경로 · 내용. 끝 줄 = 개수.
+                --json = { ok? (check), counts: { error, warn, info }, findings: [{ level, scope, command?, path?, message }] }
+안내            check 에 current 깨짐 = "mext api bump v<N+1>" 안내 1줄, mcp 깨짐 = 새 ID + deprecated 안내 1줄
+판정 보강       타입 교체 (string → number) = 방향 무관 error 1건. 한쪽만 anyOf = 선택지 비교만
+bump 뼈대       깨진 부분만: input + up (입력 · 필드 위치) · output + down (출력) · http (method · path · errors 상태).
+                안전성만 깨짐 · current 에서 없어진 명령어 = 뼈대 없음 (안내 1줄). 머리 주석 = 깨진 항목 목록
+Zod 변환        type · properties · required (optional · default) · additionalProperties (input false = z.strictObject, {} = z.looseObject,
+                스키마 = catchall · z.record) · items · prefixItems (z.tuple) · enum · const · anyOf · oneOf (null 1개 = .nullable()) ·
+                타입 배열 · 수치 · 문자열 · 배열 제약 · format (email · uri · uuid · date-time · date · time · duration · ipv4 · ipv6 = 그 함수,
+                pattern 생략) · description (.describe) · $ref (재귀 = z.unknown()). 그 외 (allOf · not · 모르는 키워드 · format) = z.unknown() + TODO 주석
+                뼈대 → 설정 변경 → 그 버전 문서 = 굳힌 스냅샷 (check 통과, z.toJSONSchema 왕복)
+bump 재실행     설정 변경 전 다시 실행 = 앞선 bump 가 만든 current 폴더를 오류로 보지 않는다 (있는 파일 유지)
 ```
 
 ### 8.4 MCP · CLI 규칙
