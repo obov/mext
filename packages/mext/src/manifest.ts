@@ -150,6 +150,21 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   routes?: BuildManifestRoute[]
   /** HTTP API 설정 (specs/http.md §2). api 설정이 없으면 생략 */
   api?: ManifestApi
+  /** 변환 파일 (specs/http.md §7). 버전 · 명령어 순. 없으면 생략 */
+  versions?: BuildManifestVersionFile[]
+}
+
+/** .mext/manifest.json 의 변환 파일. 모듈은 그 버전 · 명령어를 처음 부를 때 import */
+export interface BuildManifestVersionFile {
+  version: string
+  command: string
+  /** versionsDir 기준 상대 경로 (posix) */
+  file: string
+  /** .mext/ 기준 번들 */
+  module: string
+  http?: { method?: string; path?: string; errors?: Record<string, number> }
+  inputSchema?: JsonSchema
+  outputSchema?: JsonSchema
 }
 
 /** .mext/manifest.json 의 route */

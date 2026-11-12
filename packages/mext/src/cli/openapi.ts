@@ -4,6 +4,7 @@ import { loadConfig, resolveCommandsDir, resolveRoutesDir } from "../config.ts"
 import { resolveApi } from "../http/config.ts"
 import { openApiContext, openApiDocuments } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
+import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { table } from "./help.ts"
@@ -50,8 +51,9 @@ export async function openApiCommand(argv: readonly string[], io: CliIo): Promis
     }
     const registry = await loadRegistry(resolveCommandsDir(io.cwd, config))
     const routes = await loadRoutes(resolveRoutesDir(io.cwd, config))
-    const { table: paths } = assertHttpPaths(registry, config.api, routes)
     const api = resolveApi(config.api)!
+    const versionFiles = await loadVersionFiles(resolve(io.cwd, api.versionsDir), registry, api)
+    const { table: paths } = assertHttpPaths(registry, config.api, routes, versionFiles)
     const documents = openApiDocuments(registry, api, paths!, openApiContext(io.cwd, config, api))
     if (version !== undefined && !documents.has(version)) {
       const active = [...documents.keys()].join(", ")

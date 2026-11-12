@@ -5,7 +5,7 @@
  */
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { relative } from "node:path"
+import { relative, resolve } from "node:path"
 import type { AuditEvent } from "../audit.ts"
 import { httpServerOptions, loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
@@ -15,6 +15,7 @@ import { loadResourceSet, withResources } from "../resource.ts"
 import { resolveApi } from "../http/config.ts"
 import { openApiTitle } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
+import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { resolveTypesPath, writeTypes } from "../typegen.ts"
@@ -32,6 +33,8 @@ export type DevChildMessage =
       /** 감시 대상 (§10). resources/ · prompts/ */
       resourcesDir: string
       promptsDir: string
+      /** api.versionsDir (변환 파일, specs/http.md §7). api 없음 = 기본 versions/ */
+      versionsDir: string
       server: { host?: string; port?: number }
     }
   | { type: "ready"; port: number; commands: number }
@@ -65,6 +68,7 @@ async function main(): Promise<void> {
     routesDir,
     resourcesDir,
     promptsDir,
+    versionsDir: resolve(cwd, resolveApi(config.api)?.versionsDir ?? "versions"),
     server: {
       ...(config.server?.host !== undefined ? { host: config.server.host } : {}),
       ...(config.server?.port !== undefined ? { port: config.server.port } : {}),
@@ -76,7 +80,8 @@ async function main(): Promise<void> {
   )
   const routes = await loadRoutes(routesDir)
   // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
-  assertHttpPaths(registry, config.api, routes)
+  const versionFiles = await loadVersionFiles(resolve(cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
+  assertHttpPaths(registry, config.api, routes, versionFiles)
   generateTypes(cwd, config.types, commandsDir)
   // 감사 tap: 모든 호출의 이벤트를 감독 프로세스로 (전달을 기다리지 않는다). 프로젝트 audit 설정의 동작은 그대로
   const tapped = tapAudit(registry, config.audit, (event) => {
@@ -91,7 +96,9 @@ async function main(): Promise<void> {
     ...(config.oauth ? { oauth: config.oauth } : {}),
     ...(config.routes ? { routeDefaults: config.routes } : {}),
     ...(routes.length > 0 ? { routes } : {}),
-    ...(config.api !== undefined ? { api: config.api, apiTitle: openApiTitle(cwd, resolveApi(config.api)!, config.mcp?.name) } : {}),
+    ...(config.api !== undefined
+      ? { api: config.api, apiTitle: openApiTitle(cwd, resolveApi(config.api)!, config.mcp?.name), apiVersionFiles: versionFiles }
+      : {}),
     ...mcpDeclarations(config),
     audit: tapped.audit,
     server: httpServerOptions(config),

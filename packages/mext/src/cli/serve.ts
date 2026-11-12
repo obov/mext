@@ -1,3 +1,4 @@
+import { resolve } from "node:path"
 import {
   httpServerOptions,
   loadConfig,
@@ -17,6 +18,7 @@ import { loadResourceSet, withResources } from "../resource.ts"
 import { resolveApi } from "../http/config.ts"
 import { openApiTitle } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
+import { loadVersionFiles } from "../http/version.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { parseStartArgs } from "../start.ts"
@@ -61,7 +63,8 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     )
     const routes = await loadRoutes(resolveRoutesDir(io.cwd, config))
     // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
-    assertHttpPaths(registry, config.api, routes)
+    const versionFiles = await loadVersionFiles(resolve(io.cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
+    assertHttpPaths(registry, config.api, routes, versionFiles)
     const port = args.port ?? envPort(io.env.PORT) ?? config.server?.port ?? DEFAULT_PORT
     const host = args.host ?? (io.env.HOST === undefined || io.env.HOST === "" ? undefined : io.env.HOST) ?? config.server?.host ?? DEFAULT_HOST
     if (resolveSecret(config, io.env) === undefined) {
@@ -78,7 +81,9 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       ...(config.oauth ? { oauth: config.oauth } : {}),
       ...(config.routes ? { routeDefaults: config.routes } : {}),
       ...(routes.length > 0 ? { routes } : {}),
-      ...(config.api !== undefined ? { api: config.api, apiTitle: openApiTitle(io.cwd, resolveApi(config.api)!, config.mcp?.name) } : {}),
+      ...(config.api !== undefined
+        ? { api: config.api, apiTitle: openApiTitle(io.cwd, resolveApi(config.api)!, config.mcp?.name), apiVersionFiles: versionFiles }
+        : {}),
       ...mcpDeclarations(config, io.env),
       server: { ...httpServerOptions(config), host, port },
       onerror: (error) => void io.stderr.write(`mcp: ${error.message}\n`),

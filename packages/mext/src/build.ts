@@ -10,6 +10,7 @@ import { exposedRegistry } from "./expose.ts"
 import { manifestApi, resolveApi } from "./http/config.ts"
 import { openApiContext, openApiDocuments } from "./http/openapi.ts"
 import { httpPaths } from "./http/paths.ts"
+import { collectVersionFiles, type VersionFileEntry } from "./http/version.ts"
 import { buildManifest, manifestHash, MANIFEST_SCHEMA_VERSION, type BuildManifest } from "./manifest.ts"
 import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
 import { collectRegistry } from "./registry.ts"
@@ -58,9 +59,10 @@ export interface BuildOptions {
 export interface BuildWarning {
   /**
    * UNDECLARED_DEPENDENCY = 외부로 남긴 패키지가 package.json dependencies · peerDependencies · optionalDependencies 에 없음.
-   * LOCAL_BIN_UNDECLARED = cli.local 인데 package.json bin["<bin>"] 이 .mext/bin.js 가 아님
+   * LOCAL_BIN_UNDECLARED = cli.local 인데 package.json bin["<bin>"] 이 .mext/bin.js 가 아님.
+   * RETIRED_VERSION_FILES = retired 버전의 변환 파일 폴더 (쓰지 않는다, specs/http.md §7)
    */
-  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED"
+  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES"
   message: string
 }
 
@@ -124,7 +126,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const { prompts, issues: promptIssues } = collectPromptSet(scannedPrompts.inputs, basename(promptsDir))
   // HTTP API (specs/http.md §3.1 · §6.2): deprecated.replacement · http 검사 · 경로 충돌 · routes 충돌
   const api = resolveApi(config.api)
-  const http = httpPaths(registry, api, routes.routes)
+  const versionsDir = api ? resolve(cwd, api.versionsDir) : undefined
+  const versionScan = api ? await collectVersionFiles(versionsDir!, registry, api) : undefined
+  const http = httpPaths(registry, api, routes.routes, versionScan?.entries ?? [])
   const issues = [
     ...scanned.issues,
     ...registryIssues,
@@ -135,6 +139,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...scannedPrompts.issues,
     ...promptIssues,
     ...routes.issues,
+    ...(versionScan?.issues ?? []),
     ...http.issues,
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
@@ -165,6 +170,13 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     promptModuleOf.set(entry.name, `${name}.js`)
   }
   for (const route of routes.routes) input[routeModuleName(route.file)] = join(routesDir, route.file)
+  // 변환 파일 = versions/<ver>/<경로> (specs/http.md §7)
+  const versionModuleOf = new Map<VersionFileEntry, string>()
+  for (const { entry, path } of versionScan?.sources ?? []) {
+    const name = `versions/${entry.file!.replace(/\.ts$/, "")}`
+    input[name] = path
+    versionModuleOf.set(entry, `${name}.js`)
+  }
   const hasConfig = existsSync(join(cwd, CONFIG_FILE))
   if (hasConfig) input.config = join(cwd, CONFIG_FILE)
   const hasInstrumentation = existsSync(join(cwd, INSTRUMENTATION_FILE))
@@ -178,7 +190,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
 
   cleanOutDir(outDir)
 
-  const warnings: BuildWarning[] = []
+  const warnings: BuildWarning[] = (versionScan?.warnings ?? []).map((message) => ({ code: "RETIRED_VERSION_FILES" as const, message }))
   /** 외부 패키지 이름 → 처음 import 한 파일 */
   const externals = new Map<string, string | undefined>()
   let output: readonly RolldownOutputItem[]
@@ -279,6 +291,19 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
         }
       : {}),
     ...(api ? { api: manifestApi(api) } : {}),
+    ...(versionScan && versionScan.entries.length > 0
+      ? {
+          versions: versionScan.entries.map((f) => ({
+            version: f.version,
+            command: f.command,
+            file: f.file!,
+            module: versionModuleOf.get(f)!,
+            ...(f.http ? { http: structuredClone(f.http) as Record<string, never> } : {}),
+            ...(f.inputSchema ? { inputSchema: f.inputSchema } : {}),
+            ...(f.outputSchema ? { outputSchema: f.outputSchema } : {}),
+          })),
+        }
+      : {}),
   }
 
   const generated: Record<string, string> = {

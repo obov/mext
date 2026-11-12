@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: §6 ~ §12 (버전 상태 헤더 · 410 · 변환 파일 · mext api · 메타 · 타입 · client HTTP 모드 · UI 코어) · deprecated 의 MCP · CLI 표시 (§6.2). 구현: §2 · §3 · §4 (current 버전 그대로 실행) · §5 · §13.
+미구현: §8 ~ §12 (mext api · 메타 · 타입 · client HTTP 모드 · UI 코어) · deprecated 의 MCP · CLI 표시 (§6.2). 구현: §2 ~ §7 · §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -400,7 +400,8 @@ export default defineCommand({
 since · until   http 의 선택 필드. 설정된 버전 이름. since ≤ until. 범위 밖 버전 = 경로 없음 (404 UNKNOWN_COMMAND) · 문서에 없음
                 until = 이전 버전에만 남기는 수단 (새 버전에서 빼기). commands/ 파일은 current 내부 구현으로 남는다
 deprecated      명령어 수준 (모든 표면). true 또는 { replacement?: 명령어 ID, at?: YYYY-MM-DD, message? }
-  HTTP          OpenAPI deprecated: true · 응답 헤더 Deprecation (at 이 있을 때) · Link: <…>; rel="successor-version" (replacement 가 HTTP API 에 있을 때)
+  HTTP          OpenAPI deprecated: true · 응답 헤더 Deprecation (at 이 있을 때) · Link: <…>; rel="successor-version" (replacement 가 그 버전 HTTP API 에 있을 때)
+                deprecated 버전의 명령어 = Deprecation 은 버전 값, Link 는 이어 붙인다 (rel="deprecation", rel="successor-version")
   MCP           도구 설명 앞에 "Deprecated: use <replacement>." · _meta["dev.mext/command"].deprecated · help 표시
   CLI           help 표시 · 실행 시 stderr 경고 1줄 (--json 출력 · exit code 불변)
   manifest      명령어 필드 deprecated (선택. schemaVersion 1 유지). manifestHash = 이 필드가 있는 명령어만 바뀐다 (needsApproval "conditional" 과 같은 방식)
@@ -421,7 +422,7 @@ export default defineVersion({
   output: z.object({ id: z.string(), name: z.string() }),               // v1 출력
   up: (input) => ({ userId: input.id }),                                // v1 입력 → v2 입력
   down: (output) => ({ id: output.userId, name: output.displayName }),  // v2 출력 → v1 출력
-  // http: { method: "GET", path: "/users/{id}", errors: { USER_NOT_FOUND: 404 } },   // v1 경로가 다음 버전과 다를 때만
+  // http: { method: "GET", path: "/users/{id}", errors: { USER_NOT_FOUND: 404 } },   // v1 경로가 다음 버전과 다를 때만 (키마다 덮어쓴다)
   // downError: (error) => ({ ...error, details: { id: error.details.userId } }),     // 다음 버전 오류 본문 → v1 (선택)
 })
 ```
@@ -435,19 +436,27 @@ export default defineVersion({
                   v1 input 검증 → v1 up → v2 input 검증 (v2 파일이 있으면) → v2 up → invoke (v3 입력 검증 · authorize · 승인 · execute · output 검증)
                   → v2 down → v2 output 검증 → v1 down → v1 output 검증 → 응답
                 파일이 없는 버전은 검증 · 변환 없이 넘긴다
-input · up      둘 다 있거나 둘 다 없다 (입력 모양이 같음). output · down 도 같다. 넷 다 없음 = 빌드 오류 (파일이 필요 없다)
+input · up      둘 다 있거나 둘 다 없다 (입력 모양이 같음). output · down 도 같다. 아무 필드 없음 = 빌드 오류 (파일이 필요 없다)
+                형식 오류 = defineVersion 의 TypeError (모듈 로드 시. mext build = LOAD_FAILED, mext dev · serve = 로드 오류)
+http            method · path · errors 키마다 다음 버전 값을 덮어쓴다 (since · until 은 명령어에만). 바뀐 경로 · 입력 = 그 버전 모양으로
+                경로 변수 · GET · query 규칙 (§3.1 · §3.2) 을 다시 검사 (INVALID_HTTP, 변환 파일 위치)
 up · down       순수 함수 (값 → 값, Promise 가능). ctx 없음 (데이터 조회가 필요한 변환 = 아래 의미 변경)
 변환 버그       up · down 예외 · 변환 결과가 다음 단계 검증에 실패 = 500 EXECUTION_ERROR + onCommandError 보고
 버전 입력 검증   실패 = 400 INVALID_ARGUMENT (expected_schema = 그 버전 스키마). 위치 = scopes 검사 뒤 (숨긴 · 권한 없는 명령어는 검증 전에 거부, §4.1)
-오류 본문       downError 가 있으면 다음 버전 → 이 버전 순으로 적용, 없으면 그대로. 상태 = 그 버전 경로의 http.errors
+오류 본문       CommandError 만: downError 가 있으면 다음 버전 → 이 버전 순으로 적용, 없으면 그대로. 상태 = 그 버전 경로의 http.errors
+                mext 오류 (§3.3 표) = 버전과 무관하게 그대로
 입력 요청 · 진행률  변환 없이 그대로
 감사            input = current 입력 (up 체인 뒤. 가림 = current 명령어의 audit). apiVersion = 요청 버전 (§13)
+                버전 입력 검증 실패 · up 버그 = 이벤트 없음 (입력 검증 전). down 버그 = 실행은 끝났으므로 success 이벤트 + 응답 500
 의미 변경       변환으로 표현할 수 없는 변경 (같은 입력에 다른 효과 · 데이터가 필요한 변환 · 명령어 이름 변경) =
                 새 명령어 ID 로 추가 + 이전 명령어 deprecated: { replacement } + http.until 로 이전 버전에만 남긴다.
                 MCP · CLI 에는 이전 명령어가 deprecated 로 남는다 (§8.4)
-빌드 오류       없는 명령어의 변환 파일 · current 버전 폴더의 파일 · since 이전 · until 이후 버전의 파일 · 설정에 없는 버전 폴더
-                retired 버전 폴더 = 경고 (지워도 된다)
-번들            mext build = .mext/versions/**/*.js (명령어 모듈과 같은 방식: 그 버전 · 명령어를 처음 부를 때 import). manifest 에 버전별 경로 표 · 변환 파일 경로
+빌드 오류       없는 명령어의 변환 파일 · http: false 명령어의 파일 · current 버전 폴더의 파일 · since 이전 · until 이후 버전의 파일 · 설정에 없는 버전 폴더
+                (INVALID_VERSION_FILE). mext dev · serve · openapi = 같은 검사의 로드 오류
+                retired 버전 폴더 = 경고 RETIRED_VERSION_FILES (import 하지 않는다, 지워도 된다)
+번들            mext build = .mext/versions/**/*.js (명령어 모듈과 같은 방식: 그 버전 · 명령어를 처음 부를 때 import).
+                manifest.versions = 변환 파일마다 { version, command, file, module, http?, inputSchema?, outputSchema? } (경로 표는 시작 시 다시 계산)
+mext dev        versions/ 를 감시한다 (변경 = 재시작)
 ```
 
 ## 8. 호환 검사 (`mext api`)

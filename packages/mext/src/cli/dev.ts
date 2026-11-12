@@ -231,7 +231,7 @@ class DevSupervisor {
   /** 자식이 하나도 없을 때의 로드 오류 (요청에 구조화 오류로 응답) */
   private loadError: string | undefined
   private commandsDir: string
-  /** routes/ · resources/ · prompts/ (선택, §10 · §12.3 · §12.4). 없으면 생성 감지만 */
+  /** routes/ · resources/ · prompts/ · versions/ (선택, §10 · §12.3 · §12.4 · specs/http.md §7). 없으면 생성 감지만 */
   private optionalDirs: readonly string[]
   private bound: { host: string; port: number } | undefined
   private warnedServerChange = false
@@ -249,7 +249,7 @@ class DevSupervisor {
     this.log = log
     this.audit = audit
     this.commandsDir = resolve(cwd, "commands")
-    this.optionalDirs = ["routes", "resources", "prompts"].map((name) => resolve(cwd, name))
+    this.optionalDirs = ["routes", "resources", "prompts", "versions"].map((name) => resolve(cwd, name))
   }
 
   /** 첫 자식 fork. 자식이 보고한 config.server (host · port) 반환. config 로드 실패 = undefined */
@@ -336,7 +336,7 @@ class DevSupervisor {
       this.warnedServerChange = true
       this.log("server.host / server.port changes in mext.config.ts apply after restarting mext dev")
     }
-    const optionalDirs = [message.routesDir, message.resourcesDir, message.promptsDir]
+    const optionalDirs = [message.routesDir, message.resourcesDir, message.promptsDir, message.versionsDir]
     if (message.commandsDir !== this.commandsDir || optionalDirs.some((dir, i) => dir !== this.optionalDirs[i])) {
       this.commandsDir = message.commandsDir
       this.optionalDirs = optionalDirs

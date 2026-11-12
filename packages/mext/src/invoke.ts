@@ -70,10 +70,10 @@ export interface InvokeOptions {
   /** HTTP API 요청 경로의 버전 (specs/http.md §13). 감사 이벤트 apiVersion · span 속성 mext.api.version. 기본 = 없음 */
   apiVersion?: string
   /**
-   * 어댑터가 요청 → 입력 변환에서 만든 오류 (HTTP API 의 JSON 파싱 실패 · 경로 변수 겹침).
-   * 입력 검증 자리에서 safeParse 대신 던진다: expose · scopes 판정이 먼저, 감사 이벤트 없음 (입력 검증 실패와 같다)
+   * 입력 검증 직전의 어댑터 단계 (HTTP API: 요청 형식 오류 · 이전 버전 입력 검증 · up 체인, specs/http.md §7).
+   * 반환 = 검증할 입력. 예외 = 그대로 전파. expose · scopes 판정이 먼저, 감사 이벤트 없음 (입력 검증 실패와 같다)
    */
-  inputError?: MextError<"INVALID_ARGUMENT">
+  prepareInput?: (rawInput: unknown, command: Command) => Promise<unknown>
 }
 
 /** detach 의 반환. execute 의 ctx 를 요청과 분리한다 (R2: 응답 종료 ≠ 취소) */
@@ -141,8 +141,7 @@ export async function invoke(
     const command = await loadCommand(entry)
     let input: z.output<InputSchema>
     try {
-      if (options.inputError) throw options.inputError
-      input = await parseInput(entry, rawInput)
+      input = await parseInput(entry, options.prepareInput ? await options.prepareInput(rawInput, command) : rawInput)
     } catch (error) {
       // 입력 검증 실패 = 감사 이벤트 없음
       trail?.skip()
