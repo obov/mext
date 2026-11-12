@@ -148,6 +148,8 @@ const client = createClient<Commands>({ url: "/mcp", token: () => session.access
 const user = await client.call("users.get", { id: "usr_123" })                              // 입력 · 출력 타입 = 명령어 정의
 await client.call("users.delete", { id: "usr_123" }, { confirmed: true, onProgress, signal }) // 확인 표시 (CLI --yes) · 진행률 · 취소
 const result = await client.safeCall("users.get", { id: "nope" })                           // { ok: false, error } (CallError: code · details)
+const sub = await client.subscribe(["users://usr_123/profile"], { onUpdate: ({ uri }) => refetch(uri) })   // 자원 갱신 알림 (ctx.resourceUpdated)
+sub.close()                                                                                  // sub.closed = { reason: "client" | "server" | "error" } (자동 재연결 없음)
 ```
 
 브라우저는 웹 앱과 **같은 출처**의 `/mcp` 를 호출한다. mext 서버는 CORS 응답을 보내지 않는다. 연결 방법 두 가지:

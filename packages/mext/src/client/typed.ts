@@ -37,6 +37,9 @@ import type {
   RequestOptions,
   SafeResult,
   ServerInfo,
+  SubscribeOptions,
+  Subscription,
+  SubscriptionEnd,
   TaskHandle,
   TaskStatus,
 } from "./types.ts"
@@ -107,6 +110,8 @@ export interface MextClient<C extends CommandMap<C> = AnyCommands> {
   server(options?: RequestOptions): Promise<ServerInfo>
   /** 이미 만든 task 의 조회 · 대기 · 취소 */
   task(taskId: string): TaskHandle
+  /** 자원 갱신 알림 구독 (subscriptions/listen). 서버 ack 후 resolve. ack 전 실패 = CallError (취소 = signal.reason) */
+  subscribe(uris: readonly string[], options?: SubscribeOptions): Promise<Subscription>
   /** 목록 · 스키마 · 노출 방식 캐시 비움 */
   refresh(): void
 }
@@ -368,6 +373,38 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
     },
   })
 
+  /** subscriptions/listen (specs/client.md §2.4). 알림 중 notifications/resources/updated 만 onUpdate */
+  const subscribe = async (uris: readonly string[], o: SubscribeOptions): Promise<Subscription> => {
+    let open = true
+    const onUpdate = o.onUpdate
+    const stream = await guarded("", o, () =>
+      remote.listen(
+        { resourceSubscriptions: [...uris] },
+        {
+          ...sig(o),
+          onNotification: (method, params) => {
+            if (open && method === "notifications/resources/updated" && typeof params.uri === "string") onUpdate?.({ uri: params.uri })
+          },
+        },
+      ),
+    )
+    const acked = stream.acknowledged.resourceSubscriptions
+    const closed = stream.done.then((end): SubscriptionEnd => {
+      open = false
+      if (end.reason !== "error") return end
+      const error = normalize(end.error, "", undefined)
+      return { reason: "error", error: error instanceof CallError ? error : new CallError({ code: "REMOTE_ERROR", message: errorText(error) }, "", { cause: error }) }
+    })
+    return {
+      resources: Array.isArray(acked) ? acked.filter((u): u is string => typeof u === "string") : [],
+      closed,
+      close: () => {
+        open = false
+        stream.close()
+      },
+    }
+  }
+
   const guarded = async <T>(command: string, o: RequestOptions, fn: () => Promise<T>): Promise<T> => {
     try {
       return await fn()
@@ -395,6 +432,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
     help: (t = "", o = {}) => guarded(t, o, () => help(t.trim(), o)),
     server: (o = {}) => guarded("", o, () => serverInfo(o)),
     task: taskHandle,
+    subscribe: (uris, o = {}) => subscribe(uris, o),
     refresh,
   }
 }
@@ -495,6 +533,10 @@ function normalize(error: unknown, command: string, signal: AbortSignal | undefi
   }
   if (error instanceof RemoteTransportError) return new CallError({ code: "REMOTE_ERROR", message: error.message }, command, { cause: error })
   return error
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function textValue(result: CallToolResult): string | undefined {

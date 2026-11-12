@@ -25,8 +25,12 @@ export type {
   OutputOf,
   ProgressUpdate,
   RequestOptions,
+  ResourceUpdate,
   SafeResult,
   ServerInfo,
+  SubscribeOptions,
+  Subscription,
+  SubscriptionEnd,
   TaskHandle,
   TaskStatus,
 } from "./types.ts"

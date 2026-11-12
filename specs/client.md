@@ -190,7 +190,6 @@ closed        스트림이 끝나면 resolve (reject 하지 않는다)
               끊긴 동안의 갱신은 다시 보내지 않는다 → 재구독 후 자원을 한 번 다시 읽는다
 keepalive     서버 15초 주석은 읽고 버린다. client 쪽 무응답 시간 제한 없음 (프록시의 읽기 시간 제한이 더 짧으면 그 값에 끊긴다 = server · error)
 listChanged   요청하지 않는다 (mext 서버는 ack 에서 항상 뺀다, mext.md §12.5)
-미구현:        client.subscribe 전체
 ```
 
 ## 3. 타입

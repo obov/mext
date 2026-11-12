@@ -3,6 +3,7 @@ import type { Command, InputSchema } from "../command.ts"
 import type { ContentBlock, ResultValue } from "../content.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import type { InputRequestObject } from "../remote/client.ts"
+import type { CallError } from "./typed.ts"
 
 /**
  * 타입 client (@obov/mext/client, specs/client.md) 의 타입. 런타임 코드 없음.
@@ -220,6 +221,29 @@ export interface TaskHandle {
   wait(options?: CallOptions): Promise<unknown>
   /** tasks/cancel */
   cancel(options?: RequestOptions): Promise<void>
+}
+
+/* 자원 갱신 구독 (specs/client.md §2.4) */
+
+/** notifications/resources/updated 1건 */
+export interface ResourceUpdate {
+  uri: string
+}
+
+export interface SubscribeOptions extends RequestOptions {
+  /** 갱신 알림마다. close · abort 뒤에는 부르지 않는다. 예외는 스트림에 영향 없음 */
+  onUpdate?: (update: ResourceUpdate) => void
+}
+
+/** 스트림 종료. client = close() · signal abort, server = 서버 완료 · 스트림 종료 (재시작 · 배포), error = ack 뒤 연결 오류 */
+export type SubscriptionEnd = { reason: "client" } | { reason: "server" } | { reason: "error"; error: CallError }
+
+export interface Subscription {
+  /** 서버가 받아들인 URI (ack). subscribe 자원이 아니거나 scopes 가 없는 URI 는 빠진다 */
+  readonly resources: string[]
+  /** 스트림이 끝나면 resolve (reject 하지 않는다). 자동 재연결 없음 */
+  readonly closed: Promise<SubscriptionEnd>
+  close(): void
 }
 
 /** 입력이 전부 선택 필드면 입력 인자 생략 가능 */
