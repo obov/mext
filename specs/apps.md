@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-미구현: 이 문서 전부.
+미구현: §4 ~ §7 · §9 (UI 자원 · 도구 연결 · 확장 협상 · 번들) · §10 · manifest ui.file (§3). 구현: §3 (ui 필드 · 검사 · manifest) · §8 빌드 경고.
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -105,7 +105,10 @@ domain             선택. 문자열 그대로 (형식은 호스트마다 다르
 csp · permissions · prefersBorder · domain
                    entry 가 있을 때만. entry 없이 쓰면 빌드 오류
 검사 오류 code     INVALID_UI (빌드 오류 · mext dev 로드 오류)
-manifest           commands[].ui = { uri, file (.mext/ui/ 경로), visibility?, csp?, permissions?, prefersBorder?, domain? } (선택 필드, schemaVersion 1 유지)
+manifest           commands[].ui = { uri?, entry?, file?, visibility?, csp?, permissions?, prefersBorder?, domain? } (선택 필드, schemaVersion 1 유지)
+                   uri · entry (선언 그대로) · file (.mext/ui/ 경로) = entry 가 있을 때만
+검사 시점          형식 = Registry 생성 (mext build · mext dev · mext serve 로드). entry 파일 · 예약 접두 · dispatcher 이름 = 프로젝트 검사 (같은 시점)
+                   defineCommand 는 형식 오류에 TypeError 를 던지지 않는다 (빌드 오류로 다른 issue 와 함께 모은다)
 manifestHash       영향 없음 (CLI 입력 · 안전성과 무관)
 고객 CLI           내장 manifest 에 싣지 않는다
 필드 모양          ui 하나에 화면 · visibility 를 함께 둔다 (사양 도구 _meta.ui 와 같은 묶음)
@@ -114,7 +117,7 @@ manifestHash       영향 없음 (CLI 입력 · 안전성과 무관)
 ## 4. UI 자원
 
 ```text
-URI               ui://<mcp.name>/<명령어 ID>. mcp.name 기본 "mext" (mext.md §6). 예: ui://shop/sales.report
+URI               ui://<mcp.name>/<명령어 ID>. mcp.name 기본 "mext" (mext.md §6), URI 안에서는 퍼센트 인코딩. 예: ui://shop/sales.report
                   명령어마다 하나. 여러 명령어가 같은 entry = 같은 HTML, URI 는 명령어마다
 목록              resources/list 에 포함. name = 명령어 ID · description = 명령어 description · mimeType = text/html;profile=mcp-app ·
                   _meta.ui = csp · permissions · prefersBorder · domain (적은 것만)
@@ -266,8 +269,6 @@ build 출력        명령어 표에 UI 열 (화면 · app · model)
 
 ## 10. 인스펙터 (`mext inspect`)
 
-10.1 ~ 10.6 (웹 UI) 은 P10 (app-bridge 의존 방식) 확정 후 구현한다. 10.7 (CLI 점검) · 10.8 (공식 도구 검증) 은 P10 과 무관하다.
-
 `mext inspect` (inspector.md) 가 화면 명령어를 호스트처럼 그리고 점검한다. inspector 는 이때 MCP Apps 호스트 역할이다:
 화면을 sandbox iframe 에 띄우고, 화면의 요청 (tools/call · resources/read) 을 선택한 프로필로 중계하고, 호스트 규칙 (visibility · CSP) 을 적용한다.
 대상 · 프로필 · 중계 · 감사 연결은 inspector.md 그대로. 이 절은 화면에 필요한 것만 더한다.
@@ -283,15 +284,14 @@ inspector 페이지 (127.0.0.1:<port>)                                    sandbo
 
 ```text
 화면 렌더 코드    @modelcontextprotocol/ext-apps/app-bridge (AppBridge · sandbox proxy). mext 본체 · 서버 실행 · 고객 CLI 는 import 하지 않는다
-충돌              inspector 페이지 = 의존성 · 빌드 단계 없는 단일 HTML (inspector.md §5). app-bridge 는 브라우저용 번들이 필요하다
-제안              ui.html 은 그대로 두고 Apps 패널 스크립트를 따로 둔다. 대상 서버가 화면 명령어를 가질 때만 페이지가 그 스크립트를 읽는다
-                  스크립트 = 도입 프로젝트에 설치된 @modelcontextprotocol/ext-apps 를 mext inspect ui 시작 시 rolldown 으로 번들 (.mext/inspect/apps.js)
+ui.html           그대로 (의존성 · 빌드 단계 없는 단일 HTML, inspector.md §5). Apps 패널 스크립트는 따로 둔다
+                  대상 서버가 화면 명령어를 가질 때만 페이지가 그 스크립트를 읽는다
+번들              도입 프로젝트에 설치된 @modelcontextprotocol/ext-apps 를 mext inspect ui 시작 시 rolldown 으로 번들 (.mext/inspect/apps.js)
+                  mext 의 의존성 (dependencies · peerDependencies) 에 ext-apps 를 추가하지 않는다
                   화면 명령어 프로젝트는 이미 rolldown (§9) 과 ext-apps (화면 코드의 App) 를 가진다
-없음              ext-apps 또는 rolldown 이 없음 = Apps 패널 "사용 불가" + 설치 안내. 다른 기능은 지금과 같다
+없음              ext-apps 또는 rolldown 이 설치되지 않은 프로젝트 = Apps 패널 비활성 + 설치 안내. 다른 기능은 지금과 같다
 대상              화면 명령어를 가진 서버 (tools/list 의 _meta.ui.resourceUri). mext 서버가 아니어도 같다 (표준 MCP Apps)
 ```
-
-미결: P10 app-bridge 의존 방식. 제안 = 위 (프로젝트 의존을 inspector 시작 시 번들, ui.html 무변경). 대안 = @obov/mext 패키지 빌드 때 app-bridge 를 번들해 dist 에 싣는다 (설치 불필요, 패키지 크기 · ext-apps 버전 고정) · 호스트 쪽 프로토콜을 ui.html 안에 직접 구현 (의존 없음, 사양 추적 비용)
 
 ### 10.2 화면 미리보기 · 생명주기
 
@@ -377,7 +377,7 @@ MCPJam            MCP Apps 지원 호스트 (§11). 렌더 · 화면발 호출�
 mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 비교 · 감사 이벤트 연결 · 시나리오 · expose · authorize 결과
 ```
 
-미결: P11 화면 시나리오 (inspect/scenarios 에 화면 단계). 브라우저 자동화가 필요해 inspector 의 의존 없음 원칙과 충돌. 제안 = 이번 범위 밖 (10.7 CLI 점검만 시나리오 · CI 대상)
+화면 시나리오 (inspect/scenarios 에 화면 단계 · 브라우저 자동화) = 범위 밖. 시나리오 · CI 대상은 10.7 CLI 점검만
 
 ## 11. 호스트 지원
 
@@ -404,7 +404,7 @@ ui 없음           tools/list · resources/list · capabilities · server/disco
 새 선택 필드      defineCommand ui · manifest commands[].ui (schemaVersion 1 유지)
 manifestHash      불변 (ui 는 해시 입력이 아니다)
 고객 CLI          변경 없음 (화면 없음, 원격 경로 = dispatcher 그대로)
-mext inspect      화면 명령어가 없는 대상 = 지금과 같다 (Apps 패널 · sandbox 포트 · 추가 스크립트 없음)
+mext inspect      화면 명령어가 없는 대상 = 지금과 같다 (Apps 패널 · sandbox 포트 · 추가 스크립트 없음). ui.html 무변경
 타입 client       클라이언트 capability 옵션 (§10.3) = 선택. 주지 않으면 지금 요청과 같다
 http.md           영향 없음. 화면은 HTTP API 를 직접 부르지 않는다 (호스트가 /mcp 로 중계. HTTP API 는 CORS 를 보내지 않는다, http.md §4.3)
 ```

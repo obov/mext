@@ -143,6 +143,20 @@ export { apiConfigProblem, manifestApi, metaProblem, resolveApi } from "./http/c
 export type { ApiConfig, ApiConfigObject, ApiOpenApiConfig, ApiVersionConfig, ApiVersionStatus, ManifestApi, MetaAccess, ResolvedApi, ResolvedApiVersion } from "./http/config.ts"
 export { commandHttpProblem, deprecationProblem, HTTP_METHODS, VERSION_NAME, versionNumber } from "./http/definition.ts"
 export type { CommandDeprecation, CommandHttp, HttpMethod } from "./http/definition.ts"
+export {
+  effectiveVisibility,
+  isAppOnly,
+  normalizeUi,
+  UI_EXTENSION,
+  UI_MIME_TYPE,
+  UI_PERMISSIONS,
+  UI_VISIBILITY,
+  uiApprovalWarnings,
+  uiProblems,
+  uiProjectIssues,
+  uiUri,
+} from "./ui.ts"
+export type { CommandUi, UiCsp, UiPermission, UiProjectOptions, UiVisibility } from "./ui.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"
 export type { HttpPathEntry, HttpPathTable } from "./http/paths.ts"
 export { collectVersionFiles, defineVersion, isVersionDefinition, loadVersionFiles } from "./http/version.ts"

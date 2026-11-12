@@ -12,6 +12,7 @@ import { createLazyRegistry, type Registry } from "./registry.ts"
 import { createLazyPromptSet, isPrompt, type PromptSet } from "./prompt.ts"
 import { createLazyResourceSet, isResource, type ResourceSet } from "./resource.ts"
 import type { RouteEntry, RouteModule } from "./route.ts"
+import { uiFromManifest } from "./ui.ts"
 import { mextVersion } from "./version.ts"
 import { metaWarning, serverMeta, type MetaOptions } from "./http/meta.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
@@ -292,6 +293,7 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       ...(c.file !== undefined ? { file: c.file } : {}),
       inputSchema: c.inputSchema,
       ...(c.outputSchema !== undefined ? { outputSchema: c.outputSchema } : {}),
+      ...(c.ui !== undefined ? { ui: uiFromManifest(c.ui)! } : {}),
       async load() {
         const href = new URL(c.module, base).href
         const mod = (await importModule(href)) as { default?: unknown } | undefined
