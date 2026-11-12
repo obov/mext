@@ -31,7 +31,9 @@ try {
   const help = run(npx, ["--no-install", "mext", "--help"], project)
   if (!/mext/.test(help)) throw new Error(`mext --help: unexpected output\n${help}`)
 
-  const imports = ["@obov/mext", "@obov/mext/client", "@obov/mext/inspect", "@obov/mext/start"]
+  // react 미설치 (선택 peer) = @obov/mext/action 은 react 없이 import 된다 (specs/http.md §12)
+  if (existsSync(join(project, "node_modules/react"))) throw new Error("smoke project: react should not be installed")
+  const imports = ["@obov/mext", "@obov/mext/client", "@obov/mext/action", "@obov/mext/inspect", "@obov/mext/start"]
   const script = `for (const m of ${JSON.stringify(imports)}) { const mod = await import(m); if (Object.keys(mod).length === 0) throw new Error(m + ": no exports") }`
   run(process.execPath, ["--input-type=module", "-e", script], project)
 

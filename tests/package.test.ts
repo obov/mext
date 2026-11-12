@@ -68,7 +68,7 @@ test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
     [],
   )
   assert.ok(paths.every((p) => p === "package.json" || p.startsWith("dist/")), paths.join("\n"))
-  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html"]) assert.ok(paths.includes(p), p)
+  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/action/index.js", "dist/action/index.d.ts", "dist/react/index.js", "dist/react/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html"]) assert.ok(paths.includes(p), p)
 })
 
 test("dist: @obov/mext/client = dist/client/index.js (타입 client, specs/client.md §1)", async () => {
@@ -81,6 +81,21 @@ test("dist: @obov/mext/client = dist/client/index.js (타입 client, specs/clien
   const loaded = JSON.parse(stdout) as { url: string; exports: string[] }
   assert.match(loaded.url, /\/packages\/mext\/dist\/client\/index\.js$/)
   assert.deepEqual(loaded.exports, ["APPROVAL_META_KEY", "CallError", "createClient", "isCallError"])
+})
+
+test("dist: @obov/mext/action · @obov/mext/react (specs/http.md §12)", async () => {
+  await built
+  const script = [
+    "const out = {}",
+    "for (const m of [\"@obov/mext/action\", \"@obov/mext/react\"]) out[m] = { url: import.meta.resolve(m), exports: Object.keys(await import(m)).sort() }",
+    "console.log(JSON.stringify(out))",
+  ].join("\n")
+  const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", script], { cwd: example, env: distEnv })
+  const loaded = JSON.parse(stdout) as Record<string, { url: string; exports: string[] }>
+  assert.match(loaded["@obov/mext/action"]!.url, /\/packages\/mext\/dist\/action\/index\.js$/)
+  assert.deepEqual(loaded["@obov/mext/action"]!.exports, ["createAction"])
+  assert.match(loaded["@obov/mext/react"]!.url, /\/packages\/mext\/dist\/react\/index\.js$/)
+  assert.deepEqual(loaded["@obov/mext/react"]!.exports, ["useAction"])
 })
 
 test("dist: @obov/mext/inspect = dist/inspect/index.js. 기본 entry · mext bin 의 정적 import 그래프에 inspector 코드가 없다 (specs/inspector.md §1)", async () => {

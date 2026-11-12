@@ -4,7 +4,7 @@
 `/mcp` · stdio (mext.md §6) 와 CLI (mext.md §5) 는 그대로다: 버전 없음 · 항상 최신 명령어 · agent 와 고객 CLI 용. 대신 깨지는 변경을 막는 규칙을 둔다 (§8.4).
 이 문서의 기능은 전부 opt-in 이다. `api` · `meta` 설정이 없으면 응답 · 경로 · 생성 파일 · 빌드 산출물이 지금과 같다 (§14).
 
-미구현: §12 (UI 코어). 구현: §2 ~ §11 · §13.
+구현: §2 ~ §13.
 
 ```text
 commands/**/*.ts ─┬─► CLI · /mcp · stdio            항상 최신 (mext.md). 이름 · 입력 규칙 (§8.4)
@@ -771,7 +771,11 @@ interface ActionSnapshot<I, O> {
 @obov/mext/action   프레임워크 무의존. 입력 = 어떤 MextClient 든 (MCP · HTTP 모드). import 그래프 제약 = @obov/mext/client 와 같다
 상태 전이           idle → running → done | error | needsApproval | needsInput. needsApproval · needsInput → (confirm · answer) running | (cancel) idle
                     running 중 run = 이전 호출 취소 후 새 호출 (마지막 호출만 반영)
-스냅샷              불변 객체. 바뀔 때만 새 객체 (useSyncExternalStore 호환). subscribe 반환 = 해제 함수
+스냅샷              불변 객체 (Object.freeze). 바뀔 때만 새 객체 (useSyncExternalStore 호환). idle = 같은 객체. subscribe 반환 = 해제 함수
+메서드              분리해서 넘겨도 되는 함수 (onClick={publish.confirm}). 상태에 맞지 않는 confirm · answer · cancel · reset = 무시
+run                 반환 = 이 호출이 끝나거나 멈출 때 resolve (거부 없음). 옵션 = confirmed · onContent
+                    CallError 아닌 예외 = error 상태 CallError UNEXPECTED_ERROR (cause = 원래 예외)
+client 방식 확인    confirm = 같은 입력 · 옵션 + confirmed: true 로 새 호출. 늦게 온 취소된 호출의 결과 · 진행률 = 무시
 미리 확인           manifest 의 requiresConfirmation 으로 확인 창을 먼저 띄우려면 run(input, { confirmed: true }) (사람이 "예" 를 누른 뒤만)
 표시용              상태 = 화면 표시용. 권한 · 승인 판정은 서버 (expose · authorize · approval). needsApproval 은 서버 응답으로만 들어간다
 needsInput          form · url 입력 요청 (ctx.ask input · url). confirm 입력 요청 = needsApproval (via "ask")
@@ -795,7 +799,7 @@ function PublishButton({ id }: { id: string }) {
 ```text
 @obov/mext/react    useAction(client, id) = [snapshot, action]. useSyncExternalStore 로 createAction 을 감싼 얇은 어댑터
                     react = 선택 peerDependency (>= 18). @obov/mext 의 다른 entry 는 react 를 import 하지 않는다
-                    unmount = running 호출 취소 (task 는 계속, client.md §2.2 와 같다)
+                    unmount = running 호출 취소 (task 는 계속, client.md §2.2 와 같다). client · id 가 바뀌면 새 action
 ```
 
 ## 13. 감사 · 관측
