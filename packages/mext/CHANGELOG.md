@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/obov/mext/compare/v0.7.0...v0.7.1) (2026-11-12)
+
+
+### Bug Fixes
+
+* Node 22 에서 조기 거부 (413 · 403) 뒤 요청 본문이 도착하면 서버 프로세스가 죽는 문제 ([760620c](https://github.com/obov/mext/commit/760620cbb47fd5465507ba7868cd6da86b931207))
+
 ## [0.7.0](https://github.com/obov/mext/compare/v0.6.0...v0.7.0) (2026-11-12)
 
 
