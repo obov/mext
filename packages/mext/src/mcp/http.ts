@@ -47,7 +47,7 @@ export interface McpHttpOptions {
     /** 기본 3100. 0 = 임의 포트 */
     port?: number
     /**
-     * Origin 허용 목록 (https://app.example.com 형식, "*" = 전체).
+     * Origin 허용 목록 (https://app.example.com · chrome-extension://<id> 형식, "*" = 전체, "loopback" = loopback).
      * 미지정 = loopback (localhost · 127.0.0.1 · [::1], 포트 무관) 만. Origin 헤더 없는 요청은 항상 통과
      */
     allowedOrigins?: string[]
@@ -377,7 +377,13 @@ export async function startMcpHttpServer(options: McpHttpOptions): Promise<McpHt
 
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"])
 
-/** Origin 허용 여부. allowed 미지정 = loopback 만, 지정 = 목록의 origin 과 정확히 일치 ("*" = 전체) */
+/** allowedOrigins 의 loopback 항목 (미지정일 때의 기본 허용을 목록에 포함) */
+const LOOPBACK_ENTRY = "loopback"
+
+/**
+ * Origin 허용 여부. allowed 미지정 = loopback 만, 지정 = 목록의 origin 과 정확히 일치 ("*" = 전체, "loopback" = loopback).
+ * http · https 외 scheme (chrome-extension://<id>) = URL.origin 이 "null" 이라 목록과 문자열 비교
+ */
 export function originAllowed(origin: string, allowed: readonly string[] | undefined): boolean {
   if (allowed?.includes("*")) return true
   let url: URL
@@ -386,8 +392,9 @@ export function originAllowed(origin: string, allowed: readonly string[] | undef
   } catch {
     return false
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return false
-  if (allowed === undefined) return LOOPBACK_HOSTNAMES.has(url.hostname)
+  if (url.protocol !== "http:" && url.protocol !== "https:") return allowed?.includes(origin) ?? false
+  if (LOOPBACK_HOSTNAMES.has(url.hostname) && (allowed === undefined || allowed.includes(LOOPBACK_ENTRY))) return true
+  if (allowed === undefined) return false
   return allowed.some((entry) => normalizeOrigin(entry) === url.origin)
 }
 

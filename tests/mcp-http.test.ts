@@ -17,6 +17,7 @@ import {
   type Principal,
   type Registry,
 } from "@obov/mext"
+import { originAllowed } from "../packages/mext/src/mcp/http.ts"
 import { state as waitState } from "./fixtures/mcp/commands/jobs/wait.ts"
 
 const VERSION = "2026-07-28"
@@ -589,6 +590,42 @@ describe("allowedOrigins 지정", () => {
         await res.body?.cancel()
       }
     })
+  })
+
+  test('"loopback" 항목 = loopback (포트 무관) + 목록의 origin · 브라우저 확장은 같은 문자열만', async () => {
+    const allowedOrigins = ["loopback", "chrome-extension://abcdefghijklmnop", "https://app.example.com"]
+    await withServer({ server: { allowedOrigins } }, async ({ url }) => {
+      const pass = [
+        "http://localhost:5173",
+        "http://127.0.0.1:3000",
+        "https://localhost",
+        "http://[::1]:8080",
+        "chrome-extension://abcdefghijklmnop",
+        "https://app.example.com",
+      ]
+      for (const origin of pass) {
+        const res = await rpc(url, "tools/list", {}, { headers: { Origin: origin } })
+        assert.equal(res.status, 200, origin)
+        await res.body?.cancel()
+      }
+      const deny = ["chrome-extension://other", "moz-extension://abcdefghijklmnop", "ftp://localhost", "https://other.example.com", "loopback"]
+      for (const origin of deny) {
+        const res = await rpc(url, "tools/list", {}, { headers: { Origin: origin } })
+        assert.equal(res.status, 403, origin)
+        await res.body?.cancel()
+      }
+    })
+  })
+
+  test("originAllowed: 미지정 · 정확히 일치 · * 동작 불변, 확장 출처는 목록에 있어야", () => {
+    assert.equal(originAllowed("http://localhost:5173", undefined), true)
+    assert.equal(originAllowed("chrome-extension://abc", undefined), false)
+    assert.equal(originAllowed("http://localhost:5173", ["https://app.example.com"]), false)
+    assert.equal(originAllowed("http://localhost:5173", ["http://localhost:5173"]), true)
+    assert.equal(originAllowed("chrome-extension://abc", ["chrome-extension://abc"]), true)
+    assert.equal(originAllowed("chrome-extension://abc", ["*"]), true)
+    assert.equal(originAllowed("http://localhost:5173", ["loopback"]), true)
+    assert.equal(originAllowed("https://app.example.com", ["loopback"]), false)
   })
 })
 

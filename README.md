@@ -169,7 +169,8 @@ Authorization   프록시가 그대로 넘긴다. 지우면 anonymous 또는 401
 SSE             진행률 응답 (text/event-stream) 을 버퍼링 · 압축 없이 흘려보낸다. 모으면 진행률이 끝에 한꺼번에 오고 취소가 서버에 닿지 않는다
 Origin 검사     mext 는 Origin 헤더를 server.allowedOrigins 와 비교한다 (Host 와 비교하지 않는다). 미지정 = loopback 출처만 통과 → 개발은 설정 없이 동작
                 배포 출처 (https://app.example.com) 는 같은 출처 요청이어도 403 → server.allowedOrigins: ["https://app.example.com"] 을 적는다 (마운트도 같다)
-                목록을 적으면 loopback 도 목록에 있어야 통과한다
+                목록을 적으면 loopback 도 목록에 있어야 통과한다: ["loopback", "https://app.example.com"] ("loopback" = localhost · 127.0.0.1 · [::1], 포트 무관)
+                브라우저 확장은 출처를 그대로 적는다: ["loopback", "chrome-extension://<id>"]
 ```
 
 ## 검증 (`mext inspect`)
