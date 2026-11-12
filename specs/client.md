@@ -2,6 +2,7 @@
 
 웹 앱 · 서버 · 스크립트가 mext 서버의 명령어를 함수처럼 호출하는 client. 별도 HTTP 경로가 아니라 기존 `POST /mcp` (mext.md §6) 를 쓴다.
 고객 CLI (mext.md §5) 와 같은 원격 호출 코드 (`remote/client.ts` · `client/task.ts` · `client/manifest.ts`) 위에 얇은 계층을 둔다.
+버전을 고정한 HTTP API 호출 (HTTP 모드) · 런타임 입력 · 출력 검사 = specs/http.md §11. 이 문서의 MCP 모드는 그대로다.
 
 ```text
 웹 앱 (브라우저) ─┐
