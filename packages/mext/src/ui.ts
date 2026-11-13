@@ -19,6 +19,13 @@ export const UI_SCHEME = "ui://"
 export const UI_VISIBILITY = ["model", "app"] as const
 export type UiVisibility = (typeof UI_VISIBILITY)[number]
 
+/** 사용자가 호스트 UI 에서 직접 여는 화면 (specs/apps.md §5.1). file = 범위 밖 */
+export const UI_ENTRYPOINTS = ["global", "thread"] as const
+export type UiEntrypoint = (typeof UI_ENTRYPOINTS)[number]
+
+/** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints, specs/apps.md §5.1) */
+export const OPENAI_UI_META_KEY = "openai/ui"
+
 export const UI_PERMISSIONS = ["camera", "microphone", "geolocation", "clipboardWrite"] as const
 export type UiPermission = (typeof UI_PERMISSIONS)[number]
 
@@ -40,11 +47,13 @@ export interface CommandUi {
   prefersBorder?: boolean
   /** 호스트별 형식 그대로 */
   domain?: string
+  /** 사용자가 직접 여는 화면 (specs/apps.md §5.1). 입력 {} 로 부를 수 있어야 한다 */
+  entrypoints?: readonly UiEntrypoint[]
 }
 
-const UI_KEYS = ["entry", "visibility", "csp", "permissions", "prefersBorder", "domain"] as const
-/** entry 가 있어야 쓸 수 있는 키 (자원 _meta.ui) */
-const RESOURCE_KEYS = ["csp", "permissions", "prefersBorder", "domain"] as const
+const UI_KEYS = ["entry", "visibility", "csp", "permissions", "prefersBorder", "domain", "entrypoints"] as const
+/** entry 가 있어야 쓸 수 있는 키 (자원 _meta.ui · 화면을 여는 entrypoints) */
+const RESOURCE_KEYS = ["csp", "permissions", "prefersBorder", "domain", "entrypoints"] as const
 
 /** scheme://host[:port]. host = 이름 · IPv4. resourceDomains 만 *. 서브도메인 와일드카드 */
 const ORIGIN = /^(https?|wss?):\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?$/
@@ -54,7 +63,7 @@ const WILDCARD_ORIGIN = /^(https?|wss?):\/\/\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[
 export function uiProblems(value: unknown): string[] {
   if (typeof value === "string") return entryProblems(value)
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return ['ui must be an entry path ("./view.html") or an object ({ entry, visibility, csp, permissions, prefersBorder, domain })']
+    return ['ui must be an entry path ("./view.html") or an object ({ entry, visibility, csp, permissions, prefersBorder, domain, entrypoints })']
   }
   const u = value as Record<string, unknown>
   const problems: string[] = []
@@ -79,6 +88,15 @@ export function uiProblems(value: unknown): string[] {
   }
   if (u.prefersBorder !== undefined && typeof u.prefersBorder !== "boolean") problems.push("ui.prefersBorder must be a boolean")
   if (u.domain !== undefined && (typeof u.domain !== "string" || u.domain.trim() === "")) problems.push("ui.domain must be a non-empty string")
+  if (u.entrypoints !== undefined) {
+    if (!Array.isArray(u.entrypoints) || u.entrypoints.length === 0) problems.push(`ui.entrypoints must be a non-empty array of ${UI_ENTRYPOINTS.map((e) => `"${e}"`).join(" · ")}`)
+    else {
+      for (const e of u.entrypoints) {
+        if (!(UI_ENTRYPOINTS as readonly unknown[]).includes(e)) problems.push(`ui.entrypoints: unknown value ${JSON.stringify(e)} (use ${UI_ENTRYPOINTS.map((v) => `"${v}"`).join(" · ")})`)
+      }
+      if (new Set(u.entrypoints).size !== u.entrypoints.length) problems.push("ui.entrypoints has duplicates")
+    }
+  }
   if (u.entry === undefined) {
     const without = RESOURCE_KEYS.filter((k) => u[k] !== undefined)
     if (without.length > 0) problems.push(`ui.${without.join(" · ui.")} need${without.length === 1 ? "s" : ""} ui.entry (they describe the view resource)`)
@@ -133,6 +151,7 @@ export function normalizeUi(value: string | CommandUi): Readonly<CommandUi> {
     ...(value.permissions !== undefined ? { permissions: Object.freeze([...value.permissions]) } : {}),
     ...(value.prefersBorder !== undefined ? { prefersBorder: value.prefersBorder } : {}),
     ...(value.domain !== undefined ? { domain: value.domain } : {}),
+    ...(value.entrypoints !== undefined ? { entrypoints: Object.freeze([...value.entrypoints]) } : {}),
   })
 }
 
@@ -226,12 +245,28 @@ export function uiCommands(registry: Registry): RegisteredCommand[] {
   return [...registry.commands.values()].filter((c) => c.ui !== undefined)
 }
 
-/** 도구 _meta.ui (specs/apps.md §5): resourceUri = entry 가 있을 때, visibility = 적었을 때 */
+/** 도구 _meta.ui (specs/apps.md §5): resourceUri = entry 가 있을 때, visibility = 적었을 때, entrypoints = 적었을 때 (§5.1) */
 export function uiToolMeta(ui: Readonly<CommandUi>, serverName: string | undefined, id: string): Record<string, unknown> {
   return {
     ...(ui.entry !== undefined ? { resourceUri: uiUri(serverName, id) } : {}),
     ...(ui.visibility !== undefined ? { visibility: [...ui.visibility] } : {}),
+    ...(ui.entrypoints !== undefined ? { entrypoints: entrypointObjects(ui.entrypoints) } : {}),
   }
+}
+
+/**
+ * 도구 _meta 의 ui 키들 (specs/apps.md §5 · §5.1): ui = _meta.ui, openai/ui = { entrypoints } (entrypoints 를 적었을 때만).
+ * 두 entrypoints = 같은 값 (선언 순서)
+ */
+export function uiToolMetaKeys(ui: Readonly<CommandUi>, serverName: string | undefined, id: string): Record<string, unknown> {
+  return {
+    ui: uiToolMeta(ui, serverName, id),
+    ...(ui.entrypoints !== undefined ? { [OPENAI_UI_META_KEY]: { entrypoints: entrypointObjects(ui.entrypoints) } } : {}),
+  }
+}
+
+function entrypointObjects(entrypoints: readonly UiEntrypoint[]): { type: UiEntrypoint }[] {
+  return entrypoints.map((type) => ({ type }))
 }
 
 /** 화면 전용 명령어를 뺀 보기 (MCP help · dispatcher 설명, specs/apps.md §5). 없으면 registry 그대로 */

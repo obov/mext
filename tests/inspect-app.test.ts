@@ -123,13 +123,14 @@ describe("examples/11-todo-app (mext dev)", () => {
       const r = await inspect(["--url", url, "--strict"], { MEXT_TOKEN: token })
       assert.equal(r.code, 0, r.stdout + r.stderr)
       for (const id of ["todos.add", "todos.clear-done", "todos.list"]) {
-        assert.match(r.stdout, new RegExp(`^${id.replace(".", "\\.")}\\n {2}resourceUri {2}ui://todo/${id.replace(".", "\\.")}\\n {2}visibility +model, app \\(default\\)\\n {2}resource +text/html;profile=mcp-app, \\d+ bytes\\n`, "m"))
+        assert.match(r.stdout, new RegExp(`^${id.replace(".", "\\.")}\\n {2}resourceUri {2}ui://todo/${id.replace(".", "\\.")}\\n {2}visibility +model, app \\(default\\)\\n(?: {2}entrypoints +global, thread\\n)? {2}resource +text/html;profile=mcp-app, \\d+ bytes\\n`, "m"))
       }
       assert.match(r.stdout, /App-only \(hidden from the model\): todos\.remove, todos\.toggle/)
       assert.match(r.stdout, /5 view commands: 0 errors, 0 warnings\n$/)
     }
     const json = JSON.parse((await inspect(["--url", url, "--json"], { MEXT_TOKEN: TODO_TOKENS.host })).stdout)
     assert.deepEqual(json.appOnly, ["todos.remove", "todos.toggle"])
+    assert.deepEqual(json.views.filter((v: { entrypoints?: string[] }) => v.entrypoints).map((v: { tool: string; entrypoints: string[] }) => [v.tool, v.entrypoints]), [["todos.list", ["global", "thread"]]])
     // 세 화면 = 같은 HTML (같은 크기)
     assert.equal(new Set(json.views.filter((v: { resource?: unknown }) => v.resource).map((v: { resource: { size: number } }) => v.resource.size)).size, 1)
   })
@@ -225,6 +226,39 @@ describe("가짜 서버: 오류 · 경고 · --strict", () => {
     assert.match(strict.stdout, /0 errors, 4 warnings \(--strict\)\n$/)
     const json = JSON.parse((await inspect(["--url", url, "--strict", "--json"])).stdout)
     assert.deepEqual([json.ok, json.errors, json.warnings], [false, 0, 4])
+  })
+
+  test("entrypoints (§5.1): 정상 = 경고 없음 · entrypoints 행. 형식 · 모르는 type · 두 키 불일치 · 필수 입력 · readOnly · visibility · resourceUri 없음 = 경고", async () => {
+    const resource = (uri: string) => ({ uri, mimeType: MIME, text: "<!doctype html><p>x</p>" })
+    const ep = [{ type: "global" }, { type: "thread" }]
+    fake = {
+      tools: [
+        { name: "good", inputSchema: { type: "object" }, annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri: "ui://fake/good", entrypoints: ep }, "openai/ui": { entrypoints: ep } } },
+        {
+          name: "bad",
+          inputSchema: { type: "object", required: ["text"] },
+          _meta: { ui: { resourceUri: "ui://fake/bad", visibility: ["app"], entrypoints: [{ type: "global" }, "thread", { type: "sidebar" }] }, "openai/ui": { entrypoints: [{ type: "thread" }] } },
+        },
+        { name: "noview", inputSchema: { type: "object" }, annotations: { readOnlyHint: true }, _meta: { ui: { visibility: ["model", "app"] }, "openai/ui": { entrypoints: [{ type: "global" }] } } },
+      ],
+      resources: { "ui://fake/good": resource("ui://fake/good"), "ui://fake/bad": resource("ui://fake/bad") },
+    }
+    const r = await inspect(["--url", url])
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    assert.match(r.stdout, /^good\n {2}resourceUri {2}ui:\/\/fake\/good\n {2}visibility +model, app \(default\)\n {2}entrypoints +global, thread\n/m)
+    const json = JSON.parse((await inspect(["--url", url, "--json"])).stdout)
+    const byTool = Object.fromEntries(json.views.map((v: { tool: string }) => [v.tool, v]))
+    assert.deepEqual([byTool.good.entrypoints, byTool.good.warnings], [["global", "thread"], []])
+    assert.deepEqual(byTool.bad.entrypoints, ["global", "sidebar", "thread"])
+    assert.deepEqual(byTool.bad.warnings, [
+      '_meta.ui.entrypoints: "thread" is not { type: string } (hosts skip it)',
+      '_meta.ui.entrypoints: unknown type "sidebar"',
+      '_meta.ui.entrypoints and _meta["openai/ui"].entrypoints differ (global, sidebar vs thread)',
+      "entrypoints: hosts call the tool with {}, but inputSchema requires text",
+      "entrypoints: opening the view should not change anything (annotations.readOnlyHint is not true)",
+      'entrypoints: visibility has no "model"; hosts that open entrypoints through the agent cannot open it',
+    ])
+    assert.deepEqual(byTool.noview.warnings, ["entrypoints without _meta.ui.resourceUri (there is no view to open)"])
   })
 
   test("화면 도구 없음 = exit 0 · 사용법: 다른 하위 명령의 플래그 = exit 2", async () => {

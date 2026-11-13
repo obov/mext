@@ -5,7 +5,7 @@
 이 문서의 기능은 전부 opt-in 이다. `ui` 를 쓰는 명령어가 없으면 tools/list · 자원 · capability · manifest · 빌드 산출물이 지금과 같다 (§12).
 MCP 전용. CLI · HTTP API (http.md) 에는 화면이 없다.
 
-구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10 (inspector: Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교 · 화면발 호출 · CSP 점검 · 프로필별 미리보기 · mext inspect app). 미결 = 끝의 P8 (호스트 실측).
+구현: §3 (ui 필드 · 검사 · manifest) · §4 (UI 자원) · §5 ~ §7 (도구 연결 · entrypoints · 확장 협상) · §8 빌드 경고 · §9 (번들 · .mext/ui/ · dev · serve · start) · §10 (inspector: Apps 패널 · sandbox · 생명주기 · 호스트 환경 · 미지원 비교 · 화면발 호출 · CSP 점검 · 프로필별 미리보기 · mext inspect app). 미결 = 끝의 P8 (호스트 실측).
 
 ```text
 commands/sales/report.ts  ui: "./_report/view.html"
@@ -76,6 +76,7 @@ export default defineCommand({
   //   permissions: ["clipboardWrite"],
   //   prefersBorder: true,
   //   domain: "…",                                  // 호스트별 형식 그대로 전달
+  //   entrypoints: ["global"],                       // 사용자가 호스트 UI 에서 직접 여는 화면 (§5.1). 입력 {} 로 부를 수 있어야 한다
   // },
   async execute({ quarter }, ctx) { return ctx.app.sales.byRegion(quarter) },
 })
@@ -102,10 +103,12 @@ csp                선택. 사양 csp 그대로 (connectDomains · resourceDomai
 permissions        선택. camera · microphone · geolocation · clipboardWrite 의 배열 → 자원 _meta.ui.permissions { <이름>: {} }
 prefersBorder      선택. boolean. 없음 = 호스트가 정한다
 domain             선택. 문자열 그대로 (형식은 호스트마다 다르다. mext 는 검사하지 않는다)
-csp · permissions · prefersBorder · domain
+entrypoints        선택. "global" · "thread" 의 배열 (§5.1). 빈 배열 · 중복 · 다른 값 = 빌드 오류. 없음 = 지금 동작
+                   명령어 입력 스키마가 {} 를 받지 못함 (필수 입력) = 빌드 오류
+csp · permissions · prefersBorder · domain · entrypoints
                    entry 가 있을 때만. entry 없이 쓰면 빌드 오류
 검사 오류 code     INVALID_UI (빌드 오류 · mext dev 로드 오류)
-manifest           commands[].ui = { uri?, entry?, file?, visibility?, csp?, permissions?, prefersBorder?, domain? } (선택 필드, schemaVersion 1 유지)
+manifest           commands[].ui = { uri?, entry?, file?, visibility?, csp?, permissions?, prefersBorder?, domain?, entrypoints? } (선택 필드, schemaVersion 1 유지)
                    uri · entry (선언 그대로) · file (.mext/ui/ 경로) = entry 가 있을 때만
 검사 시점          형식 = Registry 생성 (mext build · mext dev · mext serve 로드). entry 파일 · 예약 접두 · dispatcher 이름 = 프로젝트 검사 (같은 시점)
                    defineCommand 는 형식 오류에 TypeError 를 던지지 않는다 (빌드 오류로 다른 issue 와 함께 모은다)
@@ -170,6 +173,39 @@ dispatcher        MCP 의 dispatcher 도구 설명 · help (목록 · 대상) �
 권한              화면 전용 명령어도 모델 · 에이전트가 부를 수 있다고 보고 authorize · scopes · expose 로 지킨다 (§6)
 ```
 
+### 5.1 entrypoints (사용자가 직접 여는 화면)
+
+화면은 보통 모델이 도구를 불러야 나타난다. entrypoints 를 선언한 명령어는 사용자가 호스트 UI (사이드바 · 대화의 탭) 에서 직접 연다.
+근거 = OpenAI MCP extensions (openai/mcp-extensions docs/spec.md "MCP App Entrypoints", `_meta["openai/ui"].entrypoints`, ChatGPT 지원) ·
+MCP Apps draft (ext-apps PR #847, Draft, `_meta.ui.entrypoints`. 같은 객체 목록, 서버는 두 키를 함께 선언할 수 있다).
+
+```ts
+// commands/todos/list.ts
+export default defineCommand({
+  description: "Show my todo list",
+  input: z.object({}),                                 // entrypoint = 입력 {} 로 열린다
+  readOnly: true,
+  ui: { entry: "./_views/todos.html", entrypoints: ["global"] },
+  execute: (_input, ctx) => listOf(ctx.app.todos, ctx.principal.id),
+})
+```
+
+```text
+종류              global = 호스트 전역 탐색 (사이드바) 에서 전체 화면으로 연다. thread = 대화 안의 탭으로 연다 (대화마다 다른 인스턴스)
+                  file (파일 확장자 처리) = 범위 밖 (두 문서의 파일 전달 방식이 다르다. MCP File Uploads 확장 안정화 후)
+도구 _meta        _meta.ui.entrypoints = [{ type }] (draft 키) · _meta["openai/ui"] = { entrypoints: [{ type }] } (OpenAI 키). 선언 순서 그대로
+                  entrypoints 없는 명령어 = 두 키 모두 없다 (지금과 바이트 단위로 같다)
+입력              호스트는 {} 로 부른다 (두 문서 모두 서버가 {} 를 받아야 한다). 명령어 입력 스키마가 {} 를 검증 통과하지 못함 = 빌드 오류 INVALID_UI
+                  판정 = 등록 시 입력 Zod 스키마 safeParse({}) (기본값 · optional 만 있는 입력 = 통과)
+호출              entrypoint 로 연 호출도 tools/call 하나 = invoke (expose · scopes · authorize · 승인 · 감사 그대로). 서버는 entrypoint 호출을 구분하지 못한다
+                  OpenAI 문서: entrypoint 로 열 때 visibility 는 무시된다 (모델 · 화면 경로를 거치지 않는다). draft 는 정하지 않았다
+                  → visibility 는 여기서도 보안 경계가 아니다 (§6). 사용자가 직접 연 호출에도 authorize 가 그대로 적용된다
+권장              변경 없는 명령어 (readOnly). draft = 여는 호출은 아무것도 바꾸지 않는 것이 좋다 (SHOULD NOT change)
+                  visibility 에 model 유지. draft = 모델을 통해 여는 호스트는 model 없는 도구를 열 수 없다
+mext inspect app  _meta.ui.entrypoints · _meta["openai/ui"].entrypoints 형식 (객체 배열 · type 문자열), 모르는 type, 두 키 불일치,
+                  resourceUri 없음, inputSchema 필수 입력, readOnlyHint 아님 · visibility 에 model 없음 = 경고 (§10.7)
+```
+
 ## 6. visibility 와 expose
 
 ```text
@@ -204,6 +240,8 @@ app 표면          없다. 화면의 호출은 서버에 모델의 호출과 �
 
 ```text
 미지원 처리       화면 전용 도구가 모델 목록에 섞이지 않게 뺀다 (visibility 를 모르는 클라이언트는 그대로 모델에게 보인다)
+                  도구 _meta["openai/ui"] (entrypoints, §5.1) 도 _meta.ui 와 함께 뺀다: 화면 (resourceUri) 없이 열 수 없는 선언이라 MCP Apps 의 일부로 본다.
+                  ChatGPT 는 io.modelcontextprotocol/ui 확장을 선언하므로 (§11 실측) 지원 판정 = 두 키를 받는다
                   execute · split 에 더한 ui 명령어 도구 (§5) 도 목록에서 뺀다 (화면 없이는 dispatcher 와 겹치는 도구). 이름으로 부르면 실행
                   판정 시점 = tools/list 요청마다 (2025 stdio = initialize 이후 연결 동안 같다)
 판정 불가 처리    지원으로 간주한다. 아니면 2025 세대 HTTP 호스트는 화면을 전혀 쓸 수 없다 (서버가 선언을 볼 방법이 없다)
@@ -453,7 +491,7 @@ exit code         0 = 문제 없음 · 1 = 오류 (read 실패 · mimeType · UR
 요청              MCP Apps 를 선언한 클라이언트 (extensions["io.modelcontextprotocol/ui"].mimeTypes) 로 tools/list · resources/read 만
 대상              _meta.ui 가 있는 도구. 명령어 ID = 그 도구만 (없는 도구 · _meta.ui 없음 = 오류). 화면 전용 = visibility 에 model 없음
 경고              csp origin 형식 (§3 과 같은 규칙) · csp 밖 외부 URL: script · link · img 등 · style 안 @import · url() = resourceDomains,
-                  iframe = frameDomains (§9 와 같은 태그 규칙). visibility 값 · 읽을 수 없는 HTML
+                  iframe = frameDomains (§9 와 같은 태그 규칙). visibility 값 · 읽을 수 없는 HTML · entrypoints (§5.1)
 ```
 
 ### 10.8 공식 Inspector · MCPJam 으로 먼저 검증
@@ -483,13 +521,21 @@ mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 
   Claude (web) · Claude Desktop · VS Code GitHub Copilot · Microsoft 365 Copilot · Goose · Postman · MCPJam · Archestra.AI
 부분 (확장 지원 표)
   MCP Inspector
+확인됨 (실측, 아래)
+  ChatGPT: 확장 선언 · UI 자원 read · 모델 호출 결과의 화면 렌더
 확인 못함
-  ChatGPT (OpenAI Apps SDK 는 MCP 기반이나 이 확장 지원 여부를 원문으로 확인하지 못함)
   Claude Code · Codex CLI (터미널. 화면 미지원이면 일반 도구로 동작, §7)
 알려진 차이 (2차 출처)
   VS Code: 화면 호출의 params._meta 를 버린다는 보고 → client 방식 승인 표시가 전달되지 않을 수 있다 (§8)
   일부 클라이언트 라이브러리: visibility 를 무시하고 화면 전용 도구를 모델에게 보인다는 보고 (§6)
 ```
+
+ChatGPT 실측 (examples/11-todo-app, 2026-11-13, 공개 터널 · 인증 없음)
+  프로토콜 2026-07-28 (요청 MCP-Protocol-Version · _meta). clientInfo openai-mcp · "openai-mcp (Codex)" 1.0.0
+  clientCapabilities.extensions["io.modelcontextprotocol/ui"].mimeTypes = ["text/html;profile=mcp-app"] (호출 1건 + text/html+skybridge),
+  experimental["openai/visibility"], elicitation form (· url), extensions["openai/elicitation"]. Origin 없음 (서버 간 요청)
+  등록 시 server/discover → tools/list → 화면 UI 자원 전부 resources/read. 모델 호출 결과 = 화면 렌더 (사용자 확인)
+  화면발 tools/call · 승인 (needsApproval) 경로 · entrypoints (§5.1) = 미확인
 
 미결: P8 지원 표 확정 (ChatGPT · Claude Code · Codex CLI). 구현 후 Claude Desktop · VS Code · MCPJam 실측으로 채운다. 구현 단계를 막지 않는다 (§7 판정은 클라이언트 선언 기준). 실측 대상 = examples/11-todo-app (§10.8)
 

@@ -113,6 +113,7 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
     }
     if (entry.command.ui !== undefined) {
       const problems = uiProblems(entry.command.ui)
+      if (problems.length === 0) problems.push(...entrypointInputProblems(entry.command))
       if (problems.length > 0) {
         for (const message of problems) issues.push({ code: "INVALID_UI", message, ...where })
         continue
@@ -294,4 +295,14 @@ function compareIds(a: string, b: string): number {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** entrypoints (specs/apps.md §5.1) 명령어 = 호스트가 입력 {} 로 부른다. 입력 스키마가 {} 를 받지 못하면 문제 1개 */
+function entrypointInputProblems(command: Command): string[] {
+  const ui = command.ui
+  if (typeof ui !== "object" || ui.entrypoints === undefined) return []
+  const parsed = command.input.safeParse({})
+  if (parsed.success) return []
+  const required = parsed.error.issues.map((i) => i.path.join(".")).filter(Boolean)
+  return [`ui.entrypoints: hosts open the view with input {}, but the input requires ${required.length > 0 ? required.join(", ") : "a value"} (make it optional or give it a default)`]
 }

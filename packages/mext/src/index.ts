@@ -161,11 +161,14 @@ export {
   uiResourceEntries,
   uiResourceMeta,
   uiToolMeta,
+  uiToolMetaKeys,
+  OPENAI_UI_META_KEY,
+  UI_ENTRYPOINTS,
   uiViewFile,
   withoutAppOnly,
   withViews,
 } from "./ui.ts"
-export type { CommandUi, UiCsp, UiPermission, UiProjectOptions, UiResourceEntry, UiViews, UiVisibility } from "./ui.ts"
+export type { CommandUi, UiCsp, UiEntrypoint, UiPermission, UiProjectOptions, UiResourceEntry, UiViews, UiVisibility } from "./ui.ts"
 export { bundleUi, bundleUiViews, htmlExternals, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
 export type { SourceUiViewsOptions, UiBundle, UiViewSet } from "./ui-bundle.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"

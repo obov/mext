@@ -130,6 +130,9 @@ export default defineCommand({
 
 // 화면에서만 부르는 명령어. 보안 경계가 아니다: authorize · scopes 로 지킨다
 ui: { visibility: ["app"] }
+
+// 사용자가 호스트 UI (ChatGPT 사이드바 · 대화 탭) 에서 직접 여는 화면. 입력 {} 로 부를 수 있어야 한다
+ui: { entry: "./_views/list.html", entrypoints: ["global", "thread"] }
 ```
 
 ```text
@@ -138,6 +141,7 @@ ui: { visibility: ["app"] }
 자원        ui://<mcp.name>/<ID> (resources/list · read). scopes 없음 · expose 따름 · 캐시 ttlMs 300000
 협상        확장을 선언한 클라이언트에만 _meta.ui · 화면 도구. 2025 HTTP (판정 불가) = 선언한 것으로 본다
 실행        화면의 호출도 같은 invoke (expose · scopes · authorize · 승인 · 감사). 승인은 도메인 상태로 (specs/apps.md §8)
+entrypoints _meta.ui.entrypoints (MCP Apps draft) · _meta["openai/ui"].entrypoints (ChatGPT). 직접 연 호출도 authorize 그대로 (specs/apps.md §5.1)
 점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
 ```
 

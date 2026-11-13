@@ -1,6 +1,6 @@
 import { createRemoteClient, isRecord, RemoteRpcError, type RemoteTool } from "../remote/client.ts"
 import { htmlExternals, UiBundleError, uiExternalWarnings } from "../ui-bundle.ts"
-import { cspProblems, UI_EXTENSION, UI_MIME_TYPE, UI_SCHEME, UI_VISIBILITY, type UiCsp } from "../ui.ts"
+import { cspProblems, OPENAI_UI_META_KEY, UI_EXTENSION, UI_MIME_TYPE, UI_SCHEME, UI_VISIBILITY, type UiCsp } from "../ui.ts"
 import { VERSION } from "../version-constant.ts"
 
 /**
@@ -16,6 +16,8 @@ export interface AppView {
   resourceUri?: string
   /** 도구 _meta.ui.visibility. 없음 = 사양 기본 (model · app) */
   visibility?: unknown[]
+  /** entrypoint type (specs/apps.md §5.1). _meta.ui.entrypoints · _meta["openai/ui"].entrypoints 의 type 합집합, 선언 순서. 없음 = 선언 없음 */
+  entrypoints?: string[]
   /** UI 자원 read 결과 (size = HTML 바이트). read 하지 않음 · 실패 = 없음 */
   resource?: { mimeType?: unknown; size: number; meta?: Record<string, unknown> }
   /** read 실패 · mimeType · URI (exit 1) */
@@ -199,6 +201,7 @@ async function checkView(tool: RemoteTool, client: AppsClient): Promise<AppView>
       for (const v of ui.visibility) if (!(UI_VISIBILITY as readonly unknown[]).includes(v)) view.warnings.push(`_meta.ui.visibility: unknown value ${JSON.stringify(v)}`)
     }
   }
+  view.warnings.push(...entrypointWarnings(tool, view))
   if (ui.resourceUri === undefined) {
     if (ui.visibility === undefined) view.warnings.push("_meta.ui has neither resourceUri nor visibility")
     return view
@@ -216,6 +219,53 @@ async function checkView(tool: RemoteTool, client: AppsClient): Promise<AppView>
   }
   view.warnings.push(...resourceWarnings(meta, html))
   return view
+}
+
+/** 사양 · OpenAI 문서의 entrypoint type. 그 외 (접두 없는 값) = 경고 */
+const ENTRYPOINT_TYPES = ["global", "thread", "file"]
+
+/**
+ * entrypoints 점검 (specs/apps.md §5.1): 두 키의 형식 (객체 배열 · type 문자열) · 모르는 type · 두 키 불일치 ·
+ * resourceUri 없음 · 입력 {} 불가 (inputSchema.required) · readOnlyHint 아님 · visibility 에 model 없음. 전부 경고. view.entrypoints 를 채운다
+ */
+function entrypointWarnings(tool: RemoteTool, view: AppView): string[] {
+  const ui = tool._meta!.ui as Record<string, unknown>
+  const openai = tool._meta![OPENAI_UI_META_KEY]
+  const sources: [string, unknown][] = [
+    ["_meta.ui.entrypoints", ui.entrypoints],
+    [`_meta["${OPENAI_UI_META_KEY}"].entrypoints`, isRecord(openai) ? openai.entrypoints : undefined],
+  ]
+  if (openai !== undefined && !isRecord(openai)) return [`_meta["${OPENAI_UI_META_KEY}"] must be an object`]
+  const warnings: string[] = []
+  const declared: string[][] = []
+  for (const [where, list] of sources) {
+    if (list === undefined) continue
+    if (!Array.isArray(list)) {
+      warnings.push(`${where} must be an array of { type }`)
+      continue
+    }
+    const types: string[] = []
+    for (const entry of list) {
+      if (!isRecord(entry) || typeof entry.type !== "string") warnings.push(`${where}: ${JSON.stringify(entry)} is not { type: string } (hosts skip it)`)
+      else {
+        if (!ENTRYPOINT_TYPES.includes(entry.type) && !entry.type.includes("/")) warnings.push(`${where}: unknown type ${JSON.stringify(entry.type)}`)
+        types.push(entry.type)
+      }
+    }
+    declared.push(types)
+  }
+  if (declared.length === 0) return warnings
+  if (declared.length === 2 && JSON.stringify(declared[0]) !== JSON.stringify(declared[1])) {
+    warnings.push(`_meta.ui.entrypoints and _meta["${OPENAI_UI_META_KEY}"].entrypoints differ (${declared.map((t) => t.join(", ") || "none").join(" vs ")})`)
+  }
+  view.entrypoints = [...new Set(declared.flat())]
+  if (view.entrypoints.length === 0) return warnings
+  if (ui.resourceUri === undefined) warnings.push("entrypoints without _meta.ui.resourceUri (there is no view to open)")
+  const required = isRecord(tool.inputSchema) && Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : []
+  if (required.length > 0) warnings.push(`entrypoints: hosts call the tool with {}, but inputSchema requires ${required.map(String).join(", ")}`)
+  if (tool.annotations?.readOnlyHint !== true) warnings.push("entrypoints: opening the view should not change anything (annotations.readOnlyHint is not true)")
+  if (Array.isArray(ui.visibility) && !ui.visibility.includes("model")) warnings.push("entrypoints: visibility has no \"model\"; hosts that open entrypoints through the agent cannot open it")
+  return warnings
 }
 
 /**

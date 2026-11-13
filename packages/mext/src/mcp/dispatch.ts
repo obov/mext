@@ -6,7 +6,7 @@ import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
 import { withDeprecation } from "../http/definition.ts"
-import { isAppOnly, uiToolMeta, withoutAppOnly } from "../ui.ts"
+import { isAppOnly, uiToolMetaKeys, withoutAppOnly } from "../ui.ts"
 import { COMMAND_META_KEY } from "./constants.ts"
 import { formatHelp, help, HELP_COMMAND } from "./help.ts"
 import {
@@ -159,7 +159,7 @@ function commandTool(entry: RegisteredCommand, options: DispatcherToolOptions): 
       : { title: id, readOnlyHint: false, destructiveHint: c.destructive },
     readOnly: false,
     command: id,
-    _meta: { [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? { ui: uiToolMeta(entry.ui, options.serverName, id) } : {}) },
+    _meta: { [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? uiToolMetaKeys(entry.ui, options.serverName, id) : {}) },
   }
   if (entry.outputSchema !== undefined) tool.outputSchema = entry.outputSchema
   if (isAppOnly(entry.ui)) tool.appOnly = true
