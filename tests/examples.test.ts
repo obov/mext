@@ -1910,13 +1910,16 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
     const { tools } = (await rpc(http.url, "tools/list", {}, host)).result
     assert.deepEqual(tools.map((t: any) => t.name), ["execute", "todos.add", "todos.clear-done", "todos.list", "todos.remove", "todos.toggle"])
     const ui = Object.fromEntries(tools.filter((t: any) => t._meta?.ui).map((t: any) => [t.name, t._meta.ui]))
+    const entrypoints = [{ type: "global" }, { type: "thread" }]
     assert.deepEqual(ui, {
       "todos.add": { resourceUri: "ui://todo/todos.add" },
       "todos.clear-done": { resourceUri: "ui://todo/todos.clear-done" },
-      "todos.list": { resourceUri: "ui://todo/todos.list" },
+      "todos.list": { resourceUri: "ui://todo/todos.list", entrypoints },
       "todos.remove": { visibility: ["app"] },
       "todos.toggle": { visibility: ["app"] },
     })
+    // entrypoints = todos.list 만 (두 키 같은 값)
+    assert.deepEqual(tools.filter((t: any) => t._meta?.["openai/ui"]).map((t: any) => [t.name, t._meta["openai/ui"]]), [["todos.list", { entrypoints }]])
     // 화면 전용 = dispatcher 설명에 없다
     const execute = tools.find((t: any) => t.name === "execute")
     assert.match(execute.description, /- todos\.clear-done:/)

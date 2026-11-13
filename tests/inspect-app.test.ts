@@ -123,13 +123,14 @@ describe("examples/11-todo-app (mext dev)", () => {
       const r = await inspect(["--url", url, "--strict"], { MEXT_TOKEN: token })
       assert.equal(r.code, 0, r.stdout + r.stderr)
       for (const id of ["todos.add", "todos.clear-done", "todos.list"]) {
-        assert.match(r.stdout, new RegExp(`^${id.replace(".", "\\.")}\\n {2}resourceUri {2}ui://todo/${id.replace(".", "\\.")}\\n {2}visibility +model, app \\(default\\)\\n {2}resource +text/html;profile=mcp-app, \\d+ bytes\\n`, "m"))
+        assert.match(r.stdout, new RegExp(`^${id.replace(".", "\\.")}\\n {2}resourceUri {2}ui://todo/${id.replace(".", "\\.")}\\n {2}visibility +model, app \\(default\\)\\n(?: {2}entrypoints +global, thread\\n)? {2}resource +text/html;profile=mcp-app, \\d+ bytes\\n`, "m"))
       }
       assert.match(r.stdout, /App-only \(hidden from the model\): todos\.remove, todos\.toggle/)
       assert.match(r.stdout, /5 view commands: 0 errors, 0 warnings\n$/)
     }
     const json = JSON.parse((await inspect(["--url", url, "--json"], { MEXT_TOKEN: TODO_TOKENS.host })).stdout)
     assert.deepEqual(json.appOnly, ["todos.remove", "todos.toggle"])
+    assert.deepEqual(json.views.filter((v: { entrypoints?: string[] }) => v.entrypoints).map((v: { tool: string; entrypoints: string[] }) => [v.tool, v.entrypoints]), [["todos.list", ["global", "thread"]]])
     // 세 화면 = 같은 HTML (같은 크기)
     assert.equal(new Set(json.views.filter((v: { resource?: unknown }) => v.resource).map((v: { resource: { size: number } }) => v.resource.size)).size, 1)
   })

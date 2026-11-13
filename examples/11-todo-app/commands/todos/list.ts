@@ -7,6 +7,7 @@ export default defineCommand({
   input: z.object({}),
   readOnly: true,
   // 화면 진입 도구: _meta.ui.resourceUri = ui://todo/todos.list. 모델 · 화면 모두 부른다 (visibility 기본)
-  ui: "./_views/todos.html",
+  // entrypoints (specs/apps.md §5.1): 사용자가 사이드바 (global) · 대화 탭 (thread) 에서 직접 연다. 호스트는 입력 {} 로 부른다
+  ui: { entry: "./_views/todos.html", entrypoints: ["global", "thread"] },
   execute: (_input, ctx) => listOf(ctx.app.todos, ctx.principal.id),
 })

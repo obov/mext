@@ -4,7 +4,7 @@ MCP Apps 호스트 실측용 예제. 할 일 목록 화면 하나 · 명령 5개
 사양: [specs/apps.md](../../specs/apps.md) (§10.8 실측 예제 · §11 P8). 화면 · visibility 기본은 [10-apps](../10-apps/README.md) 와 같다.
 
 ```text
-commands/todos/list.ts         T1 화면 진입. ui "./_views/todos.html" → ui://todo/todos.list (모델 · 화면)
+commands/todos/list.ts         T1 화면 진입. ui "./_views/todos.html" → ui://todo/todos.list (모델 · 화면) · entrypoints global · thread (사용자가 직접 연다)
 commands/todos/add.ts          T2 추가. 같은 화면 (에이전트가 추가한 결과도 목록 화면으로 그려진다)
 commands/todos/toggle.ts       T3 체크. 화면 전용 (visibility ["app"]) + scopes + authorize (자기 항목만)
 commands/todos/remove.ts       T4 삭제. 화면 전용 + scopes + authorize
@@ -173,7 +173,7 @@ npx -y @modelcontextprotocol/inspector@2.15.0 --cli --advertise-apps --method to
 
 mext dev · mext start (stdio) 모두 같은 출력. `tools/call todos.list --app-info` = hasApp true · exit 0, `--advertise-apps` 없음 = tool_not_found (exit 5).
 
-### L4 ChatGPT 연결 (준비 메모, 미실행)
+### L4 ChatGPT 연결 (2026-11-13 1차 실측: 모델 호출 화면 렌더 확인)
 
 주소 등록 · 연결은 사용자가 직접 한다. 이 저장소의 작업은 아래 준비까지.
 
@@ -200,9 +200,7 @@ cloudflared tunnel --url http://127.0.0.1:3311                                  
 ```text
 R1  인증 없는 공개 주소   데모 토큰은 공개 주소용이 아니다. 토큰 없이 등록하면 anonymous = todos.list 만 (추가 · 체크 · 승인 시나리오 불가).
                           시험 동안만 TODO_DEMO_ANON=1 (위 경고). 터널 주소를 아는 누구나 호출 가능 → 실측이 끝나면 터널 · 서버를 닫는다
-R2  프로토콜 판 미확인     ChatGPT 가 2026-07-28 (요청 _meta 의 clientCapabilities · MRTR) 인지 2025-11-25 (stateless HTTP) 인지 모른다.
-                          2025 HTTP = mext 가 MCP Apps 선언을 볼 수 없어 지원으로 간주 (§7), clear-done = INPUT_UNAVAILABLE.
-                          requests.ndjson 의 headers.mcp-protocol-version · meta 키로 확인
+R2  프로토콜 판            1차 실측 = 2026-07-28 (요청 MCP-Protocol-Version · _meta). 2025 initialize 요청 없음
 ```
 
 시나리오 4개 (체크리스트):
@@ -214,7 +212,35 @@ R2  프로토콜 판 미확인     ChatGPT 가 2026-07-28 (요청 _meta 의 clie
                           확인: requests.ndjson tool todos.toggle · audit.ndjson outcome success · surface · client
 [ ] S3 agent 추가 반영    "우유 사기 추가해줘" → todos.add 결과가 목록 화면으로 그려진다 (이전 화면은 Refresh)
                           확인: audit.ndjson todos.add (input.text = "[N chars]") · 새 화면의 목록
+[x] S1 · S3 = 1차 실측: todos.list · todos.add 호출 기록, 화면 렌더 = 사용자 확인. S2 · S4 = 기록 없음 (toggle · clear-done 호출 없음)
 [ ] S4 승인 경로          "완료한 항목 지워줘" (모델) · 화면 "Clear checked" (화면) 각각 → 호스트가 확인을 묻는지 · 결과
                           확인: requests.ndjson response.resultType input_required · inputResponses 유무 · errorCode (INPUT_UNAVAILABLE ·
                           APPROVAL_REQUIRED) · meta 의 dev.mext/approval, audit.ndjson approval { method, confirmed }
 ```
+
+1차 실측 기록 요약 (requests.ndjson, curl 제외):
+
+```text
+순서        OAuth 메타 GET 9건 (404) · POST 415 (aiohttp, 등록 사전 점검으로 추정) → server/discover → tools/list →
+            resources/read 화면 3개 (등록 때 미리 읽음) → tools/call todos.list → resources/read → tools/call todos.add
+clientInfo  openai-mcp 1.0.0 (등록 · 목록) · "openai-mcp (Codex)" 1.0.0 (호출). Origin 없음 · Authorization 없음
+선언        extensions["io.modelcontextprotocol/ui"].mimeTypes ["text/html;profile=mcp-app"] (+ "text/html+skybridge" 1건) ·
+            experimental["openai/visibility"] · elicitation form (· url) · extensions["openai/elicitation"]
+_meta       호출 = progressToken · callId · sessionId · windowId · itemId · traceparent · openai/userLocation · openai/subject ·
+            openai/request_id · openai/session · openai/organization (· openai/action_name · connector_id · link_id)
+```
+
+### L4-E entrypoints (사이드바 · 대화 탭)
+
+`todos.list` = `entrypoints: ["global", "thread"]` → tools/list 의 `_meta.ui.entrypoints` · `_meta["openai/ui"].entrypoints` = `[{ "type": "global" }, { "type": "thread" }]`.
+`todos.add` 는 필수 입력 (text) 이 있어 entrypoint 가 될 수 없다 (빌드 오류 INVALID_UI). 사양: [specs/apps.md §5.1](../../specs/apps.md).
+
+```text
+권한        사이드바 · 탭에서 직접 연 호출 = 모델 · visibility 경로를 거치지 않지만 서버에는 같은 tools/call (입력 {}).
+            scopes · authorize · 감사가 그대로 적용된다 (토큰 없음 + TODO_DEMO_ANON 없음 = anonymous 목록만)
+ChatGPT     커넥터가 도구 목록을 다시 읽어야 entrypoint 가 보인다 (재연결 · 새로고침 또는 재등록)
+[ ] E1 global   사이드바 (전역 탐색) 에 Todos 항목 → 열면 전체 화면 목록. 기록: tools/call todos.list argumentKeys [] · _meta 키
+[ ] E2 thread   대화 안 탭 추가 메뉴에 todos.list → 열면 대화 탭에 목록. 대화마다 다른 인스턴스
+[ ] E3 화면 동작 entrypoint 로 연 화면에서 체크 · 추가 → todos.toggle · todos.add 가 서버에 오는지 (S2 와 같은 확인)
+```
+
