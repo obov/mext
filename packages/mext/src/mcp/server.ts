@@ -25,7 +25,7 @@ import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
 import { resourceEntries } from "../resource.ts"
-import { supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
+import { OPENAI_UI_META_KEY, supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
 import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
@@ -299,8 +299,9 @@ function filterAppsToolList(server: McpServer, tools: readonly DispatcherTool[])
       tools: result.tools
         .filter((t) => !hidden.has(t.name))
         .map((t) => {
-          if (t._meta?.ui === undefined) return t
-          const { ui: _ui, ...meta } = t._meta
+          if (t._meta?.ui === undefined && t._meta?.[OPENAI_UI_META_KEY] === undefined) return t
+          // openai/ui (entrypoints, §5.1) = 화면 없이 열 수 없는 선언이라 _meta.ui 와 함께 뺀다
+          const { ui: _ui, [OPENAI_UI_META_KEY]: _openai, ...meta } = t._meta
           return { ...t, _meta: meta }
         }),
     } as never
