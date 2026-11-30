@@ -177,6 +177,31 @@ com.openai/apps             plugin    vendor     com.openai: extensions["com.ope
                                                  + .app.json { apps }                                      "MCP server reference errors"
 ```
 
+entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
+
+미구현: entrypoint 표시 검사 (아래 표 전체)
+
+```text
+근거              OpenAI 원문 (openai/mcp-extensions docs/spec.md "Titles" · "Entrypoint Icons", 2026-11-30 재확인): entrypoint 전용 이름 · 아이콘 필드 없음.
+                  제목 = 도구 title → annotations.title → name. 아이콘 = 도구 icons → 서버 아이콘 (serverInfo.icons, local) · 등록 앱 로고 (hosted) → 기본 아이콘
+판단              기본값에 기대지 않게 명시를 강제한다. 사이드바 · 대화 탭 · 파일 열기 메뉴 = 사용자가 직접 고르는 자리라 이름 · 아이콘이 제품 표시다
+                  (2026-11-30 실측: title 없는 todos.list 가 메뉴에 "todos.list" 로 표시). 기본값으로 떨어진 결과는 ChatGPT 에서만 보이므로 빌드에서 막는다
+                  오류 = 묶음 (--target openai) 만: target 없는 mext build · mext dev 는 ChatGPT 용 묶음이 아니어서 경고
+title             defineCommand title (specs/mext.md §4). 없음 (도구 title 이 이름과 같음) = 아래 표 "title"
+icons             defineCommand icons. 없음 = "icons"
+형식              mimeType (선언 · data: URI · 상대 경로 확장자 · URL 확장자) ∈ image/png · image/svg+xml · image/webp. 밖 = "형식", 알 수 없음 = "mimeType"
+sizes             아이콘마다 sizes (svg = ["any"]). 없음 = "sizes"
+theme             light · dark 둘 다 있지 않음 = "theme" (권장)
+서버 아이콘       entrypoint 가 하나라도 있으면 mext.config.ts mcp.icons. 없음 = "서버" (도구 icons 가 우선이라 경고)
+
+위치                         title · icons · 형식       mimeType · sizes · 서버     theme
+mext build --target openai   INVALID_EXTENSION          경고 PLUGIN_TARGET          -
+mext test --target openai    단계 1 fail · 단계 2 fail   단계 1 · 2 warn             단계 2 info
+mext build · mext dev        경고                       -                           -
+단계 2 = 실서버 tools/list 의 도구 title · annotations.title · icons, server/discover serverInfo.icons 로 같은 판정
+수동 체크리스트   entrypoint 도구마다 "<도구>: sidebar · tab · file menu show \"<title>\" with icon <mimeType sizes theme>" (실제 값)
+```
+
 com.openai/interface 선언 값.
 
 ```text
@@ -336,7 +361,8 @@ license · allowed-tools   선택. 문자열
                   4. codex (선택): PATH 에 codex 가 있으면 임시 CODEX_HOME · 임시 marketplace (.agents/plugins/marketplace.json + plugins/<name>)
                      로 codex plugin marketplace add <root> · list 를 실행해 인식 여부 확인. 사용자 codex 설정을 바꾸지 않는다.
                      없음 · --no-codex = skip 표시
-                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 · 제출 길이 한도 · apps id 형식 ·
+                     entrypoint 표시 (title · icons · serverInfo.icons) = §3.3 "entrypoint 표시" 판정
+                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 (실제 title · 아이콘) · 제출 길이 한도 · apps id 형식 ·
                      onboarding Setup 실행 · 표시 방식). file entrypoint = ChatGPT Desktop 전용 (Web · iOS · Android 미지원) 표기
 결과              단계마다 pass · fail · skip · 항목 줄. exit 0 = fail 없음 · 1 = fail 있음 · 2 = 사용법 오류
                   모의 호스트 호출의 거부 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) = fail 아님, 결과 그대로 표시 (서버가 정한 경계)
