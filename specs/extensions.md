@@ -522,19 +522,21 @@ extensions["openai/settings"] (없으면 experimental["openai/settings"]) 가 �
 mext inspect ui Settings 탭 = ChatGPT plugin 상세 화면의 모의 (specs/inspector.md §5 웹 UI 에 더한다). 대상이 settings capability 를 광고할 때만.
 
 ```text
-GET  /api/settings?as=      { capability: { readTool, updateTool } | null, read?: CallRecord }. read = readTool {} 호출 기록 (structuredContent = 값)
-POST /api/settings          { as, set } → { record: CallRecord } (updateTool { set } 호출). set = 바뀐 값만 (페이지가 계산)
+GET  /api/settings?as=      { capability: { readTool, updateTool } | null, read?: CallRecord, tools?: [{ name, title, app, listed }] }
+                            read = readTool {} 호출 기록 (value = structuredContent). tools = read 결과 layout 의 tool 항목 표시
+                            (title → annotations.title → name · app = _meta.ui.resourceUri 있음 · listed = tools/list 에 있음)
+POST /api/settings          { as, set } → { record: CallRecord } (updateTool { set } 호출). set = 바뀐 값만 (페이지가 계산). set 객체 아님 = 400
+POST /api/settings/tool     { as, tool } → { record: CallRecord } (그 도구 {} 호출, 도구 이름 그대로)
 화면          layout 그룹 순서대로 그룹 제목 + 컨트롤, layout 에 없는 property = 끝의 "Other settings" 그룹
               boolean = 체크박스 · enum = 선택 · string = 입력란 · number · integer = 숫자 입력 (minimum · maximum · multipleOf = step)
               title · description 표시. 바뀐 컨트롤 표시 + Save (바뀐 값만 보냄) · Reset (마지막 read 값)
               Save 결과 values 로 컨트롤을 다시 채운다. 오류 = code · message 표시 (입력 값 유지)
-              tool 항목 = 버튼 (참조 도구의 title → annotations.title → name). 누르면 그 도구 {} 호출 (POST /api/apps/call 과 같은 경로):
-              MCP App 도구 (_meta.ui.resourceUri) = Apps 패널에 화면 (ChatGPT = modal), 그 외 = 결과 text 를 버튼 옆에 표시 (ChatGPT = tooltip)
-호출 기록      read · update = 호출 기록에 남는다 (CallRecord.via = { kind "settings", tool })
+              tool 항목 = 버튼 (tools 의 title) + ChatGPT 동작 안내 (MCP App 도구 = modal 로 화면, 그 외 = spinner 뒤 tooltip).
+              누르면 POST /api/settings/tool → 결과 값 · 오류를 버튼 아래 표시. 화면 렌더 = Apps 패널 (같은 도구를 거기서 연다)
+프로필        페이지의 호출 프로필로 부른다. 프로필을 바꾸면 다시 read (주체별 값)
+호출 기록      read · update · tool 호출 = 호출 기록에 남는다 (CallRecord.via = { kind "settings", tool })
 없는 대상      Settings 탭 없음 · /api/settings = { capability: null }
 ```
-
-미구현: Settings 탭 · /api/settings (위 전체)
 
 ## 7. 경계
 
