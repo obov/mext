@@ -137,11 +137,8 @@ function applyContext(context: McpUiHostContext): void {
     applied = Object.keys(variables)
     if (context.styles.css?.fonts) applyHostFonts(context.styles.css.fonts)
   }
-  if (context.displayMode) {
-    document.documentElement.dataset.displayMode = context.displayMode
-    $("fullscreen").textContent = context.displayMode === "fullscreen" ? "Exit fullscreen" : "Fullscreen"
-  }
-  if (context.availableDisplayModes) $("fullscreen").hidden = !context.availableDisplayModes.includes("fullscreen")
+  // 표시 방식 전환 = 호스트 버튼 (화면 안 전용 버튼 없음: OpenAI UI 지침 "Do not add dedicated buttons for changing display modes")
+  if (context.displayMode) document.documentElement.dataset.displayMode = context.displayMode
   const inset = context.safeAreaInsets
   if (inset) document.body.style.padding = `${12 + inset.top}px ${12 + inset.right}px ${12 + inset.bottom}px ${12 + inset.left}px`
 }
@@ -159,16 +156,6 @@ $("add").addEventListener("submit", (event) => {
   input.value = ""
   void run("todos.add", { text })
 })
-$("fullscreen").addEventListener("click", async () => {
-  const mode = document.documentElement.dataset.displayMode === "fullscreen" ? "inline" : "fullscreen"
-  try {
-    const result = await app.requestDisplayMode({ mode })
-    applyContext({ displayMode: result.mode })
-  } catch (error) {
-    status(error instanceof Error ? error.message : String(error), true)
-  }
-})
-
 await app.connect()
 const context = app.getHostContext()
 if (context) applyContext(context)

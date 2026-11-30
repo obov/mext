@@ -18,7 +18,7 @@ const PRINCIPALS: Record<string, Principal> = {
 /** 쉼표 목록 환경변수 (L4 터널 주소). 없음 = [] */
 const list = (name: string): string[] => (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean)
 
-/** ChatGPT 에 등록한 MCP 연결 (Plugins > Add custom MCP server > Create as a plugin) 의 plugin_asdk_app… ID. 있으면 .app.json, 없으면 mcp.json */
+/** ChatGPT 에 등록한 MCP 연결 (Plugins > Add custom MCP server > Create as a plugin) 의 ID (브라우저 URL 의 plugin_asdk_app… 그대로, mext 가 접두를 뗀다) → .app.json */
 const appId = process.env.TODO_APP_ID
 
 export default defineConfig({
@@ -28,13 +28,13 @@ export default defineConfig({
   mcp: { name: "todo", icons: [{ src: "./assets/todo.svg", sizes: ["any"] }] },
 
   // ChatGPT · Codex plugin 묶음 (mext build --target openai → .mext/targets/openai/, README L5). skills/ 는 그대로 복사
-  // mcp.url = 공개 주소 (L4 터널 · 배포 주소). 여기서는 mext dev 주소
+  // mcp.url = 공개 주소 (L4 터널 · 배포 주소). 여기서는 mext dev 주소. 묶음 종류가 하나만 고른다:
+  // --bundle upload = apps (.app.json) 만, --bundle local = mcp (mcp.json) 만
   plugin: {
     name: "todo",
     version: "0.1.0",
     description: "Todo list with a view",
-    // 등록한 연결 (.app.json) 과 묶은 서버 (mcp.json) 를 같이 넣으면 같은 서버가 두 번 연결될 수 있어 하나만
-    ...(appId === undefined ? { mcp: { url: process.env.TODO_MCP_URL ?? "http://127.0.0.1:3310/mcp" } } : {}),
+    mcp: { url: process.env.TODO_MCP_URL ?? "http://127.0.0.1:3310/mcp" },
     extensions: {
       "com.openai": {
         // logo · composerIcon = 플러그인 목록 · 입력창 아이콘 (없으면 기본 아이콘). svg = 정사각형 · 48 이상 (specs/extensions.md §3.3 로고 파일)

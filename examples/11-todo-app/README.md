@@ -135,8 +135,8 @@ CSP 위반               0건 (회피 적용 후). 회피 전 1건: script-src b
                        그 trace 의 감사 이벤트 1건 (input.text = "[29 chars]")
 승인 (clear-done)      통과. 화면의 "Clear checked" → inspector 확인 창 "Run todos.clear-done with {}? This command is destructive." → Yes →
                        감사 approval { required, method ask, confirmed true } · 화면 "Cleared 2"
-host context           통과. theme dark ↔ light 반영, styles "No variables" = 기본 색, 화면의 Fullscreen = ui/request-display-mode → displayMode fullscreen
-                       (Host 탭 · 화면 버튼 "Exit fullscreen")
+host context           통과. theme dark ↔ light 반영, styles "No variables" = 기본 색, Host 탭 displayMode fullscreen → 화면 높이 확대
+                       (화면 안 Fullscreen 버튼은 2026-12-01 제거: 호스트 버튼과 중복, OpenAI UI 지침)
 프로필 비교            통과. Open views as host · other · anonymous · viewer = 4열, 주체별 목록 (host 0/1 · 그 외 예시 1/2).
                        viewer 체크 = "PERMISSION_DENIED: todos.toggle requires scopes: todos:write.",
                        anonymous 체크 = "PERMISSION_DENIED: todos.toggle is not read-only and requires an authenticated principal." (화면에 표시)
@@ -277,5 +277,26 @@ npx mext test --target openai    # 산출물 · 서버 점검 · todos.import fi
 plugin.json   $schema · name · version · description · extensions["com.openai"] interface · onboardingSkill ./skills/todo-setup/SKILL.md (.codex-plugin 없음)
 mcp.json      todo = streamable-http http://127.0.0.1:3310/mcp (공개 시험 = L4 터널 주소로 바꾼다)
 skills/       todo-triage · todo-setup (본문의 todos.* = Registry 명령어. 이름이 바뀌면 빌드 경고 SKILL_COMMAND_REF)
+assets/       todo.svg (interface logo · composerIcon)
 ```
+
+ChatGPT 에 넣는 묶음 2종 (`--bundle`). 같은 서버를 등록 연결 (.app.json) 과 묶은 서버 (mcp.json) 로 함께 넣지 않는다 (연결 2개).
+
+```sh
+# 업로드: ChatGPT Plugins > + > Add custom MCP server (공개 URL, 인증 없음) > Create as a plugin → 브라우저 URL 의 plugin_asdk_app… 복사
+TODO_APP_ID=plugin_asdk_app_… npx mext build --target openai --bundle upload --archive
+#   → .mext/targets/openai-upload.zip (.app.json id = asdk_app_…, mext 가 plugin_ 접두를 뗀다 · mcp.json 없음)
+#   ChatGPT Plugins > Upload plugin. 다시 올릴 때 plugin.version 을 올린다
+
+# 로컬 (ChatGPT Desktop, 등록 없이 묶은 서버로 직접 연결): 이름 todo-local · 표시 "Todo (local)"
+TODO_MCP_URL=https://<터널 호스트>/mcp npx mext build --target openai --bundle local
+#   → .mext/targets/openai-local/ (mcp.json = type · url 만) + openai-local.marketplace.json. 출력의 설치 명령을 직접 실행 (mext 는 홈에 쓰지 않는다)
+#   Desktop 재시작 → Plugins 개인 탭 "Todo (local)" 설치. 바꾼 뒤 = plugin 폴더 다시 복사 · 재시작
+```
+
+2026-12-01 실측 (로컬 묶음, codex-mcp-client 0.171): OAuth 메타데이터 탐색 404 → initialize · tools/list · tools/call 200. 사이드바 "Todos" + 타일 아이콘.
+mcp.json 에 OpenAI 문서의 인증 표기 (extensions["com.openai"].auth) 를 넣으면 Codex 가 "unknown field `extensions`" 로 서버를 붙이지 않는다.
+
+표시 방식: 화면 안 Fullscreen 버튼 없음 (호스트가 전환 버튼을 준다. OpenAI UI 지침 "Do not add dedicated buttons for changing display modes").
+preferredDisplayMode = inline 유지: 대화 중 호출은 목록이 흐름 안에 보이고, entrypoint (사이드바 · 탭) 로 열면 ChatGPT 가 전체 화면으로 연다.
 
