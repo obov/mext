@@ -5,7 +5,7 @@ MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시�
 작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features`) 두 곳. target 산출물은 전부 생성물이다.
 범위 = openai target (ChatGPT · Codex plugin). claude target 은 후속 (§9).
 
-미구현: §6 · §7 (plan 단계 A3)
+미구현: §3.3 com.openai/displayModes · com.openai/onboardingSkill · entrypoints file (plan 단계 1 · 2) · §6 · §7 (plan 단계 3 · 4)
 
 ```text
 commands/todos/list.ts   extensions: { "com.openai": { entrypoints: ["global"] } }
@@ -147,11 +147,13 @@ validate          선택. (값, { command, id, ui }) → 문제 문자열[]. sco
 aliases           선택. [{ path, deprecated? }] (§2.1 별칭). scope command 만
 emit              { <출력 namespace>: 규칙 }. 출력 namespace = 벤더 namespace (com.openai) 또는 "mcp" (표준)
   toolMeta        scope command. (값) → 도구 _meta 에 병합할 객체 (§4)
+  resourceMeta    scope command. (값) → 그 명령어 UI 자원 (ui://) content item 의 _meta 에 병합할 객체 (§4). ui.entry 가 있는 명령어만
   requires        toolMeta 를 받을 클라이언트 조건: 클라이언트가 선언해야 하는 extensions ID 목록 (§4). 없음 = 모든 클라이언트
   plugin          scope plugin. (값, { root }) → { manifest?, files? }: plugin.json extensions[<출력 namespace>] 에 병합할 객체 ·
                   plugin 루트 기준 파일 { "./<경로>": 내용 (문자열 · Uint8Array) } 또는 { copy: 프로젝트 경로 }
   target          plugin 규칙이 쓰이는 target (기본 = 출력 namespace 에 대응하는 target: com.openai → openai)
-checks            선택. (도구, { client }) → 경고 문자열[]. 서버 출력 점검 (mext 서버가 아니어도 같은 규칙)
+checks            선택. (도구, { client, resource? }) → 경고 문자열[]. 서버 출력 점검 (mext 서버가 아니어도 같은 규칙)
+                  resource = 도구 _meta.ui.resourceUri 를 read 한 content item (있을 때)
 mockHost          선택. (도구) → 모의 호스트 동작[] (§6). call = { kind, label, arguments } · hostContext = { kind, label, context }
 ```
 
@@ -166,6 +168,11 @@ mockHost          선택. (도구) → 모의 호스트 동작[] (§6). call = {
 id                          scope     status     출력 (emit)                                              근거
 com.openai/entrypoints      command   proposed   com.openai: 도구 _meta["openai/ui"].entrypoints          openai/mcp-extensions "MCP App Entrypoints" ·
                                                  (requires io.modelcontextprotocol/ui)                     MCP Apps PR #847 (Draft). 상세 = specs/apps.md §5.1
+                                                                                                           (global · thread · file)
+com.openai/displayModes     command   vendor     com.openai: UI 자원 content item _meta["openai/ui"]     openai/mcp-extensions "Display Modes"
+                                                 .availableDisplayModes · .preferredDisplayMode
+com.openai/onboardingSkill  plugin    vendor     com.openai: extensions["com.openai"].onboardingSkill      openai/mcp-extensions "Plugin Onboarding"
+                                                 = "./skills/<이름>/SKILL.md"
 com.openai/interface        plugin    vendor     com.openai: plugin.json extensions["com.openai"].interface  developers.openai.com plugins/build/plugins ·
                                                  + 경로 필드 (logo 등) 파일 복사                            deploy/submission-errors "Listing and interface errors"
 com.openai/apps             plugin    vendor     com.openai: extensions["com.openai"].apps = "./.app.json"  plugins/build/plugins · submission-errors
@@ -196,6 +203,41 @@ id                비어 있지 않은 문자열. mext 는 접두를 바꾸지 �
 required · optional  선택 boolean
 ```
 
+com.openai/displayModes 선언 값 = OpenAI 문서의 DisplayModes 그대로: `{ availableDisplayModes?, preferredDisplayMode? }`.
+화면이 초기화되기 전에 ChatGPT 가 표시 방식을 고르게 한다 (MCP Apps appCapabilities.availableDisplayModes 는 초기화 뒤에만 알 수 있다).
+
+```ts
+extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" } } }
+```
+
+```text
+값                "inline" · "fullscreen" (ChatGPT 는 pip 를 지원하지 않는다. pip = INVALID_EXTENSION)
+availableDisplayModes   선택. 빈 배열 · 중복 = INVALID_EXTENSION
+preferredDisplayMode    선택. availableDisplayModes 가 있으면 그 안의 값 (아님 = INVALID_EXTENSION)
+빈 객체           INVALID_EXTENSION (둘 중 하나 이상)
+명령어 맥락       ui.entry 없음 = INVALID_EXTENSION (UI 자원이 없다)
+출력              resources/read 의 그 명령어 UI 자원 content item _meta["openai/ui"] = 선언 값 (적은 키만). 도구 _meta 에는 없다
+                  조건 없음 (UI 자원은 MCP Apps 호스트만 읽는다). _meta.ui (csp · permissions 등) 와 별개 키
+ChatGPT 동작      생략 = 모든 방식 지원으로 본다. inline · fullscreen 둘 다 = preferred 없으면 fullscreen. _meta["openai/ui"] 자체가 없음 = inline (이전 동작)
+                  entrypoint 로 열면 항상 fullscreen (선언과 무관)
+checks            UI 자원 content item 의 openai/ui: 모르는 값 · pip · preferred 가 available 밖 = 경고
+```
+
+com.openai/onboardingSkill 선언 값 = 묶음에 들어가는 Skill 이름 (프로젝트 `skills/<이름>/`).
+설치 뒤 사용자가 Setup 을 누르면 ChatGPT 가 그 Skill 을 새 대화 (설치 중이던 대화면 그 대화) 에서 실행한다.
+
+```ts
+plugin: { name: "todo", extensions: { "com.openai": { onboardingSkill: "todo-setup" } } }
+```
+
+```text
+선언              Agent Skills name 규칙 문자열 (§5.1). 경로가 아니다 (경로는 target 이 만든다)
+출력              plugin.json extensions["com.openai"].onboardingSkill = "./skills/<이름>/SKILL.md" (OpenAI 문서: plugin 루트 기준 상대 경로, 묶인 Skill)
+존재 검사         --target 묶음에 skills/<이름>/SKILL.md 가 없음 (폴더 없음 · SKILL.md 없음 · INVALID_SKILL) = INVALID_PLUGIN
+                  "plugin.json: extensions[\"com.openai\"].onboardingSkill points to ./skills/<이름>/SKILL.md, which is not in the bundle"
+서버              handler 없음 (Skill 실행은 호스트)
+```
+
 ### 3.4 표준 승격
 
 proposed · vendor 기능이 MCP 사양 · 공식 확장에 들어가면 descriptor 만 바꾼다. 명령어 파일 · `mext.config.ts` 는 그대로 동작한다.
@@ -222,6 +264,9 @@ proposed · vendor 기능이 MCP 사양 · 공식 확장에 들어가면 descrip
                   판정 불가 (2025 HTTP, 요청에 선언 없음) = 출력 (specs/apps.md §7 판정 불가 처리와 같다)
                   조건 불충족 = 그 기능의 키만 뺀다 (도구 · 다른 _meta 는 그대로). tools/call 은 조건과 무관하게 같다
 없는 명령어       extensions 없는 명령어 · 프로젝트 = tools/list · manifest 가 지금과 바이트 단위로 같다
+UI 자원 출력      resourceMeta 규칙 = featureMeta 항목 { …, on: "uiResource" }. resources/read 의 그 명령어 UI 자원 content item _meta 에 같은 병합 규칙
+                  (최상위 키별 한 단계. _meta.ui 안 키 = 기능 출력 불가, 화면 csp · permissions 소유). requires 판정 없음. 도구 _meta 에는 넣지 않는다
+                  자기 도구 검사 (INVALID_EXTENSION "needs its own tool") 대상 아님 (UI 자원은 dispatcher 모드에도 있다)
 ```
 
 ## 5. openai target (`mext build --target openai`)
@@ -283,14 +328,18 @@ license · allowed-tools   선택. 문자열
                   plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
 단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다)
                   2. 서버 점검: MCP Apps 를 선언한 클라이언트 (ChatGPT 와 같은 선언) 로 tools/list → 도구마다 출력이 있는 기능의 checks
+                     (_meta.ui.resourceUri 가 있으면 그 UI 자원을 read 해 resource 로 넘긴다)
                   3. 모의 호스트: 기능 mockHost 동작. call = 그 프로필로 tools/call (MCP Apps 선언, 실서버 경로: expose · scopes · authorize ·
                      needsApproval · 감사 그대로) → 결과 ok · 오류 code (reason). 화면이 있으면 UI 자원 read (mimeType)
                      대상이 이 프로젝트의 mext dev 면 감사 이벤트를 trace ID 로 잇는다 (inspector.md §6)
                      hostContext = 호스트가 화면에 줄 값 표시 (예 openai/deepLink). 화면 실행은 하지 않는다 (mext inspect ui 의 Host 탭)
+                     file entrypoint = FileInput { file: { name: "sample<첫 확장자>", resourceUri: "host-resource://mext-test/sample<확장자>" } } 로 call
+                     (호스트가 가로채는 resourceUri 는 서버에 read 하지 않는다)
                   4. codex (선택): PATH 에 codex 가 있으면 임시 CODEX_HOME · 임시 marketplace (.agents/plugins/marketplace.json + plugins/<name>)
                      로 codex plugin marketplace add <root> · list 를 실행해 인식 여부 확인. 사용자 codex 설정을 바꾸지 않는다.
                      없음 · --no-codex = skip 표시
-                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 · 제출 길이 한도 · apps id 형식)
+                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 · 제출 길이 한도 · apps id 형식 ·
+                     onboarding Setup 실행 · 표시 방식). file entrypoint = ChatGPT Desktop 전용 (Web · iOS · Android 미지원) 표기
 결과              단계마다 pass · fail · skip · 항목 줄. exit 0 = fail 없음 · 1 = fail 있음 · 2 = 사용법 오류
                   모의 호스트 호출의 거부 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) = fail 아님, 결과 그대로 표시 (서버가 정한 경계)
                   checks 경고 = warn (exit 0)
@@ -302,7 +351,16 @@ license · allowed-tools   선택. 문자열
 ```text
 앱 내부 런타임    hostContext["openai/deepLink"] 처리 · 화면 안 라우팅 = 도입 프로젝트 화면 코드. mext = 타입 (OpenAiDeepLink) · inspector 시험만
                   mext inspect ui Host 탭 = deep link (app-relative URL) 입력 → hostContext["openai/deepLink"] { url } 주입 · 바꾸면 host-context-changed
-서버 handler      onboarding · structured settings 등 서버가 처리해야 하는 OpenAI 확장 = 후속 (§9)
+file entrypoint   서버 handler 추가 없음. FileInput.resourceUri = 호스트 불투명 URI (파일 경로 아님). 그 URI 의 resources/read · subscribe ·
+                  openai/resources/write 는 ChatGPT 가 가로채 처리한다 (서버에 오지 않는다). mext 서버에 오면 = 일반 자원 없음 오류 그대로
+                  화면발 tools/call 의 _meta["openai/resource"].path (열린 파일 절대 경로, 호스트가 붙임) = 요청 _meta 그대로. 읽는 API = 후속 (§9)
+mext inspect ui   file entrypoint 모의 열기 (Host 탭): 로컬 파일 선택 → FileInput (resourceUri = host-resource://mext-inspect/<n>) 로 같은 호출 경로
+  (file)          (POST /api/call) + ui/notifications/tool-input 같은 인자. hostCapabilities.experimental["openai/resource"] = {} 광고
+                  화면의 그 URI resources/read = inspector 가 응답 (text · blob = _meta["openai/resource"].representation 요청, 없으면 UTF-8 이면 text ·
+                  아니면 blob, content item _meta["openai/resource"] = { etag, writable: true }) · resources/subscribe · unsubscribe = 응답 {} ·
+                  openai/resources/write = 메모리 사본 갱신 (디스크에 쓰지 않는다, ifMatch 불일치 = conflict) + notifications/resources/updated
+                  host-resource:// URI 요청이 실서버로 새면 (중계) = 메시지 기록에 fail 표시. path _meta 주입 없음 (브라우저는 절대 경로를 모른다)
+서버 handler      structured settings 등 서버가 처리해야 하는 OpenAI 확장 = 후속 (§9)
 배포              publish · 제출 · marketplace 등록 = 하지 않는다 (산출물 · 시험까지)
 ```
 
@@ -318,7 +376,7 @@ mext build (target 없음)              plugin 설정이 있어도 .mext/targets
 
 ```text
 claude target          Agent Plugins 포터블 묶음 + Claude 전용 extensions. 카탈로그 · plugin 설정 · T1 검사를 그대로 쓴다
-onboarding · structured settings   OpenAI 확장 중 서버 handler 가 필요한 것 (plugin onboarding · structured settings · extended forms)
-file entrypoint        MCP File Uploads 확장 안정화 후 (specs/apps.md §5.1)
-hooks · onboardingSkill  com.openai plugin 기능. hooks 플러그인은 공개 디렉터리 대상 아님 (OpenAI 문서)
+structured settings    OpenAI 확장 중 서버 handler 가 필요한 것 (structured settings · extended forms). 사용자 판단 대기 (다음 단계)
+file path _meta        file entrypoint 화면발 호출의 _meta["openai/resource"].path 를 handler 가 읽는 API
+hooks                  com.openai plugin 기능. hooks 플러그인은 공개 디렉터리 대상 아님 (OpenAI 문서)
 ```
