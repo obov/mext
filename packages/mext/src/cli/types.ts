@@ -70,7 +70,7 @@ export async function typesCommand(argv: readonly string[], io: CliIo): Promise<
 /** 서버와 같은 Registry (자원 · 프롬프트 포함 = 같은 manifestHash) · 경로 표 */
 async function loadSources(cwd: string, config: MextConfig, commandsDir: string): Promise<Parameters<typeof generateTypeFiles>[3]> {
   const registry = withPrompts(
-    withResources(await loadRegistry(commandsDir), await loadResourceSet(resolveResourcesDir(cwd, config))),
+    withResources(await loadRegistry(commandsDir, config), await loadResourceSet(resolveResourcesDir(cwd, config))),
     await loadPromptSet(resolvePromptsDir(cwd, config)),
   )
   const routes = await loadRoutes(resolveRoutesDir(cwd, config))

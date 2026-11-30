@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import type { ExtensionValues, FeatureMetaEntry } from "./features.ts"
 import type { ManifestApi } from "./http/config.ts"
 import type { CommandDeprecation, CommandHttp } from "./http/definition.ts"
 import type { ManifestRelease } from "./http/meta.ts"
@@ -110,6 +111,10 @@ export interface BuildManifestCommand extends ManifestCommand {
   http?: CommandHttp | false
   /** MCP Apps 화면 (defineCommand ui, specs/apps.md §3). 없음 = ui 없는 명령어. help · 고객 CLI 내장 manifest 에는 싣지 않는다 */
   ui?: BuildManifestUi
+  /** 확장 기능 선언 정규형 (specs/extensions.md §2.1). help · 고객 CLI 내장 manifest 에는 싣지 않는다 */
+  extensions?: ExtensionValues
+  /** 기능의 도구 _meta 출력 (specs/extensions.md §4). mext start 는 features 를 읽지 않고 이 값을 쓴다 */
+  featureMeta?: FeatureMetaEntry[]
 }
 
 /** .mext/manifest.json 의 commands[].ui. entry 가 있으면 uri (UI 자원) · entry (명령어 파일 기준 원래 경로) · file (번들 HTML) */

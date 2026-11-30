@@ -23,6 +23,7 @@ import { loadPromptSet, withPrompts } from "../prompt.ts"
 import { loadResourceSet, withResources } from "../resource.ts"
 import { loadRegistry } from "../scan.ts"
 import { requireRolldown } from "../build.ts"
+import { assertFeatureProject } from "../features.ts"
 import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
 import { sourceUiViews } from "../ui-bundle.ts"
 import { createDevAuditHub, newAuditToken, type DevAuditHub } from "./dev-audit.ts"
@@ -108,12 +109,13 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
     const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
     const registry = withPrompts(
-      withResources(await loadRegistry(resolveCommandsDir(io.cwd, config)), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
+      withResources(await loadRegistry(resolveCommandsDir(io.cwd, config), config), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
     // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 로드 오류
     const uiOptions = uiProjectOptions(io.cwd, resolveCommandsDir(io.cwd, config), config, registry)
     assertUiProject(registry, uiOptions)
+    assertFeatureProject(registry, config, (line) => void io.stderr.write(`warning: ${line}\n`))
     // 화면 번들 (§9): mext serve = 시작 시 1회 (실패 = 시작 실패), mext dev = 첫 요청에서 (감시 없음)
     const views = await sourceUiViews(registry, {
       ...uiOptions,

@@ -27,6 +27,7 @@ import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { parseStartArgs } from "../start.ts"
 import { requireRolldown } from "../build.ts"
+import { assertFeatureProject } from "../features.ts"
 import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
 import { sourceUiViews } from "../ui-bundle.ts"
 import { sourceStdio } from "./dev.ts"
@@ -67,7 +68,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
     const registry = withPrompts(
-      withResources(await loadRegistry(resolveCommandsDir(io.cwd, config)), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
+      withResources(await loadRegistry(resolveCommandsDir(io.cwd, config), config), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
     const routes = await loadRoutes(resolveRoutesDir(io.cwd, config))
@@ -77,6 +78,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5) · 번들 (§9, 시작 시 1회). 빌드 오류와 같은 issue = 시작 실패
     const uiOptions = uiProjectOptions(io.cwd, resolveCommandsDir(io.cwd, config), config, registry)
     assertUiProject(registry, uiOptions)
+    assertFeatureProject(registry, config, (line) => void io.stderr.write(`warning: ${line}\n`))
     const views = await sourceUiViews(registry, {
       ...uiOptions,
       mode: "eager",

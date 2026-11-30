@@ -20,6 +20,7 @@ import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
+import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
 import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri, uiViewFile } from "./ui.ts"
 import { bundleUiViews } from "./ui-bundle.ts"
 import { mextVersion } from "./version.ts"
@@ -69,9 +70,10 @@ export interface BuildWarning {
    * LOCAL_BIN_UNDECLARED = cli.local 인데 package.json bin["<bin>"] 이 .mext/bin.js 가 아님.
    * RETIRED_VERSION_FILES = retired 버전의 변환 파일 폴더 (쓰지 않는다, specs/http.md §7).
    * UI_APPROVAL = 화면에서 부를 수 있는 ui 명령어에 승인 (specs/apps.md §8).
-   * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9)
+   * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9).
+   * EXTENSION_ALIAS = 확장 기능의 deprecated 별칭 선언 (specs/extensions.md §2.1)
    */
-  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES" | "UI_APPROVAL" | "UI_EXTERNAL_URL"
+  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES" | "UI_APPROVAL" | "UI_EXTERNAL_URL" | "EXTENSION_ALIAS"
   message: string
 }
 
@@ -122,7 +124,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const config = await loadConfig(cwd)
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
-  const { registry, issues: registryIssues } = collectRegistry(scanned)
+  const { registry, issues: registryIssues } = collectRegistry({ ...scanned, ...(config.features ? { features: config.features } : {}) })
   const routesDir = resolveRoutesDir(cwd, config)
   const routes = await collectRoutes(routesDir)
   const resourcesDir = resolveResourcesDir(cwd, config)
@@ -159,6 +161,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...http.issues,
     // MCP Apps 화면 (specs/apps.md §3 · §4 · §5 · §9): entry 파일 · 예약 접두 · dispatcher 이름 · 번들
     ...uiProjectIssues(registry, uiOptions),
+    // 확장 기능 (specs/extensions.md §4): 도구 _meta 출력 기능 = 자기 도구 필요
+    ...featureProjectIssues(registry, { tools: config.tools }),
     ...views.issues,
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
@@ -212,6 +216,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const warnings: BuildWarning[] = [
     ...(versionScan?.warnings ?? []).map((message) => ({ code: "RETIRED_VERSION_FILES" as const, message })),
     ...uiApprovalWarnings(registry).map((message) => ({ code: "UI_APPROVAL" as const, message })),
+    ...featureAliasWarnings(registry).map((message) => ({ code: "EXTENSION_ALIAS" as const, message })),
     ...views.warnings.map((message) => ({ code: "UI_EXTERNAL_URL" as const, message })),
   ]
   /** 외부 패키지 이름 → 처음 import 한 파일 */
@@ -290,6 +295,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
         ...(ui !== undefined
           ? { ui: manifestUi(ui, uiUri(config.mcp?.name, c.id), views.bundles.has(c.id) ? uiViewFile(registered!.file!) : undefined) }
           : {}),
+        ...(registered?.extensions !== undefined ? { extensions: structuredClone(registered.extensions) } : {}),
+        ...(registered?.featureMeta !== undefined ? { featureMeta: structuredClone([...registered.featureMeta]) } : {}),
       }
     }),
     ...(resourceList.length > 0

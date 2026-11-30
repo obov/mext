@@ -10,6 +10,7 @@ import {
   type CommandHttp,
 } from "./http/definition.ts"
 import type { Principal } from "./principal.ts"
+import type { CommandExtensions } from "./features.ts"
 import type { CommandUi } from "./ui.ts"
 
 /**
@@ -147,6 +148,11 @@ export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType
    * visibility: ["app"] (화면 전용) 은 보안 경계가 아니다: 모델이 불러도 안전하게 authorize · scopes 로 지킨다 (§6)
    */
   ui?: string | CommandUi
+  /**
+   * 클라이언트 확장 기능 선언 (specs/extensions.md §2.1). { <namespace>: { <key>: 값 } }, 이름 = 벤더 문서 그대로.
+   * 검사 · 출력 = 기능 카탈로그 (내장 + mext.config.ts features). 모르는 namespace · key = 빌드 오류 INVALID_EXTENSION
+   */
+  extensions?: CommandExtensions
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -192,6 +198,8 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown, O ext
   readonly deprecated?: Readonly<CommandDeprecation>
   /** MCP Apps 화면 (specs/apps.md §3). 선언 그대로의 사본. 형식 검사 · 정규형 = Registry (RegisteredCommand.ui) */
   readonly ui?: string | Readonly<CommandUi>
+  /** 확장 기능 선언 (specs/extensions.md §2.1). 선언 그대로의 사본. 검사 · 정규형 = Registry (RegisteredCommand.extensions) */
+  readonly extensions?: Readonly<CommandExtensions>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
@@ -246,6 +254,8 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
   const deprecated = normalizeDeprecation(d.deprecated)
   // 형식 검사는 Registry 생성 (INVALID_UI 빌드 오류 · 로드 오류). 여기서는 선언 값의 사본만
   const ui = d.ui === undefined ? undefined : copyUi(d.ui)
+  // 검사는 Registry 생성 (INVALID_EXTENSION). 여기서는 사본만
+  const extensions = d.extensions === undefined ? undefined : (copyUi(d.extensions as never) as Readonly<CommandExtensions>)
   const alwaysApproval = d.requiresConfirmation === true || d.needsApproval === true
   const approvalCondition = !alwaysApproval && typeof d.needsApproval === "function" ? d.needsApproval : undefined
   const execute = d.execute
@@ -281,6 +291,7 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     ...(http !== undefined ? { http } : {}),
     ...(deprecated ? { deprecated } : {}),
     ...(ui !== undefined ? { ui } : {}),
+    ...(extensions !== undefined ? { extensions } : {}),
     execute(input: z.output<I>, ctx: CommandContext) {
       return execute.call(definition, input, ctx)
     },
@@ -298,7 +309,7 @@ function taskOptions(value: unknown): TaskOptions | undefined {
   return Object.freeze({ ttlMs: ttlMs as number })
 }
 
-/** ui 선언의 얼린 사본 (JSON 값). 복제할 수 없는 값 (함수 등) = 그대로 (형식 검사가 거부한다) */
+/** ui · extensions 선언의 얼린 사본 (JSON 값). 복제할 수 없는 값 (함수 등) = 그대로 (형식 검사가 거부한다) */
 function copyUi(value: string | CommandUi): string | Readonly<CommandUi> {
   if (typeof value !== "object" || value === null) return value
   try {

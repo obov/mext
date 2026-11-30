@@ -59,15 +59,18 @@ const RESOURCE_KEYS = ["csp", "permissions", "prefersBorder", "domain", "entrypo
 const ORIGIN = /^(https?|wss?):\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?$/
 const WILDCARD_ORIGIN = /^(https?|wss?):\/\/\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[0-9]{1,5})?$/
 
-/** ui 형식 문제 (빈 배열 = 없음). Registry 생성이 INVALID_UI 로 모은다 */
-export function uiProblems(value: unknown): string[] {
+/**
+ * ui 형식 문제 (빈 배열 = 없음). Registry 생성이 INVALID_UI 로 모은다.
+ * aliasKeys = 기능 별칭 키 (ui.<키>, specs/extensions.md §2.1). 형식은 그 기능이 검사한다
+ */
+export function uiProblems(value: unknown, aliasKeys: readonly string[] = []): string[] {
   if (typeof value === "string") return entryProblems(value)
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return ['ui must be an entry path ("./view.html") or an object ({ entry, visibility, csp, permissions, prefersBorder, domain, entrypoints })']
   }
   const u = value as Record<string, unknown>
   const problems: string[] = []
-  const unknown = Object.keys(u).filter((k) => !(UI_KEYS as readonly string[]).includes(k))
+  const unknown = Object.keys(u).filter((k) => !(UI_KEYS as readonly string[]).includes(k) && !aliasKeys.includes(k))
   if (unknown.length > 0) problems.push(`unknown ui key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
   if (u.entry === undefined && u.visibility === undefined) problems.push("ui needs entry or visibility")
   if (u.entry !== undefined) problems.push(...entryProblems(u.entry))

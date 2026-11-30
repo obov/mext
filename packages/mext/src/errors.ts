@@ -23,6 +23,7 @@ export type BuildIssueCode =
   | "INVALID_DEPRECATION"
   | "INVALID_VERSION_FILE"
   | "INVALID_UI"
+  | "INVALID_EXTENSION"
 
 export interface BuildIssue {
   code: BuildIssueCode

@@ -4,6 +4,9 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
+import { featureCatalog } from "./catalog.ts"
+import type { Feature } from "./features.ts"
+import { pluginConfigProblem, type PluginConfig } from "./plugin.ts"
 import type { MextApp } from "./command.ts"
 import { apiConfigProblem, metaProblem, type ApiConfig, type MetaAccess } from "./http/config.ts"
 import { isSegment } from "./ids.ts"
@@ -96,6 +99,10 @@ export interface MextConfig {
   api?: ApiConfig
   /** 루트 메타 (GET / · /.well-known/mext) · /health 공개 범위 (specs/http.md §9). 기본 false = 없음 */
   meta?: MetaAccess
+  /** 클라이언트 plugin 묶음 (mext build --target, specs/extensions.md §2.2). 없음 = target 없음 */
+  plugin?: PluginConfig
+  /** 프로젝트 기능 (defineFeature 결과, specs/extensions.md §2.3). 내장 카탈로그에 더한다 */
+  features?: readonly Feature[]
 }
 
 /** onStart · onClose 의 두 번째 인자 */
@@ -177,7 +184,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta", "plugin", "features"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -430,6 +437,18 @@ function validateConfig(value: unknown): MextConfig {
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)
   if (c.mcp !== undefined) validateMcp(c.mcp, fail)
+  // 확장 기능 (specs/extensions.md §2.2 · §2.3): features = defineFeature 배열 (내장 · 서로 중복 없음) → plugin.extensions 검사 카탈로그
+  if (c.features !== undefined && !Array.isArray(c.features)) fail("features must be an array of defineFeature results")
+  let catalog: ReadonlyMap<string, Feature>
+  try {
+    catalog = featureCatalog((c.features as Feature[] | undefined) ?? [])
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error))
+  }
+  if (c.plugin !== undefined) {
+    const problem = pluginConfigProblem(c.plugin, catalog)
+    if (problem !== undefined) fail(problem)
+  }
   return c as MextConfig
 }
 

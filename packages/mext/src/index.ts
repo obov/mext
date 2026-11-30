@@ -169,6 +169,25 @@ export {
   withViews,
 } from "./ui.ts"
 export type { CommandUi, UiCsp, UiEntrypoint, UiPermission, UiProjectOptions, UiResourceEntry, UiViews, UiVisibility } from "./ui.ts"
+export { clientDeclares, defineFeature, isFeature, mergeFeatureMeta, STANDARD_NAMESPACE } from "./features.ts"
+export type {
+  CommandExtensions,
+  ExtensionValues,
+  Feature,
+  FeatureAlias,
+  FeatureCommandContext,
+  FeatureDefinition,
+  FeatureEmitRule,
+  FeatureMetaEntry,
+  FeatureScope,
+  FeatureStatus,
+  FeatureTool,
+  MockHostAction,
+  PluginEmit,
+} from "./features.ts"
+export { BUILTIN_FEATURES, featureCatalog, OPENAI_CATEGORIES } from "./catalog.ts"
+export { PLUGIN_NAME } from "./plugin.ts"
+export type { PluginConfig, PluginExtensions } from "./plugin.ts"
 export { bundleUi, bundleUiViews, htmlExternals, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
 export type { SourceUiViewsOptions, UiBundle, UiViewSet } from "./ui-bundle.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"

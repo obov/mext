@@ -2,6 +2,7 @@ import { surfaceOf } from "../caller.ts"
 import type { ContentBlock } from "../content.ts"
 import { exposedRegistry } from "../expose.ts"
 import { isDeclaredError, MextError } from "../errors.ts"
+import { mergeFeatureMeta, type FeatureMetaEntry } from "../features.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
@@ -62,6 +63,8 @@ export interface DispatcherTool {
   appOnly?: true
   /** execute · split 에 ui 명령어마다 더 등록한 도구 (specs/apps.md §5). 미지원 클라이언트의 tools/list 에서 뺀다 */
   added?: true
+  /** 확장 기능의 _meta 출력 (specs/extensions.md §4). requires 를 채우지 못한 클라이언트의 tools/list 에서 그 키만 뺀다 */
+  featureMeta?: readonly FeatureMetaEntry[]
 }
 
 export interface DispatcherToolOptions {
@@ -159,8 +162,10 @@ function commandTool(entry: RegisteredCommand, options: DispatcherToolOptions): 
       : { title: id, readOnlyHint: false, destructiveHint: c.destructive },
     readOnly: false,
     command: id,
-    _meta: { [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? uiToolMetaKeys(entry.ui, options.serverName, id) : {}) },
+    // 확장 기능 출력 = 최상위 키별 병합 (specs/extensions.md §4)
+    _meta: mergeFeatureMeta({ [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? uiToolMetaKeys(entry.ui, options.serverName, id) : {}) }, entry.featureMeta),
   }
+  if (entry.featureMeta !== undefined) tool.featureMeta = entry.featureMeta
   if (entry.outputSchema !== undefined) tool.outputSchema = entry.outputSchema
   if (isAppOnly(entry.ui)) tool.appOnly = true
   return tool
