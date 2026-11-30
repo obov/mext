@@ -18,22 +18,37 @@ const PRINCIPALS: Record<string, Principal> = {
 /** 쉼표 목록 환경변수 (L4 터널 주소). 없음 = [] */
 const list = (name: string): string[] => (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean)
 
+/** ChatGPT 에 등록한 MCP 연결 (Plugins > Add custom MCP server > Create as a plugin) 의 ID (브라우저 URL 의 plugin_asdk_app… 그대로, mext 가 접두를 뗀다) → .app.json */
+const appId = process.env.TODO_APP_ID
+
 export default defineConfig({
   app: () => ({ todos }),
 
-  // UI 자원 URI = ui://todo/<명령어 ID>
-  mcp: { name: "todo" },
+  // UI 자원 URI = ui://todo/<명령어 ID>. icons = serverInfo.icons (앱 아이콘. entrypoint 는 도구 icons 가 우선)
+  mcp: { name: "todo", icons: [{ src: "./assets/todo.svg", sizes: ["any"] }] },
 
   // ChatGPT · Codex plugin 묶음 (mext build --target openai → .mext/targets/openai/, README L5). skills/ 는 그대로 복사
-  // mcp.url = 공개 주소 (L4 터널 · 배포 주소). 여기서는 mext dev 주소
+  // mcp.url = 공개 주소 (L4 터널 · 배포 주소). 여기서는 mext dev 주소. 묶음 종류가 하나만 고른다:
+  // --bundle upload = apps (.app.json) 만, --bundle local = mcp (mcp.json) 만
   plugin: {
     name: "todo",
     version: "0.1.0",
     description: "Todo list with a view",
-    mcp: { url: "http://127.0.0.1:3310/mcp" },
+    mcp: { url: process.env.TODO_MCP_URL ?? "http://127.0.0.1:3310/mcp" },
     extensions: {
       "com.openai": {
-        interface: { displayName: "Todo", shortDescription: "My todos with a view", category: "Productivity", defaultPrompt: "Show my todos" },
+        // logo · composerIcon = 플러그인 목록 · 입력창 아이콘 (없으면 기본 아이콘). svg = 정사각형 · 48 이상 (specs/extensions.md §3.3 로고 파일)
+        interface: {
+          displayName: "Todo",
+          shortDescription: "My todos with a view",
+          category: "Productivity",
+          defaultPrompt: "Show my todos",
+          logo: "./assets/todo.svg",
+          composerIcon: "./assets/todo.svg",
+        },
+        // 설치 뒤 Setup = skills/todo-setup/SKILL.md (plugin.json 에는 ./skills/todo-setup/SKILL.md)
+        onboardingSkill: "todo-setup",
+        ...(appId !== undefined ? { apps: { todo: { id: appId } } } : {}),
       },
     },
   },

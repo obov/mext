@@ -118,20 +118,25 @@ describe("examples/11-todo-app (mext dev)", () => {
   })
   after(() => child.kill())
 
-  test("--strict exit 0: 화면 명령어 3 · App-only toggle · remove, 프로필 (host · viewer) 같은 결과", async () => {
+  test("--strict exit 0: 화면 명령어 4 · App-only toggle · remove, 프로필 (host · viewer) 같은 결과", async () => {
     for (const token of [TODO_TOKENS.host, TODO_TOKENS.viewer]) {
       const r = await inspect(["--url", url, "--strict"], { MEXT_TOKEN: token })
       assert.equal(r.code, 0, r.stdout + r.stderr)
-      for (const id of ["todos.add", "todos.clear-done", "todos.list"]) {
-        assert.match(r.stdout, new RegExp(`^${id.replace(".", "\\.")}\\n {2}resourceUri {2}ui://todo/${id.replace(".", "\\.")}\\n {2}visibility +model, app \\(default\\)\\n(?: {2}entrypoints +global, thread\\n)? {2}resource +text/html;profile=mcp-app, \\d+ bytes\\n`, "m"))
+      for (const id of ["todos.add", "todos.clear-done", "todos.import", "todos.list"]) {
+        assert.match(r.stdout, new RegExp(`^${id.replace(".", "\\.")}\\n {2}resourceUri +ui://todo/${id.replace(".", "\\.")}\\n {2}visibility +model, app \\(default\\)\\n(?: {2}entrypoints +(?:global, thread|file \\(\\.txt, \\.md\\))\\n)? {2}resource +text/html;profile=mcp-app, \\d+ bytes\\n`, "m"))
       }
+      // 표시 방식 = todos.list UI 자원 content item
+      assert.match(r.stdout, /^ {2}_meta\["openai\/ui"\] \(resource\) +\{"availableDisplayModes":\["inline","fullscreen"\],"preferredDisplayMode":"inline"\}\n/m)
       assert.match(r.stdout, /App-only \(hidden from the model\): todos\.remove, todos\.toggle/)
-      assert.match(r.stdout, /5 view commands: 0 errors, 0 warnings\n$/)
+      assert.match(r.stdout, /6 view commands: 0 errors, 0 warnings\n$/)
     }
     const json = JSON.parse((await inspect(["--url", url, "--json"], { MEXT_TOKEN: TODO_TOKENS.host })).stdout)
     assert.deepEqual(json.appOnly, ["todos.remove", "todos.toggle"])
-    assert.deepEqual(json.views.filter((v: { entrypoints?: string[] }) => v.entrypoints).map((v: { tool: string; entrypoints: string[] }) => [v.tool, v.entrypoints]), [["todos.list", ["global", "thread"]]])
-    // 세 화면 = 같은 HTML (같은 크기)
+    assert.deepEqual(json.views.filter((v: { entrypoints?: string[] }) => v.entrypoints).map((v: { tool: string; entrypoints: string[] }) => [v.tool, v.entrypoints]), [
+      ["todos.import", ["file (.txt, .md)"]],
+      ["todos.list", ["global", "thread"]],
+    ])
+    // 네 화면 = 같은 HTML (같은 크기)
     assert.equal(new Set(json.views.filter((v: { resource?: unknown }) => v.resource).map((v: { resource: { size: number } }) => v.resource.size)).size, 1)
   })
 })

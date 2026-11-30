@@ -24,6 +24,7 @@ export type BuildIssueCode =
   | "INVALID_VERSION_FILE"
   | "INVALID_UI"
   | "INVALID_EXTENSION"
+  | "INVALID_ICON"
   | "INVALID_SKILL"
   | "INVALID_PLUGIN"
 

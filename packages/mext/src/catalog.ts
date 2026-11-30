@@ -82,6 +82,14 @@ export const openAiInterface = defineFeature({
 
 /** .app.json (OpenAI plugin 루트) */
 export const OPENAI_APP_FILE = ".app.json"
+/** 등록 앱 id 형식 (submission-errors app_id_format) */
+export const OPENAI_APP_ID = /^(?:asdk_app_|connector_|templated_apps_)[A-Za-z0-9][A-Za-z0-9_-]*$/
+/** ChatGPT 브라우저 URL 의 연결 ID 접두 (plugin_asdk_app…) */
+const APP_ID_URL_PREFIX = "plugin_"
+
+export function appIdFormatMessage(alias: string, id: string): string {
+  return `apps.${alias}.id "${id}" must start with asdk_app_, connector_ or templated_apps_ followed by letters, digits, _ or - (app_id_format)`
+}
 
 export const openAiApps = defineFeature({
   id: "com.openai/apps",
@@ -100,14 +108,19 @@ export const openAiApps = defineFeature({
     .refine((v) => Object.keys(v).length > 0, "must map at least one alias to { id }"),
   emit: {
     "com.openai": {
-      plugin: (value) => ({
-        manifest: { apps: `./${OPENAI_APP_FILE}` },
-        files: { [`./${OPENAI_APP_FILE}`]: `${JSON.stringify({ apps: value }, null, 2)}\n` },
-        // 문서 차이 (specs/extensions.md §3.3): 검사기 = asdk_app_ · connector_ · templated_apps_, 로컬 시험 안내 = plugin_asdk_app…
-        warnings: Object.entries(value)
-          .filter(([, app]) => app.id.startsWith("plugin_"))
-          .map(([alias]) => `apps.${alias}.id starts with "plugin_" (the submission validator expects asdk_app_ · connector_ · templated_apps_; check in ChatGPT)`),
-      }),
+      // plugin_ 접두 = 뗀다 (specs/extensions.md §3.3): 브라우저 URL = plugin_asdk_app…, 검사기 · 설치 캐시 = asdk_app_…
+      plugin: (value) => {
+        const warnings: string[] = []
+        const apps = Object.fromEntries(
+          Object.entries(value).map(([alias, app]) => {
+            const id = app.id.startsWith(APP_ID_URL_PREFIX) ? app.id.slice(APP_ID_URL_PREFIX.length) : app.id
+            if (id !== app.id) warnings.push(`apps.${alias}.id: removed the "${APP_ID_URL_PREFIX}" prefix of the ChatGPT URL (${app.id} → ${id})`)
+            if (!OPENAI_APP_ID.test(id)) warnings.push(appIdFormatMessage(alias, id))
+            return [alias, { ...app, id }]
+          }),
+        )
+        return { manifest: { apps: `./${OPENAI_APP_FILE}` }, files: { [`./${OPENAI_APP_FILE}`]: `${JSON.stringify({ apps }, null, 2)}\n` }, warnings }
+      },
     },
   },
 })

@@ -24,6 +24,7 @@ jobs:
   release-please:
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write # 태그 · GitHub Release · Release PR 브랜치
       pull-requests: write
@@ -41,6 +42,7 @@ jobs:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write # Trusted Publishing

@@ -126,6 +126,8 @@ export default defineCommand({
 
 ```text
 description            필수. help · MCP 설명의 원본
+title                  선택. 사람이 읽는 이름 (예: "Todos"). MCP 명령어별 도구의 title · annotations.title (§12.2). 없음 = 명령어 ID
+icons                  선택. 아이콘 목록 (MCP Icon). MCP 명령어별 도구의 icons (§12.2). 형식 = 아래 아이콘
 input                  필수. Zod 스키마. 검증 · CLI 플래그 · help · MCP inputSchema (JSON Schema 2020-12) 의 원본
 output                 선택. MCP outputSchema 의 원본 (tools: "command", §12.2). 있으면 모든 어댑터가 반환값을 검증
 readOnly · destructive · requiresConfirmation · scopes   안전성 메타데이터. 서버가 강제
@@ -140,6 +142,24 @@ aliases                선택. 별칭
 ```
 
 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
+
+아이콘 (명령어 icons · mext.config.ts mcp.icons 공통)
+
+```ts
+title: "Todos",
+icons: [{ src: "./todos.svg" }, { src: "https://example.com/todos-dark.png", mimeType: "image/png", sizes: ["48x48"], theme: "dark" }],
+```
+
+```text
+형식              MCP Icon { src, mimeType?, sizes?: string[], theme?: "light" | "dark" } 배열 (2025-11-25 · 2026-07-28 같은 모양)
+src               https URL · data: URI · 상대 경로 (./ · ../ 로 시작. 명령어 icons = 명령어 파일 기준, mcp.icons = 프로젝트 루트 기준)
+상대 경로         로드 · 빌드 때 파일을 읽어 data: URI (base64) 로 인라인. mimeType 없음 = 확장자 (.svg .png .jpg .jpeg .webp .ico)
+                  .mext/manifest.json 에 인라인 값을 쓴다 (mext start · handler.js 는 원본 파일을 읽지 않는다)
+상한              인라인 파일 1개 64KB
+오류              명령어: 형식 (빈 src · https 아닌 URL · 모르는 확장자 · sizes · theme) = defineCommand TypeError,
+                  파일 없음 · 상한 초과 = 빌드 오류 INVALID_ICON (mext dev = 로드 오류). mcp.icons = 설정 오류
+title             빈 문자열 = defineCommand TypeError. dispatcher 도구 (execute) 의 title 은 바뀌지 않는다
+```
 핸들러 반환값은 어댑터 공통. 표시 형식만 어댑터가 정한다.
 
 결과 콘텐츠 (이미지 · 오디오 · 자원 링크)
@@ -676,6 +696,7 @@ stdio
 mcp: {
   name: "awake",                                            // serverInfo.name. 기본 "mext"
   instructions: "…",                                        // initialize · server/discover 결과 instructions
+  icons: [{ src: "./assets/icon.svg" }],                   // serverInfo.icons (형식 = §4 아이콘)
   capabilities: { experimental: { "claude/channel": {} } }, // 서버 capabilities 에 병합 (experimental 만)
   onConnect: (conn) => () => {},                            // stdio 전용. 반환 함수 = 연결 종료 시 cleanup
   stdioEra: "legacy",                                       // stdio 전용. 기본 아래 stdioEra 줄
@@ -683,7 +704,8 @@ mcp: {
 ```
 
 ```text
-선언           name · instructions · capabilities = 모든 transport (dev · start · HTTP · stdio · handler.js)
+선언           name · instructions · capabilities · icons = 모든 transport (dev · start · HTTP · stdio · handler.js)
+icons          serverInfo.icons. 2025 = initialize 결과 serverInfo, 2026-07-28 = 결과 _meta["io.modelcontextprotocol/serverInfo"] (server/discover 포함)
 onConnect      stdio 연결 하나에 1회. 2025 클라이언트 = notifications/initialized 후, 2026-07-28 = 연결 직후
 conn.notify    conn.notify(method, params) = 요청과 무관한 서버 발신 알림 (예: notifications/claude/channel)
                연결 종료 후 호출 = reject
@@ -1097,6 +1119,8 @@ store 예외  그 요청 실패 (JSON-RPC -32603) + stderr 1줄
 inputSchema    input 의 JSON Schema 2020-12
 outputSchema   output 이 있을 때. structuredContent = output 으로 파싱한 값 (스키마 밖 키 제거 · transform 적용)
 annotations    title · readOnlyHint · destructiveHint 를 명령어별로 (dispatcher 와 같은 계산)
+title          도구 title · annotations.title = 명령어 title, 없으면 명령어 ID (§4)
+icons          명령어 icons 가 있을 때만 도구 icons (Tool.icons, 2025-11-25 · 2026-07-28 같은 위치). 상대 경로 = 인라인 data: URI
 help           도구 없음. tools/list 가 목록 · 스키마 · 설명
 x-mcp-header   없음 (도구 이름이 Mcp-Name 으로 전달)
 _meta          도구별 _meta["dev.mext/command"] = 별칭 · positional · 안전성 · scopes · examples (CLI 원격의 별칭 · positional 용)

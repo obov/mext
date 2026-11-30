@@ -16,6 +16,7 @@ export type {
   TaskOptions,
   UrlRequest,
 } from "./command.ts"
+export type { Icon } from "./icons.ts"
 export { audio, image, isContent, isContentResult, resourceLink, splitResult, withContent } from "./content.ts"
 export type {
   AudioContent,
@@ -193,7 +194,7 @@ export { collectSkills, parseFrontmatter, skillFrontmatterProblems, unknownComma
 export type { FrontmatterValue, SkillCollection, SkillEntry, SkillWarning } from "./skills.ts"
 export { mcpConfigProblems, pluginManifestProblems, pluginPathProblem } from "./targets/agent-plugins.ts"
 export { openAiTarget, TARGETS, TargetUsageError } from "./targets/openai.ts"
-export type { TargetBundle, TargetInput, TargetName, TargetWarning } from "./targets/openai.ts"
+export type { BundleKind, TargetBundle, TargetInput, TargetName, TargetWarning } from "./targets/openai.ts"
 export { bundleUi, bundleUiViews, htmlExternals, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
 export type { SourceUiViewsOptions, UiBundle, UiViewSet } from "./ui-bundle.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"

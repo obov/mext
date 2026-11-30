@@ -1,5 +1,6 @@
 # 검증 (재사용): ci.yml (PR · 작업 브랜치 push) · release.yml (main push, release-please 전) 이 같은 job 을 부른다.
 # Node 최소 (22.18) · 24 · 최신 안정 major (26) = npm ci → build → check. Bun = test:bun. smoke = gnam verify · npm pack 설치 smoke · publish --dry-run
+# Actions 사용량: job 마다 timeout-minutes (실측 job 전체 5~6분, 멈춘 실행이 시간을 다 쓰지 않게 15). 캐시 없음 (setup-node cache 미사용 · setup-bun no-cache)
 name: verify
 
 on:
@@ -12,6 +13,7 @@ jobs:
   node:
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +28,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+          no-cache: true # 실행 파일 캐시 = Actions storage 사용
       - run: npm ci
       # 예제 테스트의 로컬 bin (.mext/bin.js) 이 node_modules/@obov/mext/dist 를 import 한다. 새 checkout 에는 dist 가 없다
       - run: npm run build
@@ -34,6 +37,7 @@ jobs:
   bun:
     name: bun
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,6 +46,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+          no-cache: true
       - run: npm ci
       - run: npm run build
       - run: npm run test:bun
@@ -50,6 +55,7 @@ jobs:
   apps:
     name: mcp apps (inspector)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -87,8 +93,8 @@ jobs:
             server=(-- node --conditions=src ../../packages/mext/src/cli/bin.ts "$mode" --stdio)
             inspector --advertise-apps --method tools/call --tool-name todos.list --app-info "${server[@]}"
             inspector --advertise-apps --method tools/list --app-info "${server[@]}" > "apps-$mode.ndjson"
-            jq -e -s 'map(select(.hasApp) | .toolName) == ["todos.add", "todos.clear-done", "todos.list"]' "apps-$mode.ndjson"
-            jq -e -s 'map(select(.hasApp) | .resourceUri) == ["ui://todo/todos.add", "ui://todo/todos.clear-done", "ui://todo/todos.list"]' "apps-$mode.ndjson"
+            jq -e -s 'map(select(.hasApp) | .toolName) == ["todos.add", "todos.clear-done", "todos.import", "todos.list"]' "apps-$mode.ndjson"
+            jq -e -s 'map(select(.hasApp) | .resourceUri) == ["ui://todo/todos.add", "ui://todo/todos.clear-done", "ui://todo/todos.import", "ui://todo/todos.list"]' "apps-$mode.ndjson"
             # 화면 전용 도구 = 목록에 있고 화면 없음
             jq -e -s '[.[] | select(.toolName == "todos.toggle" or .toolName == "todos.remove") | .hasApp] == [false, false]' "apps-$mode.ndjson"
             code=0
@@ -99,6 +105,7 @@ jobs:
   package:
     name: package smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:

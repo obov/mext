@@ -150,6 +150,8 @@ extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", 
 실행        화면의 호출도 같은 invoke (expose · scopes · authorize · 승인 · 감사). 승인은 도메인 상태로 (specs/apps.md §8)
 entrypoints _meta["openai/ui"].entrypoints (ChatGPT). MCP Apps draft 키 _meta.ui.entrypoints 는 사양이 되면 출력. 직접 연 호출도 authorize 그대로 (specs/apps.md §5.1)
             ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고). file = resourceUri 자원 요청은 ChatGPT 가 처리 (서버 handler 없음)
+            표시 = defineCommand title · icons 필수 (사이드바 이름 · 아이콘). 없음 = --target openai 빌드 오류, mext dev · build = 경고
+            서버 아이콘 = mext.config.ts mcp.icons (specs/extensions.md §3.3 "entrypoint 표시")
 점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
             mext inspect ui Host 탭 = openai/deepLink 주입 · file entrypoint 는 "Open a file" (로컬 파일 → FileInput, host-resource:// 요청은 inspector 가 응답)
 ```
@@ -168,6 +170,8 @@ plugin: {
 
 ```text
 mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · skills/ (프로젝트 skills/ 복사) · .app.json · 자산
+  --bundle upload [--archive]  ChatGPT Upload plugin 용: .app.json (plugin_ 접두 뗌) · mcp.json 없음 · 업로드 규칙 검사 (+ .zip)
+  --bundle local   ChatGPT Desktop 개인 marketplace 용: mcp.json (type · url 만) · .app.json 없음 · 이름 <name>-local + marketplace 파일 (홈에 쓰지 않음)
 검사         Agent Plugins 스키마 사본 (INVALID_PLUGIN) · Agent Skills frontmatter (INVALID_SKILL) · Skill 본문의 없는 명령어 ID (경고)
 mext test --target openai   산출물 (메모리) · 서버 점검 · 모의 호스트 (entrypoint {} · file FileInput, 실서버 경로 · 감사) ·
              codex (임시 CODEX_HOME, 없으면 skip) · 수동 체크리스트. exit 0 · 1 (fail) · 2 (사용법)

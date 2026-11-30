@@ -34,6 +34,7 @@ import { installCompletionHandler, installPromptHandlers } from "./prompts.ts"
 import { installResourceHandlers, RESOURCE_READ_CACHE } from "./resources.ts"
 import { installSubscriptions, resourceUpdatedFn } from "./subscriptions.ts"
 import type { MextState } from "../state.ts"
+import type { Icon } from "../icons.ts"
 import { createTaskRuntime, declaresTasks, hasTaskCommands, installTaskHandlers, type TaskRuntime, type TaskTiming } from "./tasks.ts"
 
 type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof McpServer>[1]>["capabilities"]>
@@ -68,6 +69,8 @@ export interface McpCoreOptions {
   capabilities?: McpCapabilities
   /** serverInfo.version. 기본 mext 버전 */
   version?: string
+  /** serverInfo.icons (mext.config.ts mcp.icons, 인라인 값). 2025 = initialize serverInfo, 2026-07-28 = 결과 _meta serverInfo */
+  icons?: readonly Icon[]
   /**
    * 요청 주체. 기본 = HTTP transport 가 authInfo 로 넘긴 principal, 없으면 ANONYMOUS.
    * stdio = localPrincipal()
@@ -146,7 +149,7 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
   // UI 자원 read = 빌드 결과 하나뿐 (specs/apps.md §4). 범위 = tools/list 와 같은 판정, mext dev = ttlMs 0
   const uiReadCache = { ttlMs: views?.ttlMs ?? UI_READ_TTL_MS, cacheScope: toolsListCache.cacheScope }
   const getApp = memoizeApp(options.app)
-  const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION }
+  const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION, ...(options.icons !== undefined && options.icons.length > 0 ? { icons: options.icons.map((i) => ({ ...i })) } : {}) }
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
   const experimental = options.capabilities?.experimental
   const resourceUpdated = resourceUpdatedFn(options.state)
@@ -221,8 +224,9 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
       server.registerTool(
         tool.name,
         {
-          title: tool.annotations.title,
+          title: tool.title ?? tool.annotations.title,
           description: tool.description,
+          ...(tool.icons !== undefined ? { icons: tool.icons.map((i) => ({ ...i })) } : {}),
           inputSchema: passthroughSchema(tool.inputSchema),
           // 반환값 검증은 invoke (output safeParse, 실패 = EXECUTION_ERROR). SDK 검증은 통과시킨다
           ...(tool.outputSchema ? { outputSchema: passthroughSchema(tool.outputSchema) } : {}),

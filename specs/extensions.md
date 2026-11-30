@@ -95,6 +95,7 @@ keywords          선택. 문자열 배열
 extensions        선택. scope plugin 기능 (§3). 규칙은 §2.1 과 같다 (모르는 namespace · key · 스키마 실패 = 설정 오류)
 mcp               선택. { url } = 이 서버의 공개 MCP 엔드포인트. https (loopback 만 http) → mcp.json 서버 1개 (§5)
                   없음 = mcp.json 없음 (ChatGPT 는 apps 의 등록 매핑으로 서버에 연결한다)
+                  headers · 인증 설정 = 받지 않는다 (§5 mcp.json "인증 표기"). 묶음 = 설치하는 모든 사람에게 같은 값이 가는 파일
 금지 키           plugin.json 최상위가 아닌 OpenAI · Codex 키 (interface · apps · skills · mcpServers · hooks · onboardingSkill) = 설정 오류
                   "plugin.<키> belongs under plugin.extensions[\"com.openai\"]" (.codex-plugin 형식에서 옮기는 실수)
 그 외 키          설정 오류 (닫힌 목록)
@@ -177,6 +178,34 @@ com.openai/apps             plugin    vendor     com.openai: extensions["com.ope
                                                  + .app.json { apps }                                      "MCP server reference errors"
 ```
 
+entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
+
+```text
+근거              OpenAI 원문 (openai/mcp-extensions docs/spec.md "Titles" · "Entrypoint Icons", 2026-11-30 재확인): entrypoint 전용 이름 · 아이콘 필드 없음.
+                  제목 = 도구 title → annotations.title → name. 아이콘 = 도구 icons → 서버 아이콘 (serverInfo.icons, local) · 등록 앱 로고 (hosted) → 기본 아이콘
+판단              기본값에 기대지 않게 명시를 강제한다. 사이드바 · 대화 탭 · 파일 열기 메뉴 = 사용자가 직접 고르는 자리라 이름 · 아이콘이 제품 표시다
+                  (2026-11-30 실측: title 없는 todos.list 가 메뉴에 "todos.list" 로 표시). 기본값으로 떨어진 결과는 ChatGPT 에서만 보이므로 빌드에서 막는다
+                  오류 = 묶음 (--target openai) 만: target 없는 mext build · mext dev 는 ChatGPT 용 묶음이 아니어서 경고
+title             defineCommand title (specs/mext.md §4). 없음 (도구 title 이 이름과 같음) = 아래 표 "title"
+icons             defineCommand icons. 없음 = "icons"
+형식              mimeType (선언 · data: URI · 상대 경로 확장자 · URL 확장자) ∈ image/png · image/svg+xml · image/webp. 밖 = "형식", 알 수 없음 = "mimeType"
+sizes             아이콘마다 sizes (svg = ["any"]). 없음 = "sizes"
+theme             모든 아이콘이 theme (light · dark) 을 가짐 = "theme". 호스트가 theme 을 보지 않을 수 있다
+                  (2026-12-01 실측: ChatGPT Desktop 다크 모드 사이드바가 light 아이콘을 표시). 권장 = theme 없는 아이콘 하나 (배경 있는 타일형)
+                  theme 의미 = MCP Icon.theme 원문: light = 밝은 배경용, dark = 어두운 배경용, 없음 = 모든 배경
+대비              svg 아이콘의 칠 · 선 색 (fill · stroke · stop-color 속성 · style 의 #rgb · #rrggbb · white · black) 중
+                  대상 배경과 대비 3:1 이상 (WCAG 비텍스트) 인 색이 없음 = "대비". 대상 배경 = theme light → #ffffff, dark → #181818
+                  (ChatGPT 사이드바 근사값), 없음 → 둘 다. 색을 읽을 수 없음 (raster · URL · currentColor · 색 속성 없음) = 판정 없음
+서버 아이콘       entrypoint 가 하나라도 있으면 mext.config.ts mcp.icons. 없음 = "서버" (도구 icons 가 우선이라 경고)
+
+위치                         title · icons · 형식       mimeType · sizes · 서버     theme · 대비
+mext build --target openai   INVALID_EXTENSION          경고 PLUGIN_TARGET          -
+mext test --target openai    단계 1 fail · 단계 2 fail   단계 1 · 2 warn             단계 2 info
+mext build · mext dev        경고                       -                           -
+단계 2 = 실서버 tools/list 의 도구 title · annotations.title · icons, server/discover serverInfo.icons 로 같은 판정
+수동 체크리스트   entrypoint 도구마다 "<도구>: sidebar · tab · file menu show \"<title>\" with icon <mimeType sizes theme>" (실제 값)
+```
+
 com.openai/interface 선언 값.
 
 ```text
@@ -189,15 +218,24 @@ category          Productivity · Creativity · Developer Tools · Business & Op
                   Education & Research · Security · Finance · Healthcare · Travel · Entertainment · Other
 그 외 키          INVALID (닫힌 목록. 새 키 = mext 업데이트 또는 features)
 길이 한도         검사하지 않는다 (업로드 · 디렉터리 제출 한도가 다르다: displayName 80 · 30). mext test 수동 체크리스트에 적는다
+로고 파일         경로 필드 파일 = 디렉터리 이미지 규칙 (submission-errors "Image errors"). 위반 = INVALID_PLUGIN (--target openai · mext test 단계 1)
+                  확장자 .png · .jpg · .jpeg · .webp · .svg, 5 MiB 이하
+                  raster = 내용 형식 (PNG · JPEG · WebP 머리) 이 확장자와 같음 · 정사각형 · 48×48 이상 · 4096×4096 이하
+                  svg = UTF-8 · 루트 요소 <svg> · 숫자 viewBox 또는 숫자 width · height (단위 · % 없음) · 양수 · 정사각형 · 48 이상
+                  XML 정합성 전체는 보지 않는다 (루트 요소까지)
+로고 없음         interface.logo · composerIcon 중 없는 것 = 경고 PLUGIN_TARGET. 없으면 플러그인 목록 · 입력창에 기본 아이콘
+                  (2026-12-01 실측: 로컬 설치 "Todo (local)" 목록 아이콘 = 기본). 공개 제출은 둘 다 필수 (plugin_logo_path_missing)
 ```
 
 com.openai/apps 선언 값 = `.app.json` 의 apps 그대로: `{ <별칭>: { id, required?, optional? } }`.
 
 ```text
 별칭              문자열 키 1개 이상
-id                비어 있지 않은 문자열. mext 는 접두를 바꾸지 않는다
-                  문서 차이: 검사기 = asdk_app_ · connector_ · templated_apps_ 접두, 로컬 시험 안내 = 브라우저 URL 의 plugin_asdk_app… 그대로.
-                  plugin_ 로 시작하는 id = 빌드 경고 (어느 쪽이 맞는지 원문 미확인, mext test 수동 체크리스트 항목)
+id                비어 있지 않은 문자열. plugin_ 접두 = 떼고 쓴다 (plugin_asdk_app_X → asdk_app_X) + 빌드 경고 (알림)
+                  근거: ChatGPT 는 Add custom MCP server 로 만든 연결을 브라우저 URL 에 plugin_asdk_app… 로 보여 주지만 (로컬 시험 안내 원문),
+                  검사기 원문 = asdk_app_ · connector_ · templated_apps_ 접두 (submission-errors app_id_format), ChatGPT 가 설치한 묶음 캐시의
+                  .app.json 저장값 = asdk_app_… (2026-12-01 실측, ~/.codex/plugins/cache/created-by-me-remote/<plugin>/<version>/.app.json)
+형식              접두를 뗀 id 가 ^(asdk_app_|connector_|templated_apps_)[A-Za-z0-9][A-Za-z0-9_-]*$ 아님 = 경고 PLUGIN_TARGET (--bundle upload = INVALID_PLUGIN)
 required · optional  선택 boolean
 ```
 
@@ -286,12 +324,43 @@ skills            target 공통 계층 (§5.1). extensions["com.openai"] 에 넣
 build 출력        한 줄 "Plugin (openai): .mext/targets/openai/ (<name>@<version>, <n> skills[, mcp.json][, .app.json])"
 ```
 
+묶음 종류 (`--bundle`). ChatGPT 가 서버에 붙는 길이 둘이라 묶음을 나눈다 (2026-11-30 · 12-01 실측).
+같은 서버를 .app.json (등록 연결) 과 mcp.json (묶은 서버) 으로 함께 넣으면 두 번 연결될 수 있다.
+
+```text
+명령              mext build --target openai [--bundle upload | --bundle local] [--archive]
+                  --bundle · --archive 는 --target openai 와만. --archive 는 --bundle upload 와만. 그 외 = 사용법 오류 (exit 2)
+기본 (없음)       선언 그대로 (지금 동작). .app.json 과 mcp.json 이 함께 = 경고 PLUGIN_TARGET ("--bundle upload · --bundle local")
+upload            ChatGPT Plugins > Upload plugin (개인 · 작업공간 업로드) 용. .mext/targets/openai-upload/
+                  .app.json 있음 (apps 선언 시) · mcp.json 없음 (plugin.mcp 무시: 업로드 묶음의 MCP 설정 = 승인된 조직만, mcp_configuration_excluded)
+                  apps 없음 = skills 만 묶음 (경고 없음). skills 0개 = INVALID_PLUGIN (archive_plugin_files_missing)
+                  apps id 형식 위반 = INVALID_PLUGIN (§3.3 com.openai/apps)
+                  --archive = .mext/targets/openai-upload.zip (ZIP 루트 = plugin 루트, 점 파일 포함)
+local             개인 marketplace (ChatGPT Desktop 로컬 설치) 시험용. .mext/targets/openai-local/
+                  mcp.json 있음 (plugin.mcp 필수, 없음 = INVALID_PLUGIN) · .app.json 없음 (apps 선언 무시)
+                  이름 = <plugin.name>-local (업로드한 같은 이름 plugin 과 설치 · 캐시 · 설정 키가 겹치지 않게), interface.displayName = "<값> (local)"
+                  + .mext/targets/openai-local.marketplace.json = 개인 marketplace 파일 (name mext-local, 항목 1개:
+                    source { source: local, path: ./.codex/plugins/<이름> } · policy AVAILABLE · ON_INSTALL · category = interface.category ?? Productivity)
+                  홈 (~/.codex · ~/.agents) 에 쓰지 않는다. build 출력 = 설치 명령 안내 (복사 · marketplace 병합 · Desktop 재시작)
+업로드 규칙 (F3)  submission-errors "ZIP structure and limit errors" · "Plugin root errors" 사본. --bundle upload 에서 검사, 위반 = INVALID_PLUGIN
+                  항목 5,000 이하 · 항목 100 MiB 이하 · 풀었을 때 512 MiB 이하 · 경로 20 단 이하 · 앞뒤 공백 없음 ·
+                  대소문자 · 유니코드 정규화 (NFC) 후 중복 없음. 압축 100 MB 이하 = --archive 에서
+ZIP 형식          항목 = 파일만 (경로 순), deflate (작아질 때) · 아니면 저장, 시각 1980-01-01 고정, UTF-8 이름. 같은 입력 = 같은 바이트
+포털 제출         공개 디렉터리 포털 (Skills only ZIP · With MCP) 묶음 = 다른 규칙 (app_configuration_excluded: ZIP 에 apps 금지). §9 후속
+```
+
 검사 (T1). 산출물을 쓰기 전에 하고, 위반 = 빌드 오류 `INVALID_PLUGIN` (설정 실수 · 생성기 버그를 모두 막는다).
 
 ```text
 plugin.json       Agent Plugins 1.0 plugin.schema.json: 최상위 키 = $schema name version description author homepage repository license keywords extensions (닫힌 목록)
                   $schema = https://agent-plugins.org/schemas/1.0.0/plugin.schema.json · name 패턴 · author 키 (name · email · url) · 타입 · extensions 값 = 객체
 mcp.json          Agent Plugins 1.0 mcp.schema.json: { $schema, mcpServers } · 서버 = streamable-http { type, url, headers? } (닫힌 키)
+인증 표기         mext 가 만드는 서버 = { type, url } 만. extensions (OpenAI 문서의 extensions["com.openai"].auth) 를 내지 않는다
+                  문서 · 파서 불일치: OpenAI 문서 (plugins/build/plugins "Configure MCP authentication") = 서버마다 extensions["com.openai"].auth
+                  (none · oauth · mixed · api_key). Codex 0.171 (ChatGPT Desktop 로컬 설치) = mcp.json 해석 실패
+                  "unknown field `extensions`, expected `url` or `headers`" → 서버를 붙이지 않는다 (2026-12-01 실측, ~/.codex/logs_2.sqlite)
+                  인증 없음 = auth 블록 없음. Codex 는 OAuth 메타데이터 (/.well-known/oauth-protected-resource …) 를 직접 찾고, 404 면 인증 없이 initialize
+                  (같은 실측). OAuth 서버가 인증 설정 없이 같은 발견으로 붙는지 = 미측정 (§9 포털 제출 묶음)
 금지 키           plugin.json 최상위의 interface · apps · skills · mcpServers · hooks (.codex-plugin 형식) = 오류 (위 닫힌 목록 검사와 별도 메시지)
 경로              plugin 루트 기준 상대 경로 = "./" 시작 · 루트 안 (Agent Plugins §4.1). emit 파일 · extensions 안 경로 값
 스키마 원본       mext 가 사본 규칙을 코드로 가진다 (실행 중 내려받지 않는다. Agent Plugins §5.2 와 같은 원칙)
@@ -336,7 +405,8 @@ license · allowed-tools   선택. 문자열
                   4. codex (선택): PATH 에 codex 가 있으면 임시 CODEX_HOME · 임시 marketplace (.agents/plugins/marketplace.json + plugins/<name>)
                      로 codex plugin marketplace add <root> · list 를 실행해 인식 여부 확인. 사용자 codex 설정을 바꾸지 않는다.
                      없음 · --no-codex = skip 표시
-                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 · 제출 길이 한도 · apps id 형식 ·
+                     entrypoint 표시 (title · icons · serverInfo.icons) = §3.3 "entrypoint 표시" 판정
+                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 (실제 title · 아이콘) · 제출 길이 한도 · apps id 형식 ·
                      onboarding Setup 실행 · 표시 방식). file entrypoint = ChatGPT Desktop 전용 (Web · iOS · Android 미지원) 표기
 결과              단계마다 pass · fail · skip · 항목 줄. exit 0 = fail 없음 · 1 = fail 있음 · 2 = 사용법 오류
                   모의 호스트 호출의 거부 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) = fail 아님, 결과 그대로 표시 (서버가 정한 경계)
@@ -377,4 +447,8 @@ claude target          Agent Plugins 포터블 묶음 + Claude 전용 extensions
 structured settings    OpenAI 확장 중 서버 handler 가 필요한 것 (structured settings · extended forms). 사용자 판단 대기 (다음 단계)
 file path _meta        file entrypoint 화면발 호출의 _meta["openai/resource"].path 를 handler 가 읽는 API
 hooks                  com.openai plugin 기능. hooks 플러그인은 공개 디렉터리 대상 아님 (OpenAI 문서)
+포털 제출 묶음         공개 디렉터리 포털 (With MCP = 원격 서버 + 인증 설정, Skills only ZIP = apps 금지). mcp.json 인증 표기 (§5) 를
+                       실제 해석기 기준으로 다시 정한 뒤 (Codex 가 extensions 를 받는 버전 · OAuth 서버의 발견 동작 실측)
+plugin.mcp.headers     mcp.json 서버 headers (Codex 가 받는 키). 정적 값이 모든 설치자에게 가므로 비밀 값 금지 규칙과 함께
+                       (지금 = 받지 않는다. 쓰임새가 생기면)
 ```

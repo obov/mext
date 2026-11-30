@@ -12,6 +12,7 @@ import {
 import type { Principal } from "./principal.ts"
 import type { CommandExtensions } from "./features.ts"
 import type { CommandUi } from "./ui.ts"
+import { copyIcons, iconsProblem, type Icon } from "./icons.ts"
 
 /**
  * 도입 프로젝트가 declaration merging 으로 채우는 ctx.app 타입.
@@ -92,6 +93,10 @@ export interface CommandAudit<I extends InputSchema = InputSchema> {
 export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType = z.ZodType> {
   /** 필수. help · MCP 설명의 원본 */
   description: string
+  /** 선택. 사람이 읽는 이름 (spec §4). MCP 명령어별 도구의 title · annotations.title (§12.2). 없음 = 명령어 ID */
+  title?: string
+  /** 선택. 아이콘 (MCP Icon, spec §4 아이콘). src = https URL · data: URI · 이 파일 기준 상대 경로 (data: URI 로 인라인) */
+  icons?: readonly Icon[]
   /** 필수. 최상위 z.object */
   input: I
   /** 선택. MCP outputSchema 의 원본 (tools: "command"). 있으면 모든 어댑터가 반환값을 검증 (실패 = EXECUTION_ERROR) */
@@ -169,6 +174,10 @@ export const COMMAND: unique symbol = Symbol.for("@obov/mext/command") as never
 export interface Command<I extends InputSchema = InputSchema, R = unknown, O extends z.ZodType = z.ZodType> {
   readonly [COMMAND]: true
   readonly description: string
+  /** 사람이 읽는 이름. 없음 = 명령어 ID */
+  readonly title?: string
+  /** 선언 그대로의 아이콘 (상대 경로 포함). 인라인 값 = Registry (RegisteredCommand.icons) */
+  readonly icons?: readonly Icon[]
   readonly input: I
   readonly output: O | undefined
   readonly readOnly: boolean
@@ -216,6 +225,13 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
   if (typeof d.execute !== "function") {
     throw new TypeError("defineCommand: execute must be a function")
   }
+  if (d.title !== undefined && (typeof d.title !== "string" || d.title.trim() === "")) {
+    throw new TypeError("defineCommand: title must be a non-empty string")
+  }
+  if (d.icons !== undefined) {
+    const problem = iconsProblem(d.icons, "icons")
+    if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
+  }
   const shapeKeys = Object.keys(d.input.shape)
   for (const key of d.positional ?? []) {
     if (!shapeKeys.includes(key)) {
@@ -262,6 +278,8 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
   return Object.freeze({
     [COMMAND]: true as const,
     description: d.description,
+    ...(d.title !== undefined ? { title: d.title } : {}),
+    ...(d.icons !== undefined ? { icons: copyIcons(d.icons) } : {}),
     input: d.input,
     output: d.output,
     readOnly: d.readOnly === true,
