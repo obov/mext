@@ -251,6 +251,9 @@ ChatGPT     커넥터가 도구 목록을 다시 읽어야 entrypoint 가 보인
 
 ```sh
 npx mext build --target openai   # Plugin (openai): .mext/targets/openai/ (todo@0.1.0, 1 skill, mcp.json)
+npm run dev                      # 다른 터미널
+export TODO_HOST_TOKEN=demo-host-token
+npx mext test --target openai    # 산출물 · 서버 점검 · todos.list global · thread 모의 열기 (감사 success) · codex · 체크리스트
 ```
 
 ```text

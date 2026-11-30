@@ -1,0 +1,422 @@
+import { spawn } from "node:child_process"
+import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { delimiter, dirname, join } from "node:path"
+import type { AuditEvent } from "../audit.ts"
+import { featureCatalog } from "../catalog.ts"
+import { loadConfig, resolveCommandsDir, type MextConfig } from "../config.ts"
+import { MextBuildError } from "../errors.ts"
+import type { Feature, MockHostAction } from "../features.ts"
+import { readViewResource, UI_EXTENSIONS, type ViewResource } from "../inspect/app.ts"
+import { resolveAudit } from "../inspect/audit.ts"
+import { createInspector, InspectUsageError, resolveTarget, type CallRecord, type Inspector } from "../inspect/inspector.ts"
+import { loadProfiles, ProfileFileError } from "../inspect/profiles.ts"
+import { isRecord, type RemoteTool } from "../remote/client.ts"
+import type { Registry } from "../registry.ts"
+import { loadRegistry } from "../scan.ts"
+import { assertTarget, openAiTarget, TargetUsageError, TARGETS, type TargetBundle } from "../targets/openai.ts"
+import { table } from "./help.ts"
+import type { CliIo } from "./io.ts"
+import { EXIT, formatJson } from "./output.ts"
+
+export const TEST_PROG = "mext test"
+
+/**
+ * mext test --target openai (specs/extensions.md §6): 산출물 (메모리) · 서버 점검 · 모의 호스트 · codex (선택) · 수동 체크리스트.
+ * exit 0 = fail 없음 · 1 = fail 있음 · 2 = 사용법 오류. checks 경고 · 거부 = fail 아님
+ */
+
+export type StepStatus = "pass" | "warn" | "fail" | "skip" | "manual"
+export type ItemStatus = "pass" | "warn" | "fail" | "info" | "todo"
+
+export interface TestItem {
+  status: ItemStatus
+  message: string
+  /** 도구 이름 (서버 점검 · 모의 호스트) */
+  tool?: string
+  /** 모의 호스트 호출: 결과 code (ok = 없음) · trace ID · 감사 outcome */
+  code?: string
+  traceId?: string
+  audit?: string
+}
+
+export interface TestStep {
+  name: "artifacts" | "server" | "mock-host" | "codex" | "manual"
+  status: StepStatus
+  items: TestItem[]
+}
+
+export interface TestReport {
+  target: string
+  url?: string
+  profile?: string
+  ok: boolean
+  steps: TestStep[]
+}
+
+/** 서버가 정한 경계 (거부) = fail 아님 (specs/extensions.md §6) */
+const REJECTIONS = new Set(["UNAUTHENTICATED", "PERMISSION_DENIED", "APPROVAL_REQUIRED", "INPUT_UNAVAILABLE", "INPUT_DECLINED"])
+/** 호스트가 부르는 모양을 서버가 받지 못함 · 실행 실패 = fail. 그 외 선언 오류 (도메인 오류) = warn */
+const FAILURES = new Set(["INVALID_ARGUMENT", "UNKNOWN_COMMAND", "EXECUTION_ERROR", "CLIENT_ERROR", "PROFILE_UNAVAILABLE", "CANCELLED"])
+const AUDIT_WAIT_MS = 2_000
+const CODEX_TIMEOUT_MS = 60_000
+/** 임시 marketplace 이름 (사용자 codex 설정과 무관한 임시 CODEX_HOME 안) */
+export const CODEX_MARKETPLACE = "mext-test"
+
+class UsageError extends Error {}
+
+interface Flags {
+  target?: string
+  url?: string
+  as?: string
+  profiles?: string
+  json: boolean
+  codex: boolean
+}
+
+export async function testCommand(argv: readonly string[], io: CliIo): Promise<number> {
+  let flags: Flags
+  try {
+    flags = parseFlags(argv)
+  } catch (error) {
+    if (error instanceof HelpRequested) {
+      io.stdout.write(testHelp())
+      return EXIT.ok
+    }
+    io.stderr.write(`error: ${(error as Error).message}\nRun "${TEST_PROG} --help" for usage.\n`)
+    return EXIT.usage
+  }
+  try {
+    const report = await runTest(flags, io)
+    io.stdout.write(flags.json ? formatJson(report) : formatReport(report))
+    return report.ok ? EXIT.ok : EXIT.error
+  } catch (error) {
+    if (error instanceof UsageError || error instanceof TargetUsageError || error instanceof InspectUsageError || error instanceof ProfileFileError) {
+      io.stderr.write(`error: ${error.message}\n`)
+      return EXIT.usage
+    }
+    throw error
+  }
+}
+
+class HelpRequested extends Error {}
+
+function parseFlags(argv: readonly string[]): Flags {
+  const flags: Flags = { json: false, codex: true }
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i]!
+    if (tok === "--help" || tok === "-h") throw new HelpRequested()
+    if (tok === "--json") flags.json = true
+    else if (tok === "--no-codex") flags.codex = false
+    else if (/^--(target|url|as|profiles)(=|$)/.test(tok)) {
+      const eq = tok.indexOf("=")
+      const name = tok.slice(2, eq < 0 ? undefined : eq) as "target" | "url" | "as" | "profiles"
+      const value = eq < 0 ? argv[++i] : tok.slice(eq + 1)
+      if (value === undefined || value === "" || (eq < 0 && value.startsWith("--"))) throw new UsageError(`--${name} requires a value`)
+      if (flags[name] !== undefined) throw new UsageError(`--${name} given twice`)
+      flags[name] = value
+    } else throw new UsageError(`unexpected argument "${tok}"`)
+  }
+  if (flags.target === undefined) throw new UsageError(`--target is required (${TARGETS.join(", ")})`)
+  if (flags.as?.includes(",")) throw new UsageError("--as takes one profile")
+  return flags
+}
+
+async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
+  const config = await loadConfig(io.cwd)
+  assertTarget(flags.target!, config.plugin)
+  const profiles = loadProfiles(io.cwd, { ...(flags.profiles !== undefined ? { file: flags.profiles } : {}), env: io.env })
+  const target = resolveTarget({ ...(flags.url !== undefined ? { url: flags.url } : {}), env: io.env, cwd: io.cwd })
+  const audit = resolveAudit(target, io.cwd)
+  const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit.available ? { audit: audit.source } : {}) })
+  const catalog = featureCatalog(config.features ?? [])
+  try {
+    const profile = inspector.profile(flags.as).name
+    const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, target.url)
+    const { step: server, tools, resources } = await serverStep(inspector, profile, catalog)
+    const mock = tools ? await mockHostStep(inspector, profile, catalog, tools, resources) : skipped("mock-host", "server checks could not list tools")
+    const codex = !flags.codex
+      ? skipped("codex", "--no-codex")
+      : bundle === undefined
+        ? skipped("codex", "artifacts failed")
+        : await codexStep(bundle, io.env)
+    const steps = [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources)]
+    return { target: flags.target!, url: target.url, profile, ok: steps.every((s) => s.status !== "fail"), steps }
+  } finally {
+    inspector.close()
+  }
+}
+
+/* 1. 산출물 */
+
+async function artifactStep(cwd: string, config: MextConfig, catalog: ReadonlyMap<string, Feature>, url: string): Promise<{ step: TestStep; bundle?: TargetBundle }> {
+  const items: TestItem[] = []
+  let registry: Registry | undefined
+  try {
+    registry = await loadRegistry(resolveCommandsDir(cwd, config), { features: config.features })
+  } catch (error) {
+    if (!(error instanceof MextBuildError)) throw error
+    for (const issue of error.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.id ? `${issue.id}: ` : ""}${issue.message}` })
+    return { step: { name: "artifacts", status: "fail", items } }
+  }
+  const bundle = openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry })
+  for (const issue of bundle.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.message}` })
+  for (const warning of bundle.warnings) items.push({ status: "warn", message: `${warning.code}: ${warning.message}` })
+  if (bundle.issues.length > 0) return { step: { name: "artifacts", status: "fail", items } }
+  const files = [...bundle.files.keys()]
+  items.unshift({ status: "pass", message: `${bundle.name}${bundle.version !== undefined ? `@${bundle.version}` : ""}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.join(" · ")})` })
+  // mcp.json 의 서버 = 시험 대상과 다를 수 있다 (배포 주소 · 터널). 표시만
+  if (config.plugin?.mcp && config.plugin.mcp.url !== url) items.push({ status: "info", message: `mcp.json url ${config.plugin.mcp.url} (testing ${url})` })
+  return { step: { name: "artifacts", status: statusOf(items), items }, bundle }
+}
+
+/* 2. 서버 점검 */
+
+async function serverStep(
+  inspector: Inspector,
+  profile: string,
+  catalog: ReadonlyMap<string, Feature>,
+): Promise<{ step: TestStep; tools?: RemoteTool[]; resources: Map<string, ViewResource> }> {
+  const resources = new Map<string, ViewResource>()
+  let tools: RemoteTool[]
+  try {
+    tools = await inspector.apps(profile).tools()
+  } catch (error) {
+    return { step: { name: "server", status: "fail", items: [{ status: "fail", message: `tools/list failed: ${error instanceof Error ? error.message : String(error)}` }] }, resources }
+  }
+  const items: TestItem[] = []
+  for (const tool of tools) {
+    const ui = isRecord(tool._meta?.ui) ? tool._meta.ui : undefined
+    let resource: ViewResource | undefined
+    if (ui?.resourceUri !== undefined) {
+      resource = await readViewResource(inspector.apps(profile), ui.resourceUri)
+      resources.set(tool.name, resource)
+      for (const e of resource.errors) items.push({ status: "fail", tool: tool.name, message: e })
+    }
+    for (const feature of catalog.values()) {
+      const warnings = feature.checks?.(tool, { client: { extensions: UI_EXTENSIONS }, ...(resource?.item ? { resource: resource.item } : {}) }) ?? []
+      for (const w of warnings) items.push({ status: "warn", tool: tool.name, message: `${feature.id}: ${w}` })
+    }
+    const outputs = featureKeys(tool, resource)
+    if (outputs.length > 0 && !items.some((i) => i.tool === tool.name)) items.push({ status: "pass", tool: tool.name, message: `checked ${outputs.join(" · ")}` })
+  }
+  items.unshift({ status: "info", message: `${tools.length} tool${tools.length === 1 ? "" : "s"} listed with MCP Apps declared` })
+  return { step: { name: "server", status: statusOf(items), items }, tools, resources }
+}
+
+/** 표시용: 도구 · UI 자원 _meta 의 mext · MCP Apps 밖 키 (기능 출력. 예 tool _meta["openai/ui"] · resource _meta["openai/ui"]) */
+function featureKeys(tool: RemoteTool, resource: ViewResource | undefined): string[] {
+  const own = (meta: unknown, where: string): string[] =>
+    isRecord(meta) ? Object.keys(meta).filter((k) => k !== "ui" && !k.startsWith("dev.mext/")).map((k) => `${where} _meta["${k}"]`) : []
+  return [...own(tool._meta, "tool"), ...own(resource?.item?._meta, "resource")]
+}
+
+/* 3. 모의 호스트 */
+
+async function mockHostStep(
+  inspector: Inspector,
+  profile: string,
+  catalog: ReadonlyMap<string, Feature>,
+  tools: readonly RemoteTool[],
+  resources: ReadonlyMap<string, ViewResource>,
+): Promise<TestStep> {
+  const items: TestItem[] = []
+  for (const tool of tools) {
+    for (const feature of catalog.values()) {
+      for (const action of feature.mockHost?.(tool) ?? []) items.push(await runAction(inspector, profile, tool, action, resources.get(tool.name)))
+    }
+  }
+  if (items.length === 0) return skipped("mock-host", "no tool has a feature with host actions")
+  return { name: "mock-host", status: statusOf(items), items }
+}
+
+async function runAction(inspector: Inspector, profile: string, tool: RemoteTool, action: MockHostAction, resource: ViewResource | undefined): Promise<TestItem> {
+  if (action.kind === "hostContext") return { status: "info", tool: tool.name, message: `${action.label}: hostContext ${JSON.stringify(action.context)}` }
+  const record = await inspector.call(tool.name, action.arguments, { profile, exact: true })
+  const audit = inspector.auditConnected ? await auditOutcome(inspector, record) : undefined
+  const view = resource?.content ? `, view ${String(resource.content.mimeType)}` : ""
+  const base = { tool: tool.name, traceId: record.traceId, ...(audit !== undefined ? { audit } : {}) }
+  const auditText = audit !== undefined ? `, audit ${audit}` : ""
+  if (record.ok) return { status: "pass", ...base, message: `${action.label}: ok${view}${auditText}` }
+  const code = record.error?.code ?? "ERROR"
+  const reason = typeof record.error?.reason === "string" ? ` (${record.error.reason})` : ""
+  const status: ItemStatus = REJECTIONS.has(code) ? "info" : FAILURES.has(code) ? "fail" : "warn"
+  const note = status === "info" ? " (rejected by the server)" : ""
+  return { status, ...base, code, message: `${action.label}: ${code}${reason}${note}: ${record.error?.message ?? ""}${auditText}` }
+}
+
+/** 이 호출의 감사 outcome (trace ID). 오지 않음 = "none" */
+async function auditOutcome(inspector: Inspector, record: CallRecord): Promise<string> {
+  const deadline = Date.now() + AUDIT_WAIT_MS
+  let event: AuditEvent | undefined
+  while ((event = inspector.auditEvents().find((e) => e.traceId === record.traceId)) === undefined && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  return event ? event.outcome : "none"
+}
+
+/* 4. codex */
+
+async function codexStep(bundle: TargetBundle, env: Record<string, string | undefined>): Promise<TestStep> {
+  const codex = findExecutable("codex", env.PATH ?? "")
+  if (codex === undefined) return skipped("codex", "codex not found on PATH")
+  const root = mkdtempSync(join(tmpdir(), "mext-test-codex-"))
+  const items: TestItem[] = []
+  try {
+    const market = join(root, "market")
+    for (const [file, content] of bundle.files) {
+      const path = join(market, "plugins", bundle.name, file)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, content)
+    }
+    const marketplace = { name: CODEX_MARKETPLACE, plugins: [{ name: bundle.name, source: { source: "local", path: `./plugins/${bundle.name}` } }] }
+    mkdirSync(join(market, ".agents/plugins"), { recursive: true })
+    writeFileSync(join(market, ".agents/plugins/marketplace.json"), `${JSON.stringify(marketplace, null, 2)}\n`)
+    // 사용자 codex 설정을 바꾸지 않는다: 임시 CODEX_HOME
+    const home = join(root, "home")
+    mkdirSync(home)
+    const run = (args: string[]) => runProcess(codex, args, { ...env, CODEX_HOME: home })
+    const id = `${bundle.name}@${CODEX_MARKETPLACE}`
+    for (const [label, args] of [
+      ["marketplace add", ["plugin", "marketplace", "add", market]],
+      ["plugin add", ["plugin", "add", id]],
+    ] as const) {
+      const r = await run([...args])
+      if (r.code !== 0) {
+        items.push({ status: "fail", message: `codex ${label} exited ${r.code}: ${lastLine(r.stderr || r.stdout)}` })
+        return { name: "codex", status: "fail", items }
+      }
+      items.push({ status: "pass", message: `codex ${label}` })
+    }
+    const list = await run(["plugin", "list"])
+    const row = list.stdout.split("\n").find((l) => l.trim().startsWith(`${id} `))
+    if (list.code !== 0 || row === undefined) items.push({ status: "fail", message: `codex plugin list has no ${id}` })
+    else if (!/\binstalled\b/.test(row)) items.push({ status: "fail", message: `codex plugin list: ${row.trim()}` })
+    else if (bundle.version !== undefined && !row.includes(bundle.version)) items.push({ status: "fail", message: `codex plugin list shows another version: ${row.trim()}` })
+    else items.push({ status: "pass", message: `codex plugin list: ${row.trim().split(/\s{2,}/).slice(0, 3).join(" ")}` })
+    return { name: "codex", status: statusOf(items), items }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+function findExecutable(name: string, path: string): string | undefined {
+  for (const dir of path.split(delimiter)) {
+    if (dir === "") continue
+    const candidate = join(dir, name)
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      // 다음 폴더
+    }
+  }
+  return undefined
+}
+
+function runProcess(command: string, args: readonly string[], env: Record<string, string | undefined>): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { env: env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] })
+    let stdout = ""
+    let stderr = ""
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")))
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")))
+    const timer = setTimeout(() => child.kill("SIGKILL"), CODEX_TIMEOUT_MS)
+    child.on("error", (error) => {
+      clearTimeout(timer)
+      resolve({ code: -1, stdout, stderr: error.message })
+    })
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      resolve({ code: code ?? -1, stdout, stderr })
+    })
+  })
+}
+
+function lastLine(text: string): string {
+  return text.trim().split("\n").filter((l) => !l.startsWith("WARNING:")).at(-1) ?? ""
+}
+
+/* 5. 수동 체크리스트 */
+
+function manualStep(config: MextConfig, tools: readonly RemoteTool[], resources: ReadonlyMap<string, ViewResource>): TestStep {
+  const items: TestItem[] = []
+  const todo = (message: string): void => void items.push({ status: "todo", message })
+  const openai = config.plugin?.extensions?.["com.openai"] ?? {}
+  todo("ChatGPT: install the plugin and connect the app (apps id · MCP server reachable over https)")
+  const apps = openai.apps as Record<string, { id?: string }> | undefined
+  for (const [alias, app] of Object.entries(apps ?? {})) if (app.id?.startsWith("plugin_")) todo(`apps.${alias}.id starts with "plugin_": check which id form ChatGPT accepts`)
+  const iface = openai.interface as Record<string, unknown> | undefined
+  if (iface) todo("Directory submission limits: displayName · shortDescription lengths (upload and directory limits differ)")
+  if (typeof openai.onboardingSkill === "string") todo(`Onboarding: Setup runs skills/${openai.onboardingSkill} after install`)
+  for (const tool of tools) {
+    const list = (tool._meta?.["openai/ui"] as { entrypoints?: unknown } | undefined)?.entrypoints
+    for (const entry of Array.isArray(list) ? list : []) {
+      const type = (entry as { type?: unknown } | null)?.type
+      if (type === "global") todo(`${tool.name}: appears in the sidebar (global entrypoint) and opens fullscreen`)
+      else if (type === "thread") todo(`${tool.name}: can be added as a thread tab (thread entrypoint)`)
+      else if (type === "file") {
+        const exts = (entry as { extensions?: unknown }).extensions
+        todo(`${tool.name}: ChatGPT Desktop only (not Web · iOS · Android): opening a ${Array.isArray(exts) ? exts.join(" · ") : "matching"} file uses this view`)
+      }
+    }
+  }
+  for (const [tool, resource] of resources) {
+    const modes = isRecord(resource.item?._meta) ? resource.item._meta["openai/ui"] : undefined
+    if (modes !== undefined) todo(`${tool}: the view opens with the declared display mode ${JSON.stringify(modes)} (entrypoints always open fullscreen)`)
+  }
+  return { name: "manual", status: "manual", items }
+}
+
+/* 출력 */
+
+function skipped(name: TestStep["name"], reason: string): TestStep {
+  return { name, status: "skip", items: [{ status: "info", message: reason }] }
+}
+
+function statusOf(items: readonly TestItem[]): StepStatus {
+  if (items.some((i) => i.status === "fail")) return "fail"
+  if (items.some((i) => i.status === "warn")) return "warn"
+  return "pass"
+}
+
+const STEP_TITLES: Record<TestStep["name"], string> = {
+  artifacts: "1. artifacts",
+  server: "2. server checks",
+  "mock-host": "3. mock host",
+  codex: "4. codex",
+  manual: "5. manual checklist",
+}
+
+export function formatReport(report: TestReport): string {
+  const lines = [`${TEST_PROG} --target ${report.target}: ${report.url ?? "-"} as ${report.profile ?? "-"}`]
+  for (const step of report.steps) {
+    lines.push("", `${STEP_TITLES[step.name]}  ${step.status}`)
+    lines.push(...table(step.items.map((i) => [i.status, i.tool !== undefined ? `${i.tool}: ${i.message}` : i.message])).map((l) => `  ${l}`))
+  }
+  const count = (status: ItemStatus) => report.steps.reduce((n, s) => n + (s.name === "manual" ? 0 : s.items.filter((i) => i.status === status).length), 0)
+  lines.push("", `Result: ${count("fail")} fail, ${count("warn")} warn${report.ok ? "" : " (exit 1)"}`)
+  return `${lines.join("\n")}\n`
+}
+
+export function testHelp(): string {
+  const lines = [
+    "Test a client plugin bundle against a running server (no deploy, no publish).",
+    "",
+    "Usage:",
+    `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--json] [--no-codex]`,
+    "",
+    "Steps:",
+    ...table([
+      ["1. artifacts", "build the bundle in memory (plugin.json · mcp.json · skills/) and check it (nothing is written)"],
+      ["2. server checks", "tools/list as an MCP Apps client, feature checks per tool (UI resource included)"],
+      ["3. mock host", "host actions through the real server path (entrypoints with {} · file with FileInput), audit by trace ID"],
+      ["4. codex", "codex plugin marketplace add · plugin add in a temporary CODEX_HOME (skip without codex)"],
+      ["5. manual checklist", "what only ChatGPT shows (install, sidebar, Desktop file entrypoints, onboarding)"],
+    ]).map((l) => `  ${l}`),
+    "",
+    "Server: --url > MEXT_URL > this project's mext dev. Profiles: inspect/profiles.json (--as).",
+    "Exit: 0 = no fail · 1 = a step failed · 2 = usage. Rejections (PERMISSION_DENIED · APPROVAL_REQUIRED …) and warnings are not failures.",
+  ]
+  return `${lines.join("\n")}\n`
+}

@@ -1,0 +1,241 @@
+import { after, before, describe, test } from "node:test"
+import assert from "node:assert/strict"
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cp, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { Readable } from "node:stream"
+import { runCli, type CliIo } from "@obov/mext"
+import { DEMO_TOKENS as TODO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
+
+// mext test --target openai (specs/extensions.md §6) 단계 3: 산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) ·
+// 수동 체크리스트 · exit code. 대상 = 프로젝트 임시 복사본의 mext dev (감사 출처 연결)
+
+const root = join(import.meta.dirname, "..")
+const bin = join(root, "packages/mext/src/cli/bin.ts")
+
+let tmp: string
+before(() => {
+  tmp = mkdtempSync(join(tmpdir(), "mext-test-target-"))
+})
+after(() => rmSync(tmp, { recursive: true, force: true }))
+
+interface Run {
+  code: number
+  stdout: string
+  stderr: string
+}
+
+async function mextTest(cwd: string, argv: string[], env: Record<string, string> = {}): Promise<Run> {
+  let stdout = ""
+  let stderr = ""
+  const io: Partial<CliIo> = {
+    cwd,
+    isTTY: false,
+    env,
+    stdin: Readable.from([]),
+    stdout: { write: (s: string) => (stdout += s) },
+    stderr: { write: (s: string) => (stderr += s) },
+  }
+  const code = await runCli(["test", ...argv], io)
+  return { code, stdout, stderr }
+}
+
+async function startDev(dir: string, env: Record<string, string> = {}): Promise<{ child: ChildProcessWithoutNullStreams; url: string }> {
+  const child = spawn(process.execPath, [...process.execArgv.filter((a) => !a.startsWith("--test")), bin, "dev", "--port", "0"], { cwd: dir, env: { ...process.env, ...env } })
+  let stderr = ""
+  child.stderr.setEncoding("utf8")
+  const url = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout waiting for mext dev\n${stderr}`)), 20_000)
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk
+      const m = /listening on (\S+)/.exec(stderr)
+      if (m) {
+        clearTimeout(timer)
+        resolve(m[1]!)
+      }
+    })
+  })
+  return { child, url }
+}
+
+type Report = { target: string; url: string; profile: string; ok: boolean; steps: { name: string; status: string; items: { status: string; message: string; tool?: string; code?: string; audit?: string }[] }[] }
+const stepOf = (report: Report, name: string) => report.steps.find((s) => s.name === name)!
+
+describe("examples/11-todo-app (mext dev)", () => {
+  let child: ChildProcessWithoutNullStreams
+  let dir: string
+  before(async () => {
+    dir = join(tmp, "11-todo-app")
+    await cp(join(root, "examples/11-todo-app"), dir, { recursive: true, filter: (src) => !/[/\\](node_modules|\.mext|logs)$/.test(src) })
+    await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir")
+    ;({ child } = await startDev(dir, { TODO_LOG_DIR: join(tmp, "todo-logs") }))
+  })
+  after(() => child.kill())
+
+  test("fail 없음 = exit 0: 산출물 · 서버 점검 · entrypoint 모의 호출 (감사 success) · deep link hostContext · 수동 체크리스트. --json 모양", async () => {
+    const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"], { TODO_HOST_TOKEN: TODO_TOKENS.host })
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    const report = JSON.parse(r.stdout) as Report
+    assert.deepEqual(Object.keys(report), ["target", "url", "profile", "ok", "steps"])
+    assert.deepEqual([report.target, report.profile, report.ok], ["openai", "host", true])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "pass"], ["mock-host", "pass"], ["codex", "skip"], ["manual", "manual"]])
+    assert.match(stepOf(report, "artifacts").items[0]!.message, /^todo@0\.1\.0: 3 files \(mcp\.json · plugin\.json · skills\/todo-triage\/SKILL\.md\)$/)
+    const mock = stepOf(report, "mock-host").items
+    assert.deepEqual(mock.map((i) => [i.status, i.tool, i.audit]), [["pass", "todos.list", "success"], ["info", "todos.list", undefined], ["pass", "todos.list", "success"]])
+    assert.match(mock[1]!.message, /hostContext \{"openai\/deepLink":\{"url":"\/"\}\}/)
+    assert.deepEqual(stepOf(report, "codex").items, [{ status: "info", message: "--no-codex" }])
+    assert.ok(stepOf(report, "manual").items.some((i) => /sidebar \(global entrypoint\)/.test(i.message)))
+    // 텍스트 출력
+    const text = await mextTest(dir, ["--target", "openai", "--no-codex"], { TODO_HOST_TOKEN: TODO_TOKENS.host })
+    assert.match(text.stdout, /^mext test --target openai: http:\/\/127\.0\.0\.1:\d+\/mcp as host\n\n1\. artifacts {2}pass\n/)
+    assert.match(text.stdout, /\nResult: 0 fail, 0 warn\n$/)
+  })
+
+  test("codex: PATH 에 없음 = skip. 있음 = 임시 CODEX_HOME 에 marketplace add · plugin add · list (사용자 설정 무관, 끝나면 지운다)", async () => {
+    const env = { TODO_HOST_TOKEN: TODO_TOKENS.host }
+    const none = JSON.parse((await mextTest(dir, ["--target", "openai", "--json"], { ...env, PATH: join(tmp, "empty") })).stdout) as Report
+    assert.deepEqual(stepOf(none, "codex"), { name: "codex", status: "skip", items: [{ status: "info", message: "codex not found on PATH" }] })
+
+    const fakeBin = join(tmp, "fake-codex")
+    mkdirSync(fakeBin, { recursive: true })
+    const log = join(tmp, "codex-calls.log")
+    writeFileSync(
+      join(fakeBin, "codex"),
+      [
+        "#!/bin/sh",
+        `echo "$CODEX_HOME|$*" >> "${log}"`,
+        'if [ "$2" = "list" ]; then printf "PLUGIN  STATUS  VERSION  SOURCE\\ntodo@mext-test  installed, enabled  0.1.0  /x/plugins/todo\\n"; fi',
+        'if [ "$2" = "marketplace" ] && [ ! -f "$4/.agents/plugins/marketplace.json" ]; then echo "no marketplace" >&2; exit 3; fi',
+        "exit 0",
+        "",
+      ].join("\n"),
+    )
+    chmodSync(join(fakeBin, "codex"), 0o755)
+    const ok = JSON.parse((await mextTest(dir, ["--target", "openai", "--json"], { ...env, PATH: fakeBin, CODEX_HOME: "/user/codex" })).stdout) as Report
+    assert.deepEqual(stepOf(ok, "codex"), {
+      name: "codex",
+      status: "pass",
+      items: [
+        { status: "pass", message: "codex marketplace add" },
+        { status: "pass", message: "codex plugin add" },
+        { status: "pass", message: "codex plugin list: todo@mext-test installed, enabled 0.1.0" },
+      ],
+    })
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => l.split("|"))
+    assert.deepEqual(calls.map(([, args]) => args!.replace(/ \S+\/market$/, " <market>")), ["plugin marketplace add <market>", "plugin add todo@mext-test", "plugin list"])
+    const home = calls[0]![0]!
+    assert.notEqual(home, "/user/codex")
+    assert.ok(calls.every(([h]) => h === home))
+    assert.equal(existsSync(home), false, "temporary CODEX_HOME removed")
+
+    // 실패 = fail (exit 1)
+    writeFileSync(join(fakeBin, "codex"), "#!/bin/sh\necho 'WARNING: x' >&2\necho 'invalid plugin.json' >&2\nexit 4\n")
+    const bad = await mextTest(dir, ["--target", "openai", "--json"], { ...env, PATH: fakeBin })
+    assert.equal(bad.code, 1)
+    assert.deepEqual(stepOf(JSON.parse(bad.stdout) as Report, "codex").items, [{ status: "fail", message: "codex marketplace add exited 4: invalid plugin.json" }])
+  })
+
+  test("프로필 값 없음 = 서버 점검 fail · 모의 호스트 skip (exit 1). 산출물은 그대로 검사", async () => {
+    const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"])
+    assert.equal(r.code, 1)
+    const report = JSON.parse(r.stdout) as Report
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "fail"], ["mock-host", "skip"], ["codex", "skip"], ["manual", "manual"]])
+    assert.match(stepOf(report, "server").items[0]!.message, /TODO_HOST_TOKEN/)
+  })
+
+  test("사용법 오류 = exit 2 (--target 없음 · 모르는 target · --as 여러 개 · 모르는 인자). --help = exit 0 · mext help 에 test", async () => {
+    const cases: [string[], RegExp][] = [
+      [[], /--target is required \(openai\)/],
+      [["--target", "claude"], /unknown target "claude"/],
+      [["--target", "openai", "--as", "host,viewer"], /--as takes one profile/],
+      [["--target", "openai", "--watch"], /unexpected argument "--watch"/],
+      [["--target"], /--target requires a value/],
+    ]
+    for (const [argv, message] of cases) {
+      const r = await mextTest(dir, argv)
+      assert.equal(r.code, 2, argv.join(" "))
+      assert.match(r.stderr, message)
+    }
+    assert.match((await mextTest(dir, ["--help"])).stdout, /--target openai \[--url <MCP URL>\]/)
+    const help = await mextTest(dir, ["--help"])
+    assert.equal(help.code, 0)
+    let out = ""
+    await runCli(["help"], { cwd: dir, env: {}, stdout: { write: (s: string) => (out += s) }, stderr: { write: () => {} } })
+    assert.match(out, /\btest\b.*mext test --target openai/)
+  })
+})
+
+describe("file entrypoint · 거부 · 실행 실패 · 산출물 실패 (프로젝트 cad)", () => {
+  let child: ChildProcessWithoutNullStreams
+  let dir: string
+  const command = (body: string) => `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand(${body})\n`
+  before(async () => {
+    dir = join(tmp, "cad")
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "cad", type: "module", dependencies: { "@obov/mext": "*", zod: "*" } }),
+      "mext.config.ts": `export default { mcp: { name: "cad" }, plugin: { name: "cad", version: "1.0.0", extensions: { "com.openai": { onboardingSkill: "cad-setup" } } } }\n`,
+      "skills/cad-setup/SKILL.md": "---\nname: cad-setup\ndescription: Set up CAD\n---\nRun `cad.open`.\n",
+      "commands/cad/_v.html": "<!doctype html><p>cad</p>\n",
+      "commands/cad/open.ts": command(
+        `{ description: "Open a CAD file", input: z.object({ file: z.object({ name: z.string(), resourceUri: z.string() }) }), readOnly: true, ui: "./_v.html",
+          extensions: { "com.openai": { entrypoints: [{ type: "file", extensions: [".stl", ".step"] }], displayModes: { preferredDisplayMode: "fullscreen" } } },
+          execute: ({ file }) => ({ opened: file.name, uri: file.resourceUri }) }`,
+      ),
+      "commands/cad/secret.ts": command(
+        `{ description: "Secret tray", input: z.object({}), readOnly: true, ui: "./_v.html", extensions: { "com.openai": { entrypoints: ["thread"] } }, authorize: () => false, execute: () => 1 }`,
+      ),
+      "commands/cad/broken.ts": command(
+        `{ description: "Broken library", input: z.object({}), readOnly: true, ui: "./_v.html", extensions: { "com.openai": { entrypoints: ["global"] } }, execute: () => { throw new Error("boom") } }`,
+      ),
+    }
+    for (const [file, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
+      writeFileSync(join(dir, file), content)
+    }
+    await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir")
+    ;({ child } = await startDev(dir))
+  })
+  after(() => child.kill())
+
+  test("file = FileInput 호출 · 거부 = info (fail 아님) · 실행 실패 = fail (exit 1). 감사 outcome · 수동 체크리스트 (Desktop 전용 · onboarding · 표시 방식)", async () => {
+    const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"])
+    assert.equal(r.code, 1, r.stdout + r.stderr)
+    const report = JSON.parse(r.stdout) as Report
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "pass"], ["mock-host", "fail"], ["codex", "skip"], ["manual", "manual"]])
+    const byTool = (tool: string) => stepOf(report, "mock-host").items.filter((i) => i.tool === tool)
+    const [open] = byTool("cad.open")
+    assert.equal(open!.status, "pass")
+    assert.match(open!.message, /^open a sample\.stl file \(file entrypoint, FileInput; ChatGPT Desktop only\): ok, view text\/html;profile=mcp-app, audit success$/)
+    const [secret] = byTool("cad.secret")
+    assert.deepEqual([secret!.status, secret!.code, secret!.audit], ["info", "PERMISSION_DENIED", "denied"])
+    assert.match(secret!.message, /PERMISSION_DENIED \(authorize\) \(rejected by the server\)/)
+    const broken = byTool("cad.broken")
+    assert.deepEqual([broken[0]!.status, broken[0]!.code, broken[0]!.audit], ["fail", "EXECUTION_ERROR", "error"])
+    assert.equal(broken[1]!.status, "info")
+    assert.ok(stepOf(report, "server").items.some((i) => i.tool === "cad.open" && i.message === 'checked tool _meta["openai/ui"] · resource _meta["openai/ui"]'))
+    const manual = stepOf(report, "manual").items.map((i) => i.message)
+    assert.ok(manual.includes("cad.open: ChatGPT Desktop only (not Web · iOS · Android): opening a .stl · .step file uses this view"), manual.join("\n"))
+    assert.ok(manual.includes("Onboarding: Setup runs skills/cad-setup after install"))
+    assert.ok(manual.includes('cad.open: the view opens with the declared display mode {"preferredDisplayMode":"fullscreen"} (entrypoints always open fullscreen)'))
+  })
+
+  test("산출물 실패 (INVALID_PLUGIN · INVALID_SKILL) = 단계 1 fail · codex skip (artifacts failed). .mext/targets 를 쓰지 않는다", async () => {
+    writeFileSync(join(dir, "skills/cad-setup/SKILL.md"), "---\nname: Cad\ndescription: x\n---\n")
+    try {
+      const r = await mextTest(dir, ["--target", "openai", "--json"], { PATH: "" })
+      assert.equal(r.code, 1)
+      const report = JSON.parse(r.stdout) as Report
+      assert.deepEqual(stepOf(report, "artifacts").items.map((i) => [i.status, i.message.split(":")[0]]), [
+        ["fail", "INVALID_PLUGIN"],
+        ["fail", "INVALID_SKILL"],
+        ["fail", "INVALID_SKILL"],
+      ])
+      assert.deepEqual(stepOf(report, "codex"), { name: "codex", status: "skip", items: [{ status: "info", message: "artifacts failed" }] })
+      assert.equal(existsSync(join(dir, ".mext/targets")), false)
+    } finally {
+      writeFileSync(join(dir, "skills/cad-setup/SKILL.md"), "---\nname: cad-setup\ndescription: Set up CAD\n---\nRun `cad.open`.\n")
+    }
+  })
+})

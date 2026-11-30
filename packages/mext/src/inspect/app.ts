@@ -131,6 +131,8 @@ export function isViewTool(tool: RemoteTool): boolean {
 export interface ViewResource {
   /** 읽은 내용이 있을 때 */
   content?: { mimeType?: unknown; meta?: Record<string, unknown> }
+  /** read 결과 content item 그대로 (기능 checks 의 resource) */
+  item?: Record<string, unknown>
   html?: string
   errors: string[]
 }
@@ -154,6 +156,7 @@ export async function readViewResource(client: Pick<AppsClient, "readResource">,
   }
   const meta = isRecord(content._meta) && isRecord(content._meta.ui) ? content._meta.ui : undefined
   out.content = { ...(content.mimeType !== undefined ? { mimeType: content.mimeType } : {}), ...(meta ? { meta } : {}) }
+  out.item = content
   if (typeof content.text === "string") out.html = content.text
   else if (typeof content.blob === "string") out.html = Buffer.from(content.blob, "base64").toString("utf8")
   if (content.mimeType !== UI_MIME_TYPE) out.errors.push(`mimeType is ${JSON.stringify(content.mimeType)} (expected "${UI_MIME_TYPE}")`)

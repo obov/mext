@@ -168,6 +168,8 @@ plugin: {
 ```text
 mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · skills/ (프로젝트 skills/ 복사) · .app.json · 자산
 검사         Agent Plugins 스키마 사본 (INVALID_PLUGIN) · Agent Skills frontmatter (INVALID_SKILL) · Skill 본문의 없는 명령어 ID (경고)
+mext test --target openai   산출물 (메모리) · 서버 점검 · 모의 호스트 (entrypoint {} · file FileInput, 실서버 경로 · 감사) ·
+             codex (임시 CODEX_HOME, 없으면 skip) · 수동 체크리스트. exit 0 · 1 (fail) · 2 (사용법)
 ```
 
 ## 고객 CLI

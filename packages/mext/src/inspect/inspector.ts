@@ -139,6 +139,11 @@ export interface InspectCallOptions {
   decline?: boolean
   /** 이 호출의 요청에 MCP Apps 확장을 선언한다 (specs/apps.md §10.3 선언 제어). 기본 = 선언하지 않음 */
   apps?: boolean
+  /**
+   * id = 도구 이름. dispatcher 를 거치지 않고 그 도구를 직접 부른다 (호스트가 entrypoint 를 여는 경로, specs/extensions.md §6).
+   * MCP Apps 선언 포함
+   */
+  exact?: boolean
   /** 입력 요청을 직접 처리 (웹 UI). answers · decline 보다 먼저 */
   onInput?: (request: InputRequestInfo) => InputAnswer | Promise<InputAnswer>
   onProgress?: (update: ProgressUpdate) => void
@@ -456,7 +461,11 @@ export function createInspector(options: InspectorOptions): Inspector {
     }
     try {
       const value = await recording.run(store, () =>
-        view?.args ? clientOf(profile, true, true).call(view.via.tool, view.args, callOptions) : clientOf(profile, view !== undefined || o.apps === true).call(id, input, callOptions),
+        view?.args
+          ? clientOf(profile, true, true).call(view.via.tool, view.args, callOptions)
+          : o.exact === true
+            ? clientOf(profile, true, true).call(id, input, callOptions)
+            : clientOf(profile, view !== undefined || o.apps === true).call(id, input, callOptions),
       )
       record.ok = true
       record.value = redactValue(value, secrets)

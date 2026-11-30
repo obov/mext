@@ -20,6 +20,8 @@ mext build --target openai
                  .mext/targets/openai/ = Agent Plugins 1.0 plugin 루트 (plugin.json · mcp.json · skills/ · .app.json · 자산).
                  검사 = INVALID_PLUGIN · INVALID_SKILL (Agent Skills frontmatter), Skill 본문의 없는 명령어 ID = 경고
                  onboardingSkill = Skill 이름 → extensions["com.openai"].onboardingSkill (묶음에 없음 = INVALID_PLUGIN)
+mext test --target openai
+                 산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) · 수동 체크리스트
 ```
 
 ### main 에만 있던 기능의 변경 (v0.8.0 이후 · 릴리스 전)

@@ -1,5 +1,5 @@
 import * as z from "zod"
-import { defineFeature, isFeature, type Feature } from "./features.ts"
+import { defineFeature, isFeature, type Feature, type MockHostAction } from "./features.ts"
 import { SKILL_FILE, SKILL_NAME, SKILLS_DIR } from "./skills.ts"
 // ui.ts 상수를 import 하지 않는다: ui.ts → registry.ts → catalog.ts 순환에서 이 모듈 평가가 먼저 끝난다 (TDZ)
 const UI_EXTENSION = "io.modelcontextprotocol/ui"
@@ -203,11 +203,16 @@ export const openAiEntrypoints = defineFeature({
   },
   checks: (tool) => entrypointChecks(tool),
   mockHost(tool) {
-    return entrypointList(tool._meta?.[OPENAI_UI]).map((entry) => {
-      if (entry.type !== "file") return { kind: "call" as const, label: `open the ${entry.type} entrypoint (arguments {})`, arguments: {} }
-      const ext = entry.extensions?.[0] ?? ".txt"
-      const args = sampleFileInput(ext, `host-resource://mext-test/sample${ext}`)
-      return { kind: "call" as const, label: `open a ${args.file.name} file (file entrypoint, FileInput)`, arguments: args }
+    return entrypointList(tool._meta?.[OPENAI_UI]).flatMap((entry): MockHostAction[] => {
+      if (entry.type === "file") {
+        const ext = entry.extensions?.[0] ?? ".txt"
+        const args = sampleFileInput(ext, `host-resource://mext-test/sample${ext}`)
+        return [{ kind: "call", label: `open a ${args.file.name} file (file entrypoint, FileInput; ChatGPT Desktop only)`, arguments: args }]
+      }
+      const open: MockHostAction = { kind: "call", label: `open the ${entry.type} entrypoint (arguments {})`, arguments: {} }
+      // global = deep link 로 열 수 있다: 화면은 hostContext["openai/deepLink"] 로 받는다 (기본 "/")
+      if (entry.type !== "global") return [open]
+      return [open, { kind: "hostContext", label: "deep link into the global entrypoint", context: { "openai/deepLink": { url: "/" } } }]
     })
   },
 })
