@@ -1914,11 +1914,11 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
     assert.deepEqual(ui, {
       "todos.add": { resourceUri: "ui://todo/todos.add" },
       "todos.clear-done": { resourceUri: "ui://todo/todos.clear-done" },
-      "todos.list": { resourceUri: "ui://todo/todos.list", entrypoints },
+      "todos.list": { resourceUri: "ui://todo/todos.list" },
       "todos.remove": { visibility: ["app"] },
       "todos.toggle": { visibility: ["app"] },
     })
-    // entrypoints = todos.list 만 (두 키 같은 값)
+    // entrypoints = todos.list 만 (openai/ui 키만, draft 키 _meta.ui.entrypoints 없음)
     assert.deepEqual(tools.filter((t: any) => t._meta?.["openai/ui"]).map((t: any) => [t.name, t._meta["openai/ui"]]), [["todos.list", { entrypoints }]])
     // 화면 전용 = dispatcher 설명에 없다
     const execute = tools.find((t: any) => t.name === "execute")

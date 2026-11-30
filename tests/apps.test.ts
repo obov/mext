@@ -112,16 +112,33 @@ describe("ui 형식 (INVALID_UI)", () => {
     assert.deepEqual(registry.commands.get("a.c")!.ui, { entry: "./v.html" })
   })
 
-  test("entrypoints: 입력 {} 를 받지 못하는 명령어 = INVALID_UI (필수 입력 이름). optional · default = 통과 · 정규형", () => {
-    const required = defineCommand({ description: "x", input: z.object({ text: z.string(), n: z.number().optional() }), execute, ui: { entry: "./v.html", entrypoints: ["global"] } })
-    const { issues } = collectRegistry({ commands: [{ id: "a.b", file: "a/b.ts", command: required }] })
-    assert.deepEqual(issues.map((i) => [i.code, i.message]), [["INVALID_UI", "ui.entrypoints: hosts open the view with input {}, but the input requires text (make it optional or give it a default)"]])
+  test("entrypoints: 입력 {} 를 받지 못하는 명령어 = INVALID_EXTENSION (필수 입력 이름). optional · default = 통과 · 별칭 = extensions 로 옮긴다", () => {
+    const message = 'extensions["com.openai"].entrypoints: hosts open the view with input {}, but the input requires text (make it optional or give it a default)'
+    for (const declared of [{ ui: { entry: "./v.html", entrypoints: ["global"] } }, { ui: "./v.html", extensions: { "com.openai": { entrypoints: ["global"] } } }]) {
+      const required = defineCommand({ description: "x", input: z.object({ text: z.string(), n: z.number().optional() }), execute, ...declared } as never)
+      const { issues } = collectRegistry({ commands: [{ id: "a.b", file: "a/b.ts", command: required }] })
+      assert.deepEqual(issues.map((i) => [i.code, i.message]), [["INVALID_EXTENSION", message]])
+    }
     const fine = defineCommand({ description: "x", input: z.object({ q: z.string().optional(), page: z.number().default(1) }), execute, ui: { entry: "./v.html", entrypoints: ["thread", "global"] } })
     const ok = collectRegistry({ commands: [{ id: "a.c", file: "a/c.ts", command: fine }] })
     assert.deepEqual(ok.issues, [])
-    const ui = ok.registry.commands.get("a.c")!.ui!
-    assert.deepEqual(ui.entrypoints, ["thread", "global"])
-    assert.ok(Object.isFrozen(ui.entrypoints))
+    const c = ok.registry.commands.get("a.c")!
+    assert.deepEqual(c.ui, { entry: "./v.html" })
+    assert.deepEqual(c.extensions, { "com.openai": { entrypoints: ["thread", "global"] } })
+    assert.deepEqual(c.deprecatedAliases, [["ui.entrypoints", "com.openai/entrypoints"]])
+  })
+
+  test("extensions entrypoints: 형식 · ui.entry 없음 · 별칭과 함께 = INVALID_EXTENSION", () => {
+    const of = (extra: Record<string, unknown>) => collectRegistry({ commands: [{ id: "a.b", file: "a/b.ts", command: cmd(extra) }] }).issues.map((i) => [i.code, i.message])
+    const ext = (value: unknown) => ({ extensions: { "com.openai": { entrypoints: value } } })
+    assert.deepEqual(of({ ui: "./v.html", ...ext([]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: must be a non-empty array of "global" · "thread"']])
+    assert.match(of({ ui: "./v.html", ...ext(["file"]) })[0]![1]!, /^extensions\["com\.openai"\]\.entrypoints\.0: Invalid option/)
+    assert.deepEqual(of({ ui: "./v.html", ...ext(["global", "global"]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: has duplicates']])
+    assert.deepEqual(of({ ui: { visibility: ["app"] }, ...ext(["global"]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: needs ui.entry (there is no view to open)']])
+    assert.deepEqual(of({ ...ext(["global"]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: needs ui.entry (there is no view to open)']])
+    assert.deepEqual(of({ ui: { entry: "./v.html", entrypoints: ["global"] }, ...ext(["global"]) }), [
+      ["INVALID_EXTENSION", 'ui.entrypoints and extensions["com.openai"].entrypoints declare the same thing; keep extensions["com.openai"].entrypoints'],
+    ])
   })
 
   test("ui 없는 명령어 = RegisteredCommand.ui 없음", () => {
@@ -559,13 +576,14 @@ describe("도구 연결 · 확장 협상", () => {
   })
 })
 
-describe("entrypoints (§5.1): 도구 _meta.ui.entrypoints · _meta[\"openai/ui\"]", () => {
+describe("entrypoints (§5.1): 도구 _meta[\"openai/ui\"] (draft 키 _meta.ui.entrypoints 없음)", () => {
   const UI_CLIENT = { [CLIENT_CAPABILITIES_KEY]: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } } }
   const registry = (): Registry =>
     withViews(
       createRegistry({
         commands: [
-          { id: "todos.list", file: "todos/list.ts", command: cmd({ readOnly: true, ui: { entry: "./_v.html", entrypoints: ["global", "thread"] } }) },
+          { id: "todos.list", file: "todos/list.ts", command: cmd({ readOnly: true, ui: "./_v.html", extensions: { "com.openai": { entrypoints: ["global", "thread"] } } }) },
+          { id: "todos.old", file: "todos/old.ts", command: cmd({ readOnly: true, ui: { entry: "./_v.html", entrypoints: ["global", "thread"] } }) },
           { id: "todos.add", file: "todos/add.ts", command: cmd({ ui: "./_v.html" }) },
         ],
       }),
@@ -574,13 +592,15 @@ describe("entrypoints (§5.1): 도구 _meta.ui.entrypoints · _meta[\"openai/ui\
   const toolsOf = async (url: string, options: RpcOptions = {}) =>
     Object.fromEntries((await result<{ tools: { name: string; _meta?: Record<string, any> }[] }>(await rpc(url, "tools/list", {}, options))).tools.map((t) => [t.name, t._meta]))
 
-  test("두 키 = 같은 값 (선언 순서). entrypoints 없는 도구 = 두 키 없음. 미지원 클라이언트 = 두 키 없음. 2025 HTTP (판정 불가) = 있음", async () => {
+  test("openai/ui = 선언 순서. _meta.ui 에 entrypoints 없음. ui.entrypoints 별칭 = 같은 출력. 미지원 클라이언트 = 없음. 2025 HTTP (판정 불가) = 있음", async () => {
     const entrypoints = [{ type: "global" }, { type: "thread" }]
     for (const mode of ["execute", "command"] as const) {
       await withHttp({ registry: registry(), name: "todo", tools: mode }, async (server) => {
         const meta = await toolsOf(server.url, { meta: UI_CLIENT })
-        assert.deepEqual(meta["todos.list"]!.ui, { resourceUri: "ui://todo/todos.list", entrypoints }, mode)
-        assert.deepEqual(meta["todos.list"]!["openai/ui"], { entrypoints }, mode)
+        for (const id of ["todos.list", "todos.old"]) {
+          assert.deepEqual(meta[id]!.ui, { resourceUri: `ui://todo/${id}` }, mode)
+          assert.deepEqual(meta[id]!["openai/ui"], { entrypoints }, mode)
+        }
         assert.deepEqual(meta["todos.add"]!.ui, { resourceUri: "ui://todo/todos.add" }, mode)
         assert.equal("openai/ui" in meta["todos.add"]!, false, mode)
         if (mode === "command") {
@@ -593,20 +613,29 @@ describe("entrypoints (§5.1): 도구 _meta.ui.entrypoints · _meta[\"openai/ui\
     }
   })
 
-  test("manifest commands[].ui.entrypoints · mext start (manifest) = 같은 _meta", async () => {
+  test("UI 자원 _meta.ui 에 entrypoints 없음 (자원 키만)", async () => {
+    await withHttp({ registry: registry(), name: "todo", tools: "command" }, async (server) => {
+      const { resources } = await result<{ resources: { uri: string; _meta?: Record<string, unknown> }[] }>(await rpc(server.url, "resources/list", {}, { meta: UI_CLIENT }))
+      assert.ok(resources.every((r) => r._meta === undefined), JSON.stringify(resources))
+    })
+  })
+
+  test("manifest commands[].extensions (별칭도 옮겨 싣는다) · mext start (manifest) = 같은 _meta · EXTENSION_ALIAS 경고", async () => {
     const dir = writeProject("entrypoints", {
       "package.json": JSON.stringify({ name: "ep", type: "module", dependencies: { "@obov/mext": "*", zod: "*" } }),
       "commands/todos/list.ts": `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand({ description: "List", input: z.object({}), readOnly: true, ui: { entry: "./_v.html", entrypoints: ["global"] }, execute: () => [] })\n`,
       "commands/todos/_v.html": "<!doctype html><p>todos</p>\n",
     })
-    await buildProject({ cwd: dir })
+    const built = await buildProject({ cwd: dir })
+    assert.deepEqual(built.warnings.filter((w) => w.code === "EXTENSION_ALIAS").map((w) => w.message), ['todos.list: ui.entrypoints is deprecated; use extensions["com.openai"].entrypoints'])
     const manifest = JSON.parse(readFileSync(join(dir, ".mext/manifest.json"), "utf8")) as BuildManifest
-    assert.deepEqual(manifest.commands[0]!.ui!.entrypoints, ["global"])
-    const { registry: built } = await loadBuild(join(dir, ".mext"))
-    await withHttp({ registry: built, name: "mext", tools: "execute" }, async (server) => {
+    assert.equal("entrypoints" in manifest.commands[0]!.ui!, false)
+    assert.deepEqual(manifest.commands[0]!.extensions, { "com.openai": { entrypoints: ["global"] } })
+    const { registry: loaded } = await loadBuild(join(dir, ".mext"))
+    await withHttp({ registry: loaded, name: "mext", tools: "execute" }, async (server) => {
       const meta = await toolsOf(server.url, { meta: UI_CLIENT })
       assert.deepEqual(meta["todos.list"]!["openai/ui"], { entrypoints: [{ type: "global" }] })
-      assert.deepEqual(meta["todos.list"]!.ui.entrypoints, [{ type: "global" }])
+      assert.equal("entrypoints" in meta["todos.list"]!.ui, false)
     })
   })
 })

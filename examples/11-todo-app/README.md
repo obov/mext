@@ -232,8 +232,8 @@ _meta       호출 = progressToken · callId · sessionId · windowId · itemId 
 
 ### L4-E entrypoints (사이드바 · 대화 탭)
 
-`todos.list` = `entrypoints: ["global", "thread"]` → tools/list 의 `_meta.ui.entrypoints` · `_meta["openai/ui"].entrypoints` = `[{ "type": "global" }, { "type": "thread" }]`.
-`todos.add` 는 필수 입력 (text) 이 있어 entrypoint 가 될 수 없다 (빌드 오류 INVALID_UI). 사양: [specs/apps.md §5.1](../../specs/apps.md).
+`todos.list` = `extensions: { "com.openai": { entrypoints: ["global", "thread"] } }` → tools/list 의 `_meta["openai/ui"].entrypoints` = `[{ "type": "global" }, { "type": "thread" }]` (MCP Apps 를 선언한 클라이언트).
+`todos.add` 는 필수 입력 (text) 이 있어 entrypoint 가 될 수 없다 (빌드 오류 INVALID_EXTENSION). 사양: [specs/apps.md §5.1](../../specs/apps.md).
 
 ```text
 권한        사이드바 · 탭에서 직접 연 호출 = 모델 · visibility 경로를 거치지 않지만 서버에는 같은 tools/call (입력 {}).

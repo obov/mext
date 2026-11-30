@@ -26,7 +26,7 @@ import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
 import { resourceEntries } from "../resource.ts"
 import { withoutUnmetFeatureMeta } from "../features.ts"
-import { OPENAI_UI_META_KEY, supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
+import { supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
 import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
@@ -307,9 +307,9 @@ function filterToolList(server: McpServer, tools: readonly DispatcherTool[], app
         .map((t) => {
           let meta = t._meta
           if (meta === undefined) return t
-          if (!ui && (meta.ui !== undefined || meta[OPENAI_UI_META_KEY] !== undefined)) {
-            // openai/ui (entrypoints, §5.1) = 화면 없이 열 수 없는 선언이라 _meta.ui 와 함께 뺀다
-            const { ui: _ui, [OPENAI_UI_META_KEY]: _openai, ...rest } = meta
+          if (!ui && meta.ui !== undefined) {
+            // openai/ui (entrypoints, §5.1) = 기능 requires (MCP Apps) 로 아래에서 뺀다
+            const { ui: _ui, ...rest } = meta
             meta = rest
           }
           const features = conditional.get(t.name)

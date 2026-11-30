@@ -3,6 +3,25 @@
 `@obov/mext` 릴리스별 변경. 사양 원본: [specs/mext.md](specs/mext.md) · [specs/client.md](specs/client.md) · [specs/inspector.md](specs/inspector.md). 0.5.0 이전 = git log.
 이 파일 = 사람이 정리한 요약. 커밋 단위 기록 = [packages/mext/CHANGELOG.md](packages/mext/CHANGELOG.md) (release-please 가 Release PR 에서 생성).
 
+## 미릴리스
+
+모두 선택 기능. 릴리스 (v0.8.0 까지) 사용자에게 깨지는 변경 없음.
+
+### 추가
+
+```text
+기능 카탈로그     defineCommand extensions · defineFeature · mext.config.ts plugin · features (specs/extensions.md)
+                 선언 이름 = 벤더 문서 그대로. 모르는 namespace · key = 빌드 오류 INVALID_EXTENSION
+```
+
+### main 에만 있던 기능의 변경 (v0.8.0 이후 · 릴리스 전)
+
+```text
+entrypoints      선언 위치 = extensions: { "com.openai": { entrypoints } }. ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고 EXTENSION_ALIAS)
+                 도구 _meta.ui.entrypoints (MCP Apps draft 키, ext-apps PR #847) 출력 중단. _meta["openai/ui"].entrypoints 만 (ChatGPT 가 읽는 키)
+                 사양이 되면 같은 선언으로 draft 키를 다시 낸다 (specs/apps.md §5.1). @obov/mext export uiToolMetaKeys 제거
+```
+
 ## 0.6.0 — 2026-11-12
 
 모두 선택 기능. 깨지는 변경 없음: 기존 명령어 · `mext.config.ts` · 빌드 산출물 (manifest schemaVersion 1 · manifestHash) 은 수정 없이 동작한다.

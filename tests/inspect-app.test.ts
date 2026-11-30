@@ -245,11 +245,11 @@ describe("가짜 서버: 오류 · 경고 · --strict", () => {
     }
     const r = await inspect(["--url", url])
     assert.equal(r.code, 0, r.stdout + r.stderr)
-    assert.match(r.stdout, /^good\n {2}resourceUri {2}ui:\/\/fake\/good\n {2}visibility +model, app \(default\)\n {2}entrypoints +global, thread\n/m)
+    assert.match(r.stdout, /^good\n {2}resourceUri +ui:\/\/fake\/good\n {2}visibility +model, app \(default\)\n {2}entrypoints +global, thread\n {2}entrypoints \(draft key\) +global, thread\n/m)
     const json = JSON.parse((await inspect(["--url", url, "--json"])).stdout)
     const byTool = Object.fromEntries(json.views.map((v: { tool: string }) => [v.tool, v]))
-    assert.deepEqual([byTool.good.entrypoints, byTool.good.warnings], [["global", "thread"], []])
-    assert.deepEqual(byTool.bad.entrypoints, ["global", "sidebar", "thread"])
+    assert.deepEqual([byTool.good.entrypoints, byTool.good.draftEntrypoints, byTool.good.warnings], [["global", "thread"], ["global", "thread"], []])
+    assert.deepEqual([byTool.bad.entrypoints, byTool.bad.draftEntrypoints], [["thread"], ["global", "sidebar"]])
     assert.deepEqual(byTool.bad.warnings, [
       '_meta.ui.entrypoints: "thread" is not { type: string } (hosts skip it)',
       '_meta.ui.entrypoints: unknown type "sidebar"',

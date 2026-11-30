@@ -16,8 +16,10 @@ export interface AppView {
   resourceUri?: string
   /** 도구 _meta.ui.visibility. 없음 = 사양 기본 (model · app) */
   visibility?: unknown[]
-  /** entrypoint type (specs/apps.md §5.1). _meta.ui.entrypoints · _meta["openai/ui"].entrypoints 의 type 합집합, 선언 순서. 없음 = 선언 없음 */
+  /** entrypoint type (specs/apps.md §5.1). _meta["openai/ui"].entrypoints 의 type, 선언 순서. 없음 = 선언 없음 */
   entrypoints?: string[]
+  /** _meta.ui.entrypoints (MCP Apps draft 키) 의 type. mext 서버는 내보내지 않는다. 없음 = 선언 없음 */
+  draftEntrypoints?: string[]
   /** UI 자원 read 결과 (size = HTML 바이트). read 하지 않음 · 실패 = 없음 */
   resource?: { mimeType?: unknown; size: number; meta?: Record<string, unknown> }
   /** read 실패 · mimeType · URI (exit 1) */
@@ -258,8 +260,11 @@ function entrypointWarnings(tool: RemoteTool, view: AppView): string[] {
   if (declared.length === 2 && JSON.stringify(declared[0]) !== JSON.stringify(declared[1])) {
     warnings.push(`_meta.ui.entrypoints and _meta["${OPENAI_UI_META_KEY}"].entrypoints differ (${declared.map((t) => t.join(", ") || "none").join(" vs ")})`)
   }
-  view.entrypoints = [...new Set(declared.flat())]
-  if (view.entrypoints.length === 0) return warnings
+  // 키별 표시: openai/ui = ChatGPT 가 읽는 키 · _meta.ui.entrypoints = MCP Apps draft (PR #847) 키 (mext 는 내보내지 않는다, 다른 서버 점검용)
+  const [draft, openaiTypes] = [Array.isArray(ui.entrypoints) ? declared[0] : undefined, isRecord(openai) && Array.isArray(openai.entrypoints) ? declared.at(-1) : undefined]
+  if (openaiTypes !== undefined) view.entrypoints = openaiTypes
+  if (draft !== undefined) view.draftEntrypoints = draft
+  if (declared.flat().length === 0) return warnings
   if (ui.resourceUri === undefined) warnings.push("entrypoints without _meta.ui.resourceUri (there is no view to open)")
   const required = isRecord(tool.inputSchema) && Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : []
   if (required.length > 0) warnings.push(`entrypoints: hosts call the tool with {}, but inputSchema requires ${required.map(String).join(", ")}`)

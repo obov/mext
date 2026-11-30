@@ -1,5 +1,8 @@
 import * as z from "zod"
 import { defineFeature, isFeature, type Feature } from "./features.ts"
+// ui.ts 상수를 import 하지 않는다: ui.ts → registry.ts → catalog.ts 순환에서 이 모듈 평가가 먼저 끝난다 (TDZ)
+const UI_EXTENSION = "io.modelcontextprotocol/ui"
+const UI_ENTRYPOINTS = ["global", "thread"] as const
 
 /**
  * 내장 기능 카탈로그 (specs/extensions.md §3.3). 선언 이름 = 벤더 문서 그대로 (standard 가 되기 전에는 mext 고유 이름을 만들지 않는다)
@@ -86,8 +89,69 @@ export const openAiApps = defineFeature({
   emit: { "com.openai": {} },
 })
 
+/** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints) */
+const OPENAI_UI = "openai/ui"
+
+/**
+ * 사용자가 호스트 UI (사이드바 global · 대화 탭 thread) 에서 직접 여는 화면 (specs/apps.md §5.1). status proposed:
+ * MCP Apps PR #847 (Draft) 이 사양에 들어가면 emit 에 "mcp" (_meta.ui.entrypoints) 를 더하고 ui.entrypoints 를 정식 별칭으로 (specs/extensions.md §3.4)
+ */
+export const openAiEntrypoints = defineFeature({
+  id: "com.openai/entrypoints",
+  scope: "command",
+  status: "proposed",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints",
+  declare: z
+    .array(z.enum(UI_ENTRYPOINTS))
+    .min(1, `must be a non-empty array of ${UI_ENTRYPOINTS.map((e) => `"${e}"`).join(" · ")}`)
+    .refine((v) => new Set(v).size === v.length, "has duplicates"),
+  validate(_value, { command, ui }) {
+    if (ui?.entry === undefined) return ["needs ui.entry (there is no view to open)"]
+    // 호스트는 입력 {} 로 부른다 (두 문서 모두 서버가 {} 를 받아야 한다)
+    const parsed = command.input.safeParse({})
+    if (parsed.success) return []
+    const required = parsed.error.issues.map((i) => i.path.join(".")).filter(Boolean)
+    return [`hosts open the view with input {}, but the input requires ${required.length > 0 ? required.join(", ") : "a value"} (make it optional or give it a default)`]
+  },
+  aliases: [{ path: "ui.entrypoints", deprecated: true }],
+  emit: {
+    "com.openai": {
+      toolMeta: (value) => ({ [OPENAI_UI]: { entrypoints: value.map((type) => ({ type })) } }),
+      // 화면 (resourceUri) 없이 열 수 없는 선언이라 MCP Apps 를 선언한 클라이언트에만 (specs/apps.md §7)
+      requires: [UI_EXTENSION],
+    },
+  },
+  checks: (tool) => entrypointChecks(tool),
+  mockHost(tool) {
+    const types = entrypointTypes(tool._meta?.[OPENAI_UI])
+    return types.map((type) => ({ kind: "call" as const, label: `open the ${type} entrypoint (arguments {})`, arguments: {} }))
+  },
+})
+
+/** _meta["openai/ui"].entrypoints 의 type (형식이 맞는 항목만, 선언 순서) */
+function entrypointTypes(value: unknown): string[] {
+  const list = (value as { entrypoints?: unknown } | null | undefined)?.entrypoints
+  if (!Array.isArray(list)) return []
+  return list.flatMap((e) => (typeof (e as { type?: unknown } | null)?.type === "string" ? [(e as { type: string }).type] : []))
+}
+
+/** 서버가 준 openai/ui entrypoints 점검 (mext test · specs/apps.md §5.1 권장). mext inspect app 은 draft 키까지 따로 본다 */
+function entrypointChecks(tool: { inputSchema?: Record<string, unknown>; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }): string[] {
+  const types = entrypointTypes(tool._meta?.[OPENAI_UI])
+  if (types.length === 0) return []
+  const warnings: string[] = []
+  const ui = tool._meta?.ui as { resourceUri?: unknown; visibility?: unknown } | undefined
+  if (ui?.resourceUri === undefined) warnings.push("entrypoints without _meta.ui.resourceUri (there is no view to open)")
+  const required = Array.isArray(tool.inputSchema?.required) ? (tool.inputSchema.required as unknown[]) : []
+  if (required.length > 0) warnings.push(`entrypoints: hosts call the tool with {}, but inputSchema requires ${required.map(String).join(", ")}`)
+  if (tool.annotations?.readOnlyHint !== true) warnings.push("entrypoints: opening the view should not change anything (annotations.readOnlyHint is not true)")
+  if (Array.isArray(ui?.visibility) && !ui.visibility.includes("model")) warnings.push('entrypoints: visibility has no "model"; hosts that open entrypoints through the agent cannot open it')
+  for (const type of types) if (!["global", "thread", "file"].includes(type)) warnings.push(`entrypoints: unknown type ${JSON.stringify(type)}`)
+  return warnings
+}
+
 /** 내장 기능. id 순 */
-export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiInterface] as readonly Feature[]
+export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiEntrypoints, openAiInterface] as readonly Feature[]
 
 /** 카탈로그 = 내장 + 프로젝트 features (id → 기능, id 순). 중복 id = TypeError */
 export function featureCatalog(extra: readonly Feature[] = []): ReadonlyMap<string, Feature> {

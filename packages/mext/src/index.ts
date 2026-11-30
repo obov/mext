@@ -161,7 +161,6 @@ export {
   uiResourceEntries,
   uiResourceMeta,
   uiToolMeta,
-  uiToolMetaKeys,
   OPENAI_UI_META_KEY,
   UI_ENTRYPOINTS,
   uiViewFile,

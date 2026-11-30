@@ -7,7 +7,7 @@ import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
 import { withDeprecation } from "../http/definition.ts"
-import { isAppOnly, uiToolMetaKeys, withoutAppOnly } from "../ui.ts"
+import { isAppOnly, uiToolMeta, withoutAppOnly } from "../ui.ts"
 import { COMMAND_META_KEY } from "./constants.ts"
 import { formatHelp, help, HELP_COMMAND } from "./help.ts"
 import {
@@ -163,7 +163,7 @@ function commandTool(entry: RegisteredCommand, options: DispatcherToolOptions): 
     readOnly: false,
     command: id,
     // 확장 기능 출력 = 최상위 키별 병합 (specs/extensions.md §4)
-    _meta: mergeFeatureMeta({ [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? uiToolMetaKeys(entry.ui, options.serverName, id) : {}) }, entry.featureMeta),
+    _meta: mergeFeatureMeta({ [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? { ui: uiToolMeta(entry.ui, options.serverName, id) } : {}) }, entry.featureMeta),
   }
   if (entry.featureMeta !== undefined) tool.featureMeta = entry.featureMeta
   if (entry.outputSchema !== undefined) tool.outputSchema = entry.outputSchema

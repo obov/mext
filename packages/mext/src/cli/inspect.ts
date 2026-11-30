@@ -329,6 +329,7 @@ async function app(inspector: Inspector, profile: string, tool: string | undefin
       ...(view.resourceUri !== undefined ? [["resourceUri", view.resourceUri]] : []),
       ...(view.visibility !== undefined || view.resourceUri !== undefined ? [["visibility", view.visibility ? view.visibility.map(text).join(", ") : "model, app (default)"]] : []),
       ...(view.entrypoints !== undefined ? [["entrypoints", view.entrypoints.join(", ")]] : []),
+      ...(view.draftEntrypoints !== undefined ? [["entrypoints (draft key)", view.draftEntrypoints.join(", ")]] : []),
       ...(resource ? [["resource", `${text(resource.mimeType)}, ${plural(resource.size, "byte")}`], ["_meta.ui", resource.meta ? JSON.stringify(resource.meta) : "-"]] : []),
       ...view.warnings.map((w) => ["warning", w]),
       ...view.errors.map((e) => ["error", e]),
