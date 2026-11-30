@@ -168,12 +168,13 @@ export {
   withViews,
 } from "./ui.ts"
 export type { CommandUi, UiCsp, UiEntrypoint, UiPermission, UiProjectOptions, UiResourceEntry, UiViews, UiVisibility } from "./ui.ts"
-export { clientDeclares, defineFeature, isFeature, mergeFeatureMeta, STANDARD_NAMESPACE } from "./features.ts"
+export { clientDeclares, defineFeature, isFeature, mergeFeatureMeta, resourceFeatureMeta, STANDARD_NAMESPACE, toolFeatureMeta } from "./features.ts"
 export type {
   CommandExtensions,
   ExtensionValues,
   Feature,
   FeatureAlias,
+  FeatureCheckContext,
   FeatureCommandContext,
   FeatureDefinition,
   FeatureEmitRule,
@@ -184,7 +185,7 @@ export type {
   MockHostAction,
   PluginEmit,
 } from "./features.ts"
-export { BUILTIN_FEATURES, featureCatalog, OPENAI_CATEGORIES } from "./catalog.ts"
+export { BUILTIN_FEATURES, featureCatalog, OPENAI_CATEGORIES, OPENAI_DISPLAY_MODES } from "./catalog.ts"
 export { PLUGIN_NAME } from "./plugin.ts"
 export type { PluginConfig, PluginExtensions } from "./plugin.ts"
 export { collectSkills, parseFrontmatter, skillFrontmatterProblems, unknownCommandRefs } from "./skills.ts"

@@ -40,6 +40,14 @@ export interface FeatureTool {
   _meta?: Record<string, unknown>
 }
 
+/** checks 맥락 (specs/extensions.md §3.1) */
+export interface FeatureCheckContext {
+  /** 점검에 쓴 클라이언트 capabilities */
+  client?: Record<string, unknown>
+  /** UI 자원 content item ({ uri, mimeType, text | blob, _meta }) */
+  resource?: Record<string, unknown>
+}
+
 /** 모의 호스트 동작 (specs/extensions.md §6 단계 3) */
 export type MockHostAction =
   | { kind: "call"; label: string; arguments: Record<string, unknown> }
@@ -57,6 +65,8 @@ export interface PluginEmit {
 export interface FeatureEmitRule<V> {
   /** scope command. 도구 _meta 에 병합할 객체 */
   toolMeta?(value: V): Record<string, unknown>
+  /** scope command. 그 명령어 UI 자원 content item 의 _meta 에 병합할 객체 (resources/read 응답만). ui.entry 가 있는 명령어만 */
+  resourceMeta?(value: V): Record<string, unknown>
   /** toolMeta 를 받을 클라이언트가 선언해야 하는 extensions ID. 없음 = 모든 클라이언트 */
   requires?: readonly string[]
   /** scope plugin. plugin 묶음 출력 */
@@ -86,8 +96,8 @@ export interface FeatureDefinition<V = unknown> {
   aliases?: readonly FeatureAlias[]
   /** 출력 namespace → 규칙 */
   emit: Readonly<Record<string, FeatureEmitRule<V>>>
-  /** tools/list 도구 1개 점검. 해당 없는 도구 = [] */
-  checks?(tool: FeatureTool): string[]
+  /** tools/list 도구 1개 점검. 해당 없는 도구 = []. resource = 도구 _meta.ui.resourceUri 의 read content item (있을 때) */
+  checks?(tool: FeatureTool, context?: FeatureCheckContext): string[]
   /** 모의 호스트 동작. 해당 없는 도구 = [] */
   mockHost?(tool: FeatureTool): MockHostAction[]
 }
@@ -130,6 +140,7 @@ export function defineFeature<V>(definition: FeatureDefinition<V>): Feature<V> {
     if (ns !== STANDARD_NAMESPACE && !NAMESPACE.test(ns)) fail(`${d.id}: emit namespace "${ns}" must be "mcp" or a reverse-domain name`)
     if (typeof rule !== "object" || rule === null) fail(`${d.id}: emit["${ns}"] must be an object`)
     if (rule.toolMeta !== undefined && (typeof rule.toolMeta !== "function" || d.scope !== "command")) fail(`${d.id}: emit["${ns}"].toolMeta must be a function (scope "command")`)
+    if (rule.resourceMeta !== undefined && (typeof rule.resourceMeta !== "function" || d.scope !== "command")) fail(`${d.id}: emit["${ns}"].resourceMeta must be a function (scope "command")`)
     if (rule.plugin !== undefined && (typeof rule.plugin !== "function" || d.scope !== "plugin")) fail(`${d.id}: emit["${ns}"].plugin must be a function (scope "plugin")`)
     if (rule.requires !== undefined && (!Array.isArray(rule.requires) || !rule.requires.every((r) => typeof r === "string" && r !== ""))) {
       fail(`${d.id}: emit["${ns}"].requires must be an array of extension IDs`)
@@ -201,12 +212,26 @@ function parseDeclaration(feature: Feature, value: unknown, at: string): { probl
   return { problems: [], value: json }
 }
 
-/** 도구 _meta 출력 한 건 (manifest commands[].featureMeta) */
+/** _meta 출력 한 건 (manifest commands[].featureMeta) */
 export interface FeatureMetaEntry {
   feature: string
   namespace: string
   meta: Record<string, unknown>
   requires?: string[]
+  /** 출력 위치. 없음 = 도구 _meta, uiResource = UI 자원 content item _meta (specs/extensions.md §4) */
+  on?: "uiResource"
+}
+
+/** 도구 _meta 출력만. 없으면 undefined */
+export function toolFeatureMeta(entries: readonly FeatureMetaEntry[] | undefined): FeatureMetaEntry[] | undefined {
+  const out = (entries ?? []).filter((e) => e.on === undefined)
+  return out.length > 0 ? out : undefined
+}
+
+/** UI 자원 content item _meta 출력만. 없으면 undefined */
+export function resourceFeatureMeta(entries: readonly FeatureMetaEntry[] | undefined): FeatureMetaEntry[] | undefined {
+  const out = (entries ?? []).filter((e) => e.on === "uiResource")
+  return out.length > 0 ? out : undefined
 }
 
 /** 명령어의 기능 선언 결과 (RegisteredCommand) */
@@ -260,13 +285,18 @@ export function commandFeatures(context: FeatureCommandContext, catalog: Readonl
       for (const message of feature.validate?.(value, context) ?? []) problems.push(`${at}: ${message}`)
       for (const out of Object.keys(feature.emit).sort()) {
         const rule = feature.emit[out]!
-        if (rule.toolMeta === undefined) continue
-        const meta = rule.toolMeta(value)
-        featureMeta.push({ feature: feature.id, namespace: out, meta: structuredClone(meta), ...(rule.requires ? { requires: [...rule.requires] } : {}) })
+        if (rule.toolMeta !== undefined) {
+          const meta = rule.toolMeta(value)
+          featureMeta.push({ feature: feature.id, namespace: out, meta: structuredClone(meta), ...(rule.requires ? { requires: [...rule.requires] } : {}) })
+        }
+        if (rule.resourceMeta !== undefined) {
+          if (context.ui?.entry === undefined) problems.push(`${at}: needs ui.entry (there is no UI resource)`)
+          else featureMeta.push({ feature: feature.id, namespace: out, meta: structuredClone(rule.resourceMeta(value)), on: "uiResource" })
+        }
       }
     }
   }
-  problems.push(...metaConflicts(featureMeta))
+  problems.push(...metaConflicts(featureMeta.filter((e) => e.on === undefined)), ...metaConflicts(featureMeta.filter((e) => e.on === "uiResource"), "resource"))
   if (problems.length > 0) return { problems, features: {} }
   return {
     problems,
@@ -284,13 +314,18 @@ function hasDeclared(extensions: Record<string, unknown>, feature: Feature): boo
 }
 
 /** 같은 최상위 키 안의 같은 하위 키를 두 출처가 씀 · 예약 키 */
-function metaConflicts(entries: readonly FeatureMetaEntry[]): string[] {
+function metaConflicts(entries: readonly FeatureMetaEntry[], on: "tool" | "resource" = "tool"): string[] {
   const problems: string[] = []
   const owner = new Map<string, string>()
   for (const entry of entries) {
     for (const [top, value] of Object.entries(entry.meta)) {
       if (top.startsWith(RESERVED_META_PREFIX)) {
         problems.push(`${entry.feature}: _meta["${top}"] is reserved for mext`)
+        continue
+      }
+      // UI 자원 _meta.ui (csp · permissions · prefersBorder · domain) = ui 필드 소유
+      if (on === "resource" && top === "ui") {
+        problems.push(`${entry.feature}: UI resource _meta.ui is written by the ui field`)
         continue
       }
       const subs = isPlainObject(value) ? Object.keys(value) : [""]
@@ -317,7 +352,7 @@ function sortValues(values: ExtensionValues): ExtensionValues {
   )
 }
 
-/** 도구 _meta 에 기능 출력 병합 (최상위 키별 한 단계). base 는 바꾸지 않는다 */
+/** _meta 에 기능 출력 병합 (최상위 키별 한 단계). base 는 바꾸지 않는다. entries = 같은 위치 (toolFeatureMeta · resourceFeatureMeta) */
 export function mergeFeatureMeta(base: Record<string, unknown>, entries: readonly FeatureMetaEntry[] | undefined): Record<string, unknown> {
   if (!entries || entries.length === 0) return base
   const out: Record<string, unknown> = { ...base }
@@ -377,8 +412,9 @@ function hasOwnTool(ui: Readonly<CommandUi> | undefined, tools: string | undefin
 export function featureProjectIssues(registry: Registry, options: { tools?: string | undefined }): BuildIssue[] {
   const issues: BuildIssue[] = []
   for (const c of registry.commands.values()) {
-    if (!c.featureMeta || hasOwnTool(c.ui, options.tools)) continue
-    const features = [...new Set(c.featureMeta.map((e) => e.feature))]
+    const toolMeta = toolFeatureMeta(c.featureMeta)
+    if (!toolMeta || hasOwnTool(c.ui, options.tools)) continue
+    const features = [...new Set(toolMeta.map((e) => e.feature))]
     issues.push({
       code: "INVALID_EXTENSION",
       message: `${features.join(", ")} needs its own tool: add ui to the command or set tools: "command" (specs/extensions.md §4)`,

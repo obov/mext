@@ -1,6 +1,7 @@
 import { ProtocolError, ProtocolErrorCode, ResourceNotFoundError, type McpServer, type ServerContext } from "@modelcontextprotocol/server"
 import type { MextApp } from "../command.ts"
 import { isDeclaredError } from "../errors.ts"
+import { mergeFeatureMeta } from "../features.ts"
 import { observeSpan, reportCommandError, type Instrumentation, type Transport } from "../instrumentation.ts"
 import { hasScope, type Principal } from "../principal.ts"
 import { matchResource, type RegisteredResource, type ResourceContext, type ResourceListItem, type ResourceSet } from "../resource.ts"
@@ -80,7 +81,9 @@ async function readUiResource(
   const target = { span: `mext.resource ${entry.uri}`, attributes: { "mext.resource.uri": entry.uri }, name: entry.uri, info: { resource: entry.uri } }
   const html = await runHandler(options, target, ctx, () => ui.views.html(entry.id))
   if (html === undefined) throw new ResourceNotFoundError(entry.uri)
-  const content: ResourceContents = { uri: entry.uri, mimeType: UI_MIME_TYPE, text: html, ...(entry.meta ? { _meta: { ui: entry.meta } } : {}) }
+  // _meta = ui (화면 csp 등) + 기능 출력 (예 openai/ui 표시 방식, specs/extensions.md §4)
+  const meta = mergeFeatureMeta(entry.meta ? { ui: entry.meta } : {}, entry.featureMeta)
+  const content: ResourceContents = { uri: entry.uri, mimeType: UI_MIME_TYPE, text: html, ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}) }
   return { contents: [content], ...ui.cache }
 }
 

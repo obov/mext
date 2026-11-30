@@ -2,7 +2,7 @@ import { surfaceOf } from "../caller.ts"
 import type { ContentBlock } from "../content.ts"
 import { exposedRegistry } from "../expose.ts"
 import { isDeclaredError, MextError } from "../errors.ts"
-import { mergeFeatureMeta, type FeatureMetaEntry } from "../features.ts"
+import { mergeFeatureMeta, toolFeatureMeta, type FeatureMetaEntry } from "../features.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
@@ -152,6 +152,7 @@ function dispatchers(all: readonly RegisteredCommand[], exposure: "execute" | "s
 function commandTool(entry: RegisteredCommand, options: DispatcherToolOptions): DispatcherTool {
   const { id, description: _d, inputSchema: _i, outputSchema: _o, file: _f, ...meta } = describeCommand(entry)
   const c = entry.command
+  const toolMeta = toolFeatureMeta(entry.featureMeta)
   const tool: DispatcherTool = {
     name: id,
     // deprecated = 설명 앞에 "Deprecated: use <replacement>." (specs/http.md §6.2)
@@ -163,9 +164,9 @@ function commandTool(entry: RegisteredCommand, options: DispatcherToolOptions): 
     readOnly: false,
     command: id,
     // 확장 기능 출력 = 최상위 키별 병합 (specs/extensions.md §4)
-    _meta: mergeFeatureMeta({ [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? { ui: uiToolMeta(entry.ui, options.serverName, id) } : {}) }, entry.featureMeta),
+    _meta: mergeFeatureMeta({ [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? { ui: uiToolMeta(entry.ui, options.serverName, id) } : {}) }, toolMeta),
   }
-  if (entry.featureMeta !== undefined) tool.featureMeta = entry.featureMeta
+  if (toolMeta !== undefined) tool.featureMeta = toolMeta
   if (entry.outputSchema !== undefined) tool.outputSchema = entry.outputSchema
   if (isAppOnly(entry.ui)) tool.appOnly = true
   return tool

@@ -134,6 +134,9 @@ ui: { visibility: ["app"] }
 // 사용자가 호스트 UI (ChatGPT 사이드바 · 대화 탭) 에서 직접 여는 화면. 입력 {} 로 부를 수 있어야 한다 (specs/extensions.md 기능 카탈로그)
 ui: "./_views/list.html",
 extensions: { "com.openai": { entrypoints: ["global", "thread"] } }
+
+// ChatGPT 표시 방식 (UI 자원 _meta["openai/ui"]). inline · fullscreen
+extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" } } }
 ```
 
 ```text

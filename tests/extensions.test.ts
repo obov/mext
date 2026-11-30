@@ -286,3 +286,87 @@ describe("mext.config.ts plugin · features (§2.2 · §2.3)", () => {
     assert.equal((await loadConfig(ok)).plugin?.name, "todo")
   })
 })
+
+describe("com.openai/displayModes (§3.3, UI 자원 출력)", () => {
+  const display = (value: unknown, ui: unknown = { entry: "./v.html", csp: { connectDomains: ["https://api.example"] } }) =>
+    issuesOf(cmd({ ui, extensions: { "com.openai": { displayModes: value } } }), [])
+
+  test("선언 오류 = INVALID_EXTENSION (pip · 빈 배열 · 중복 · preferred 밖 · 빈 객체 · 모르는 키 · ui.entry 없음)", () => {
+    const at = 'extensions["com.openai"].displayModes'
+    assert.match(display({ availableDisplayModes: ["pip"] })[0]![1], /^extensions\["com\.openai"\]\.displayModes\.availableDisplayModes\.0: Invalid option/)
+    assert.deepEqual(display({ availableDisplayModes: [] }), [["INVALID_EXTENSION", `${at}.availableDisplayModes: must not be empty (omit it to support every mode)`]])
+    assert.deepEqual(display({ availableDisplayModes: ["inline", "inline"] }), [["INVALID_EXTENSION", `${at}.availableDisplayModes: has duplicates`]])
+    assert.deepEqual(display({ availableDisplayModes: ["inline"], preferredDisplayMode: "fullscreen" }), [
+      ["INVALID_EXTENSION", `${at}.preferredDisplayMode: must be one of availableDisplayModes`],
+    ])
+    assert.deepEqual(display({}), [["INVALID_EXTENSION", `${at}: needs availableDisplayModes or preferredDisplayMode`]])
+    assert.match(display({ preferred: "inline" })[0]![1], /displayModes: Unrecognized key/)
+    assert.deepEqual(display({ preferredDisplayMode: "inline" }, { visibility: ["app"] }), [["INVALID_EXTENSION", `${at}: needs ui.entry (there is no UI resource)`]])
+    assert.deepEqual(display({ availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" }), [])
+  })
+
+  test("resources/read content item _meta = ui + openai/ui (선언 값). 도구 _meta · resources/list 에는 없다. 자기 도구 검사 대상 아님", async () => {
+    const value = { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" }
+    const registry = withViews(
+      createRegistry({
+        commands: [
+          {
+            id: "a.one",
+            file: "a/one.ts",
+            command: cmd({ readOnly: true, ui: { entry: "./v.html", prefersBorder: true }, extensions: { "com.openai": { displayModes: value, entrypoints: ["global"] } } }),
+          },
+        ],
+      }),
+      { html: async (id) => `<p>${id}</p>` },
+    )
+    const entry = registry.commands.get("a.one")!
+    assert.deepEqual(entry.featureMeta?.map((e) => [e.feature, e.on ?? "tool"]), [
+      ["com.openai/displayModes", "uiResource"],
+      ["com.openai/entrypoints", "tool"],
+    ])
+    await withHttp({ registry, name: "ex", tools: "execute" }, async (server) => {
+      const apps = { meta: { [CLIENT_CAPABILITIES_KEY]: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } } } }
+      const read = await result<{ contents: { _meta?: Record<string, unknown> }[] }>(
+        await rpc(server.url, "resources/read", { uri: "ui://ex/a.one" }, { ...apps, headers: { "Mcp-Name": "ui://ex/a.one" } }),
+      )
+      assert.deepEqual(read.contents[0]!._meta, { ui: { prefersBorder: true }, "openai/ui": value })
+      const listed = await result<{ resources: { uri: string; _meta?: Record<string, unknown> }[] }>(await rpc(server.url, "resources/list", {}, apps))
+      assert.deepEqual(listed.resources.find((r) => r.uri === "ui://ex/a.one")?._meta, { ui: { prefersBorder: true } })
+      const tools = await result<{ tools: { name: string; _meta?: Record<string, unknown> }[] }>(await rpc(server.url, "tools/list", {}, apps))
+      assert.deepEqual(tools.tools.find((t) => t.name === "a.one")?._meta?.["openai/ui"], { entrypoints: [{ type: "global" }] })
+    })
+    // ui._meta 쓰기 = 충돌
+    const owner = defineFeature({ id: "com.example/ui", scope: "command", status: "vendor", declare: z.literal(true), emit: { "com.example": { resourceMeta: () => ({ ui: { x: 1 } }) } } }) as Feature
+    assert.deepEqual(issuesOf(cmd({ ui: "./v.html", extensions: { "com.example": { ui: true } } }), [owner]), [
+      ["INVALID_EXTENSION", "com.example/ui: UI resource _meta.ui is written by the ui field"],
+    ])
+  })
+
+  test("mext build → mext start (loadBuild) 같은 UI 자원 _meta. dispatcher 모드 (자기 도구 없음) 도 빌드 통과", async () => {
+    const dir = writeProject("display-built", {
+      "package.json": JSON.stringify({ name: "x", type: "module", dependencies: { "@obov/mext": "*", zod: "*" } }),
+      "mext.config.ts": `export default { mcp: { name: "d" } }\n`,
+      "commands/a/one.ts": `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand({ description: "one", input: z.object({}), readOnly: true, ui: "./_v.html", extensions: { "com.openai": { displayModes: { preferredDisplayMode: "fullscreen" } } }, execute: () => 1 })\n`,
+      "commands/a/_v.html": "<!doctype html><p>v</p>\n",
+    })
+    await buildProject({ cwd: dir })
+    const manifest = JSON.parse(readFileSync(join(dir, ".mext/manifest.json"), "utf8")) as BuildManifest
+    assert.deepEqual(manifest.commands[0]!.featureMeta, [{ feature: "com.openai/displayModes", namespace: "com.openai", meta: { "openai/ui": { preferredDisplayMode: "fullscreen" } }, on: "uiResource" }])
+    const { registry } = await loadBuild(join(dir, ".mext"))
+    await withHttp({ registry, name: "d", tools: "execute" }, async (server) => {
+      const read = await result<{ contents: { _meta?: Record<string, unknown> }[] }>(await rpc(server.url, "resources/read", { uri: "ui://d/a.one" }, { headers: { "Mcp-Name": "ui://d/a.one" } }))
+      assert.deepEqual(read.contents[0]!._meta, { "openai/ui": { preferredDisplayMode: "fullscreen" } })
+    })
+  })
+
+  test("checks: UI 자원 content item 의 openai/ui 점검 (resource 없음 = 점검 없음)", () => {
+    const feature = featureCatalog().get("com.openai/displayModes")!
+    const tool = { name: "a.one" }
+    assert.deepEqual(feature.checks!(tool), [])
+    assert.deepEqual(feature.checks!(tool, { resource: { _meta: { "openai/ui": { availableDisplayModes: ["inline"], preferredDisplayMode: "inline" } } } }), [])
+    assert.deepEqual(feature.checks!(tool, { resource: { _meta: { "openai/ui": { availableDisplayModes: ["pip", "inline"], preferredDisplayMode: "fullscreen" } } } }), [
+      'displayModes: "pip" is not a ChatGPT display mode (inline · fullscreen)',
+      'displayModes: preferredDisplayMode "fullscreen" is not in availableDisplayModes',
+    ])
+  })
+})

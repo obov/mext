@@ -172,8 +172,57 @@ function entrypointChecks(tool: { inputSchema?: Record<string, unknown>; annotat
   return warnings
 }
 
+/** ChatGPT 표시 방식 (pip 없음) */
+export const OPENAI_DISPLAY_MODES = ["inline", "fullscreen"] as const
+
+/**
+ * UI 자원 content item 의 _meta["openai/ui"] 표시 방식 (specs/extensions.md §3.3). 화면 초기화 전에 ChatGPT 가 방식을 고른다
+ * (MCP Apps appCapabilities.availableDisplayModes 는 초기화 뒤에만 알 수 있다)
+ */
+export const openAiDisplayModes = defineFeature({
+  id: "com.openai/displayModes",
+  scope: "command",
+  status: "vendor",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#display-modes",
+  declare: z
+    .strictObject({
+      availableDisplayModes: z
+        .array(z.enum(OPENAI_DISPLAY_MODES))
+        .min(1, "must not be empty (omit it to support every mode)")
+        .refine((v) => new Set(v).size === v.length, "has duplicates")
+        .optional(),
+      preferredDisplayMode: z.enum(OPENAI_DISPLAY_MODES).optional(),
+    })
+    .refine((v) => v.availableDisplayModes !== undefined || v.preferredDisplayMode !== undefined, "needs availableDisplayModes or preferredDisplayMode")
+    .refine(
+      (v) => v.preferredDisplayMode === undefined || v.availableDisplayModes === undefined || v.availableDisplayModes.includes(v.preferredDisplayMode),
+      { message: "must be one of availableDisplayModes", path: ["preferredDisplayMode"] },
+    ),
+  emit: { "com.openai": { resourceMeta: (value) => ({ [OPENAI_UI]: value }) } },
+  checks: (_tool, context) => displayModeChecks(context?.resource?._meta),
+})
+
+/** UI 자원 content item 의 openai/ui 표시 방식 점검 (mext 서버가 아니어도 같은 규칙) */
+function displayModeChecks(meta: unknown): string[] {
+  const ui = (meta as Record<string, unknown> | undefined)?.[OPENAI_UI] as { availableDisplayModes?: unknown; preferredDisplayMode?: unknown } | undefined
+  if (typeof ui !== "object" || ui === null) return []
+  const warnings: string[] = []
+  const known = (v: unknown): boolean => (OPENAI_DISPLAY_MODES as readonly unknown[]).includes(v)
+  const available = ui.availableDisplayModes
+  if (available !== undefined) {
+    if (!Array.isArray(available) || available.length === 0) warnings.push("displayModes: availableDisplayModes must be a non-empty array")
+    else for (const v of available.filter((x) => !known(x))) warnings.push(`displayModes: ${JSON.stringify(v)} is not a ChatGPT display mode (inline · fullscreen)`)
+  }
+  const preferred = ui.preferredDisplayMode
+  if (preferred !== undefined) {
+    if (!known(preferred)) warnings.push(`displayModes: preferredDisplayMode ${JSON.stringify(preferred)} is not a ChatGPT display mode (inline · fullscreen)`)
+    else if (Array.isArray(available) && !available.includes(preferred)) warnings.push(`displayModes: preferredDisplayMode ${JSON.stringify(preferred)} is not in availableDisplayModes`)
+  }
+  return warnings
+}
+
 /** 내장 기능. id 순 */
-export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiEntrypoints, openAiInterface] as readonly Feature[]
+export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiDisplayModes, openAiEntrypoints, openAiInterface] as readonly Feature[]
 
 /** 카탈로그 = 내장 + 프로젝트 features (id → 기능, id 순). 중복 id = TypeError */
 export function featureCatalog(extra: readonly Feature[] = []): ReadonlyMap<string, Feature> {

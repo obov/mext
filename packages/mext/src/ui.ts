@@ -1,6 +1,7 @@
 import { statSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
+import type { FeatureMetaEntry } from "./features.ts"
 import { filterRegistry, type RegisteredCommand, type Registry } from "./registry.ts"
 import { resourceEntries } from "./resource.ts"
 
@@ -222,6 +223,8 @@ export interface UiResourceEntry {
   description: string
   /** _meta.ui (csp · permissions · prefersBorder · domain 중 적은 것). 없음 = _meta 없음 */
   meta?: Record<string, unknown>
+  /** 기능 출력 (on uiResource, specs/extensions.md §4). read 응답 content item 에만 병합 (목록 항목에는 없다) */
+  featureMeta?: readonly FeatureMetaEntry[]
 }
 
 /** 자원 _meta.ui 값 (적은 것만, 키 순서 고정). permissions = 사양 모양 { <이름>: {} }. 없음 = undefined */
@@ -238,7 +241,14 @@ export function uiResourceEntries(registry: Registry, serverName: string | undef
     .filter((c) => c.ui!.entry !== undefined)
     .map((c) => {
       const meta = uiResourceMeta(c.ui!)
-      return { uri: uiUri(serverName, c.id), id: c.id, description: c.command.description, ...(meta ? { meta } : {}) }
+      const featureMeta = (c.featureMeta ?? []).filter((e) => e.on === "uiResource")
+      return {
+        uri: uiUri(serverName, c.id),
+        id: c.id,
+        description: c.command.description,
+        ...(meta ? { meta } : {}),
+        ...(featureMeta.length > 0 ? { featureMeta } : {}),
+      }
     })
     .sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0))
 }

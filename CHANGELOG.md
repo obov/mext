@@ -12,6 +12,8 @@
 ```text
 기능 카탈로그     defineCommand extensions · defineFeature · mext.config.ts plugin · features (specs/extensions.md)
                  선언 이름 = 벤더 문서 그대로. 모르는 namespace · key = 빌드 오류 INVALID_EXTENSION
+com.openai/displayModes
+                 UI 자원 content item _meta["openai/ui"].availableDisplayModes · preferredDisplayMode (ChatGPT 표시 방식)
 mext build --target openai
                  .mext/targets/openai/ = Agent Plugins 1.0 plugin 루트 (plugin.json · mcp.json · skills/ · .app.json · 자산).
                  검사 = INVALID_PLUGIN · INVALID_SKILL (Agent Skills frontmatter), Skill 본문의 없는 명령어 ID = 경고
