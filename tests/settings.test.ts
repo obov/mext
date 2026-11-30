@@ -19,6 +19,7 @@ import {
 } from "@obov/mext"
 import { startMcpHttpServer } from "@obov/mext"
 import { call as rawCall, legacyRpc, readRpc, rpc, withHttp, type RpcOptions } from "./support/boundary.ts"
+import { otherSettingValue, settingsReadProblems, settingsServerFindings } from "../packages/mext/src/settings.ts"
 
 const call = async (url: string, tool: string, args: Record<string, unknown>, options?: RpcOptions): Promise<any> => rawCall(url, tool, args, options)
 
@@ -266,5 +267,60 @@ describe("com.openai/settings 서버", () => {
     )
     // execute 노출 = 명령어 도구 없음 (ui 명령어만)
     await assert.rejects(start({ tools: "execute" }), /layout tool prefs\.show is not a tool of this server/)
+  })
+})
+
+describe("settings 실서버 점검 (mext test, 모양을 가정하지 않음)", () => {
+  const read = { name: "s.read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true }, outputSchema: { type: "object", required: ["schema", "values"] } }
+  const update = { name: "s.update", inputSchema: { type: "object", properties: { set: { type: "object" } }, required: ["set"] } }
+  const caps = (value: unknown, place = "extensions") => ({ [place]: { "openai/settings": value } })
+
+  test("광고 = extensions 없으면 experimental. 도구 이름 · 목록 없음 = fail, 도구 모양 = warn", () => {
+    assert.deepEqual(settingsServerFindings({}, [read, update]), { fail: [], warn: [] })
+    assert.deepEqual(settingsServerFindings(caps({ readTool: "s.read", updateTool: "s.update" }, "experimental"), [read, update]), { fail: [], warn: [] })
+    assert.deepEqual(settingsServerFindings(caps({ readTool: "s.read", updateTool: "s.gone" }), [read, update]).fail, ["updateTool s.gone is not in tools/list"])
+    assert.deepEqual(settingsServerFindings(caps({ readTool: " ", updateTool: "s.update" }), [read, update]).fail, ["readTool must be a non-blank tool name"])
+    const bare = settingsServerFindings(caps({ readTool: "r", updateTool: "u" }), [{ name: "r", inputSchema: { required: ["x"] } }, { name: "u", inputSchema: {} }])
+    assert.deepEqual(bare.warn.map((w) => `${w.tool}: ${w.message}`), [
+      "r: hosts call the read tool with {}, but inputSchema requires x",
+      "r: the read tool should be read-only (annotations.readOnlyHint is not true)",
+      "r: the read tool must declare an outputSchema (SettingsReadResult)",
+      "u: inputSchema has no set object (SettingsUpdateArguments)",
+    ])
+  })
+
+  test("read 결과 모양: 원시 타입 · title · values 전부 · 규칙 · layout 참조", () => {
+    const tools = [read, update, { name: "app.open", inputSchema: {} }, { name: "app.need", inputSchema: { required: ["id"] } }]
+    assert.deepEqual(settingsReadProblems({ schema: { properties: { a: { type: "boolean", title: "A" } } }, values: { a: true } }, tools), [])
+    assert.deepEqual(
+      settingsReadProblems(
+        {
+          schema: { properties: { a: { type: "object", title: "A" }, b: { type: "integer" }, c: { type: "string", title: "C", enum: ["x"] } } },
+          values: { b: 1.5, c: "y" },
+          layout: [{ kind: "group", title: "G", items: [{ kind: "property", property: "z" }, { kind: "tool", tool: "app.gone" }, { kind: "tool", tool: "app.need" }, { kind: "tool", tool: "app.open" }] }, { title: "no kind" }],
+        },
+        tools,
+      ),
+      [
+        'schema.properties.a: type "object" is not boolean · string · number · integer',
+        "schema.properties.b: title is missing",
+        "values.b must be an integer",
+        'values.c must be one of "x"',
+        "layout[0]: property z is not in schema.properties",
+        "layout[0]: tool app.gone is not in tools/list",
+        "layout[0]: tool app.need is called with {}, but inputSchema requires id",
+        'layout[1] must be { kind: "group", title, items }',
+      ],
+    )
+    assert.deepEqual(settingsReadProblems(undefined, tools), ["read result has no structuredContent object"])
+  })
+
+  test("왕복 값: boolean 반대 · enum 다른 값 · 범위 안 다른 값 · 그 외 같은 값", () => {
+    assert.equal(otherSettingValue({ type: "boolean" }, false), true)
+    assert.equal(otherSettingValue({ type: "string", enum: ["a", "b"] }, "a"), "b")
+    assert.equal(otherSettingValue({ type: "string" }, "x"), "x")
+    assert.equal(otherSettingValue({ type: "integer", maximum: 5 }, 5), 4)
+    assert.equal(otherSettingValue({ type: "number", multipleOf: 0.5 }, 1), 1.5)
+    assert.equal(otherSettingValue({ type: "integer", minimum: 3, maximum: 3 }, 3), 3)
   })
 })

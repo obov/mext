@@ -279,3 +279,68 @@ describe("file entrypoint · 거부 · 실행 실패 · 산출물 실패 (프로
     }
   })
 })
+
+describe("settings (com.openai/settings, specs/extensions.md §6)", () => {
+  const children: ChildProcessWithoutNullStreams[] = []
+  after(() => {
+    for (const child of children) child.kill()
+  })
+  const command = (body: string) => `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand(${body})\n`
+  const SETTINGS = `{ schema: { properties: { units: { type: "string", title: "Units", enum: ["mm", "in"] }, grid: { type: "boolean", title: "Show grid" } } },
+    values: { units: "mm", grid: false }, layout: [{ kind: "group", title: "Display", items: [{ kind: "property", property: "units" }, { kind: "tool", tool: "prefs.show" }] }] }`
+  async function project(name: string, files: Record<string, string>): Promise<{ dir: string; url: string }> {
+    const dir = join(tmp, name)
+    for (const [file, content] of Object.entries({ "package.json": JSON.stringify({ name, type: "module", dependencies: { "@obov/mext": "*", zod: "*" } }), ...files })) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
+      writeFileSync(join(dir, file), content)
+    }
+    await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir")
+    const { child, url } = await startDev(dir)
+    children.push(child)
+    return { dir, url }
+  }
+
+  test("mext 선언 = 단계 3 왕복 pass (read · update · read · 복원) · 수동 체크리스트 (그룹 · Other settings · tool 버튼)", async () => {
+    const { dir } = await project("prefs", {
+      "mext.config.ts": `import { defineConfig, memoryState } from "@obov/mext"
+export default defineConfig({ tools: "command", state: memoryState(), auth: () => ({ id: "u", kind: "token", scopes: [] }),
+  mcp: { name: "prefs", extensions: { "com.openai": { settings: ${SETTINGS} } } }, plugin: { name: "prefs", version: "1.0.0" } })\n`,
+      "commands/prefs/show.ts": command(`{ description: "Show settings", input: z.object({}), readOnly: true, execute: (_i, ctx) => ctx.settings() }`),
+    })
+    const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"])
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    const report = JSON.parse(r.stdout) as Report
+    assert.deepEqual(stepOf(report, "mock-host").items.map((i) => [i.status, i.tool, i.message]), [
+      ["pass", "settings.read", "com.openai/settings: read {}: 2 settings, 1 group"],
+      ["pass", "settings.update", 'com.openai/settings: update { set: { units: "in" } }: saved and read back, restored'],
+    ])
+    assert.equal(stepOf(report, "server").items.filter((i) => i.message.includes("settings")).length, 0)
+    const manual = stepOf(report, "manual").items.map((i) => i.message)
+    assert.ok(manual.includes("ChatGPT: plugin details page shows 2 settings (Display · Other settings); changing one persists after reopening"), manual.join("\n"))
+    assert.ok(manual.includes("prefs.show: the settings button shows a spinner, then a tooltip with the result text"), manual.join("\n"))
+  })
+
+  test("직접 구현한 서버 (experimental 광고): 저장하지 않음 = fail · 도구 모양 warn", async () => {
+    const { dir } = await project("fake", {
+      "mext.config.ts": `export default { tools: "command", auth: () => ({ id: "u", kind: "token", scopes: [] }),
+  mcp: { name: "fake", capabilities: { experimental: { "openai/settings": { readTool: "fake.read", updateTool: "fake.update" } } } }, plugin: { name: "fake", version: "1.0.0" } }\n`,
+      // read = readOnly 아님 · outputSchema 없음 (warn), update = 저장하지 않고 기본값을 돌려준다 (fail)
+      "commands/fake/read.ts": command(`{ description: "Read", input: z.object({}), execute: () => ({ schema: { type: "object", properties: { grid: { type: "boolean", title: "Grid" } } }, values: { grid: false } }) }`),
+      "commands/fake/update.ts": command(`{ description: "Update", input: z.object({ set: z.record(z.string(), z.unknown()) }), execute: () => ({ values: { grid: false } }) }`),
+    })
+    const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"])
+    assert.equal(r.code, 1, r.stdout + r.stderr)
+    const report = JSON.parse(r.stdout) as Report
+    assert.deepEqual(
+      stepOf(report, "server").items.filter((i) => i.message.startsWith("com.openai/settings")).map((i) => [i.status, i.tool, i.message]),
+      [
+        ["warn", "fake.read", "com.openai/settings: the read tool should be read-only (annotations.readOnlyHint is not true)"],
+        ["warn", "fake.read", "com.openai/settings: the read tool must declare an outputSchema (SettingsReadResult)"],
+      ],
+    )
+    assert.deepEqual(stepOf(report, "mock-host").items.map((i) => [i.status, i.message]), [
+      ["pass", "com.openai/settings: read {}: 1 setting, 0 groups"],
+      ["fail", "com.openai/settings: update { set: { grid: true } }: response values.grid = false"],
+    ])
+  })
+})

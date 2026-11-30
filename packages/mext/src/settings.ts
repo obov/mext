@@ -361,6 +361,128 @@ export function settingsToolProblems(declaration: SettingsDeclaration, tools: re
   return problems.map((p) => `com.openai/settings: ${p}`)
 }
 
+/* 실서버 출력 점검 (mext test · inspector, specs/extensions.md §6). mext 서버가 아니어도 같은 규칙: 모양을 가정하지 않는다 */
+
+/** tools/list 항목 (점검에 쓰는 필드) */
+export interface SettingsRemoteTool {
+  name: string
+  title?: unknown
+  inputSchema?: Record<string, unknown>
+  outputSchema?: unknown
+  annotations?: Record<string, unknown>
+  _meta?: Record<string, unknown>
+}
+
+/** server capabilities 의 settings 광고: extensions["openai/settings"] 없으면 experimental. 없음 = undefined */
+export function advertisedSettings(server: unknown): { readTool: unknown; updateTool: unknown } | undefined {
+  const caps = isPlainObject(server) ? server : {}
+  for (const place of ["extensions", "experimental"]) {
+    const block = caps[place]
+    const value = isPlainObject(block) ? block[SETTINGS_CAPABILITY] : undefined
+    if (isPlainObject(value)) return { readTool: value.readTool, updateTool: value.updateTool }
+  }
+  return undefined
+}
+
+/** 단계 2: 도구 이름 · tools/list 존재 = fail 문제, 도구 모양 = warn */
+export function settingsServerFindings(server: unknown, tools: readonly SettingsRemoteTool[]): { fail: string[]; warn: { tool: string; message: string }[] } {
+  const advertised = advertisedSettings(server)
+  if (advertised === undefined) return { fail: [], warn: [] }
+  const fail: string[] = []
+  const warn: { tool: string; message: string }[] = []
+  const byName = new Map(tools.map((t) => [t.name, t]))
+  for (const field of ["readTool", "updateTool"] as const) {
+    const name = advertised[field]
+    if (typeof name !== "string" || name.trim() === "") fail.push(`${field} must be a non-blank tool name`)
+    else if (!byName.has(name)) fail.push(`${field} ${name} is not in tools/list`)
+  }
+  const read = typeof advertised.readTool === "string" ? byName.get(advertised.readTool) : undefined
+  if (read) {
+    if (requiredOf(read.inputSchema).length > 0) warn.push({ tool: read.name, message: `hosts call the read tool with {}, but inputSchema requires ${requiredOf(read.inputSchema).join(", ")}` })
+    if (read.annotations?.readOnlyHint !== true) warn.push({ tool: read.name, message: `the read tool should be read-only (annotations.readOnlyHint is not true)` })
+    const output = isPlainObject(read.outputSchema) ? read.outputSchema : undefined
+    if (output === undefined) warn.push({ tool: read.name, message: `the read tool must declare an outputSchema (SettingsReadResult)` })
+    else {
+      const missing = ["schema", "values"].filter((k) => !requiredOf(output).includes(k))
+      if (missing.length > 0) warn.push({ tool: read.name, message: `outputSchema.required lacks ${missing.join(", ")}` })
+    }
+  }
+  const update = typeof advertised.updateTool === "string" ? byName.get(advertised.updateTool) : undefined
+  if (update) {
+    const properties = update.inputSchema?.properties
+    if (!isPlainObject(properties) || !isPlainObject(properties.set)) warn.push({ tool: update.name, message: `inputSchema has no set object (SettingsUpdateArguments)` })
+    else if (!requiredOf(update.inputSchema).includes("set")) warn.push({ tool: update.name, message: `inputSchema.required lacks set` })
+  }
+  return { fail, warn }
+}
+
+/** 단계 3: read 결과 (structuredContent) 의 모양 문제 (원문 SettingsReadResult). tools = tools/list (layout tool 참조) */
+export function settingsReadProblems(result: unknown, tools: readonly SettingsRemoteTool[]): string[] {
+  if (!isPlainObject(result)) return ["read result has no structuredContent object"]
+  const problems: string[] = []
+  const schema = isPlainObject(result.schema) ? result.schema : undefined
+  const properties = isPlainObject(schema?.properties) ? schema.properties : undefined
+  if (properties === undefined) return ["schema.properties is missing"]
+  const values = isPlainObject(result.values) ? result.values : undefined
+  if (values === undefined) problems.push("values is missing")
+  for (const [key, property] of Object.entries(properties)) {
+    const type = isPlainObject(property) ? property.type : undefined
+    if (!["boolean", "string", "number", "integer"].includes(type as string)) {
+      problems.push(`schema.properties.${key}: type ${JSON.stringify(type)} is not boolean · string · number · integer`)
+      continue
+    }
+    if (!isPlainObject(property) || typeof property.title !== "string" || property.title.trim() === "") problems.push(`schema.properties.${key}: title is missing`)
+    if (values === undefined) continue
+    if (!(key in values)) problems.push(`values.${key} is missing (every property needs a current or default value)`)
+    else {
+      const problem = settingValueProblem(property, values[key])
+      if (problem !== undefined) problems.push(`values.${key} ${problem}`)
+    }
+  }
+  const byName = new Map(tools.map((t) => [t.name, t]))
+  if (result.layout !== undefined) {
+    if (!Array.isArray(result.layout)) problems.push("layout must be an array")
+    else {
+      for (const [g, group] of result.layout.entries()) {
+        const items = isPlainObject(group) && Array.isArray(group.items) ? group.items : undefined
+        if (!isPlainObject(group) || group.kind !== "group" || typeof group.title !== "string" || items === undefined) {
+          problems.push(`layout[${g}] must be { kind: "group", title, items }`)
+          continue
+        }
+        for (const item of items) {
+          if (isPlainObject(item) && item.kind === "property" && typeof item.property === "string") {
+            if (!(item.property in properties)) problems.push(`layout[${g}]: property ${item.property} is not in schema.properties`)
+          } else if (isPlainObject(item) && item.kind === "tool" && typeof item.tool === "string") {
+            const tool = byName.get(item.tool)
+            if (tool === undefined) problems.push(`layout[${g}]: tool ${item.tool} is not in tools/list`)
+            else if (requiredOf(tool.inputSchema).length > 0) problems.push(`layout[${g}]: tool ${item.tool} is called with {}, but inputSchema requires ${requiredOf(tool.inputSchema).join(", ")}`)
+          } else problems.push(`layout[${g}]: item ${JSON.stringify(item)} is not { kind: "property", property } or { kind: "tool", tool }`)
+        }
+      }
+    }
+  }
+  return problems
+}
+
+/** 왕복에 쓸 다른 유효 값 (boolean = 반대 · enum = 다른 값 · number · integer = 범위 안 다른 값 · 그 외 = 같은 값) */
+export function otherSettingValue(property: unknown, current: unknown): unknown {
+  const p = isPlainObject(property) ? property : {}
+  if (p.type === "boolean") return current !== true
+  if (p.type === "string") {
+    const other = Array.isArray(p.enum) ? p.enum.find((e) => e !== current) : undefined
+    return other ?? current
+  }
+  if ((p.type === "number" || p.type === "integer") && typeof current === "number") {
+    const step = typeof p.multipleOf === "number" && p.multipleOf > 0 ? p.multipleOf : 1
+    for (const candidate of [current + step, current - step]) if (settingValueProblem(p, candidate) === undefined) return candidate
+  }
+  return current
+}
+
+function requiredOf(schema: unknown): string[] {
+  return isPlainObject(schema) && Array.isArray(schema.required) ? schema.required.filter((r): r is string => typeof r === "string") : []
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }

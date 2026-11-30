@@ -48,12 +48,22 @@ export interface FeatureCheckContext {
   client?: Record<string, unknown>
   /** UI 자원 content item ({ uri, mimeType, text | blob, _meta }) */
   resource?: Record<string, unknown>
+  /** 서버 capabilities (server/discover). scope server 기능의 점검 */
+  server?: Record<string, unknown>
+}
+
+/** mockHost 맥락 */
+export interface FeatureMockHostContext {
+  /** 서버 capabilities (server/discover) */
+  server?: Record<string, unknown>
 }
 
 /** 모의 호스트 동작 (specs/extensions.md §6 단계 3) */
 export type MockHostAction =
   | { kind: "call"; label: string; arguments: Record<string, unknown> }
   | { kind: "hostContext"; label: string; context: Record<string, unknown> }
+  /** structured settings 왕복 (read · update · read · 복원, specs/extensions.md §6) */
+  | { kind: "settings"; label: string; readTool: string; updateTool: string }
 
 /** plugin 출력 (scope plugin, specs/extensions.md §5): plugin.json extensions[<출력 namespace>] 병합 객체 · plugin 루트 파일 */
 export interface PluginEmit {
@@ -103,7 +113,7 @@ export interface FeatureDefinition<V = unknown> {
   /** tools/list 도구 1개 점검. 해당 없는 도구 = []. resource = 도구 _meta.ui.resourceUri 의 read content item (있을 때) */
   checks?(tool: FeatureTool, context?: FeatureCheckContext): string[]
   /** 모의 호스트 동작. 해당 없는 도구 = [] */
-  mockHost?(tool: FeatureTool): MockHostAction[]
+  mockHost?(tool: FeatureTool, context?: FeatureMockHostContext): MockHostAction[]
 }
 
 const FEATURE: unique symbol = Symbol.for("@obov/mext/feature") as never

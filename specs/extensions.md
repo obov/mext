@@ -187,8 +187,6 @@ mockHost          선택. (도구, { server? }) → 모의 호스트 동작[] (�
                   settings = { kind, label, readTool, updateTool } (§6 settings 왕복)
 ```
 
-미구현: checks 의 server · mockHost 의 server · settings 동작
-
 ### 3.2 프로젝트 기능 (`features`)
 
 내장 카탈로그에 없는 기능은 도입 프로젝트가 `defineFeature` 로 더한다 (`mext.config.ts` `features`). 규칙 · 출력 · 시험은 내장 기능과 같다.
@@ -520,8 +518,6 @@ extensions["openai/settings"] (없으면 experimental["openai/settings"]) 가 �
 5. 수동 체크리스트  "ChatGPT: plugin details page shows <n> settings (<그룹 제목들>); changing one persists after reopening"
                   layout tool 마다 "<도구>: the settings button opens <the view in a modal | a spinner then a tooltip>" (MCP App 도구 = modal)
 ```
-
-미구현: settings 점검 · 왕복 · 체크리스트 (위 전체)
 
 mext inspect ui Settings 탭 = ChatGPT plugin 상세 화면의 모의 (specs/inspector.md §5 웹 UI 에 더한다). 대상이 settings capability 를 광고할 때만.
 
