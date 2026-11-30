@@ -1,5 +1,5 @@
 import { createRemoteClient, isRecord, RemoteRpcError, type RemoteTool } from "../remote/client.ts"
-import { fileEntrypointWarnings } from "../catalog.ts"
+import { featureCatalog, fileEntrypointWarnings, openAiEntrypoints } from "../catalog.ts"
 import { htmlExternals, UiBundleError, uiExternalWarnings } from "../ui-bundle.ts"
 import { cspProblems, OPENAI_UI_META_KEY, UI_EXTENSION, UI_MIME_TYPE, UI_SCHEME, UI_VISIBILITY, type UiCsp } from "../ui.ts"
 import { VERSION } from "../version-constant.ts"
@@ -23,6 +23,8 @@ export interface AppView {
   draftEntrypoints?: string[]
   /** UI 자원 read 결과 (size = HTML 바이트). read 하지 않음 · 실패 = 없음 */
   resource?: { mimeType?: unknown; size: number; meta?: Record<string, unknown> }
+  /** UI 자원 content item 의 _meta["openai/ui"] (표시 방식, specs/extensions.md §3.3). 없음 = 선언 없음 */
+  resourceOpenAi?: unknown
   /** read 실패 · mimeType · URI (exit 1) */
   errors: string[]
   /** csp origin 형식 · csp 밖 외부 URL · visibility 값 (--strict = exit 1) */
@@ -224,6 +226,13 @@ async function checkView(tool: RemoteTool, client: AppsClient): Promise<AppView>
     ...(meta ? { meta } : {}),
   }
   view.warnings.push(...resourceWarnings(meta, html))
+  // 기능 checks (UI 자원 포함, specs/extensions.md §3.1). entrypoints 는 위 entrypointWarnings 가 draft 키까지 본다
+  const item = read.item
+  if (item && isRecord(item._meta) && item._meta[OPENAI_UI_META_KEY] !== undefined) view.resourceOpenAi = item._meta[OPENAI_UI_META_KEY]
+  for (const feature of featureCatalog().values()) {
+    if (feature.id === openAiEntrypoints.id) continue
+    view.warnings.push(...(feature.checks?.(tool, { client: { extensions: UI_EXTENSIONS }, ...(item ? { resource: item } : {}) }) ?? []))
+  }
   return view
 }
 

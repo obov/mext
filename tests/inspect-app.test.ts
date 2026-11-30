@@ -261,6 +261,26 @@ describe("가짜 서버: 오류 · 경고 · --strict", () => {
     assert.deepEqual(byTool.noview.warnings, ["entrypoints without _meta.ui.resourceUri (there is no view to open)"])
   })
 
+  test("UI 자원 _meta[\"openai/ui\"] (표시 방식) = 행 + 기능 checks 경고 (pip · preferred 밖)", async () => {
+    const resource = (uri: string, openai: unknown) => ({ uri, mimeType: MIME, text: "<!doctype html><p>x</p>", _meta: { "openai/ui": openai } })
+    fake = {
+      tools: [view("modes", { resourceUri: "ui://fake/modes" }), view("bad", { resourceUri: "ui://fake/bad" })],
+      resources: {
+        "ui://fake/modes": resource("ui://fake/modes", { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" }),
+        "ui://fake/bad": resource("ui://fake/bad", { availableDisplayModes: ["pip"], preferredDisplayMode: "fullscreen" }),
+      },
+    }
+    const r = await inspect(["--url", url])
+    assert.match(r.stdout, /^modes\n(?: {2}.+\n)* {2}_meta\["openai\/ui"\] \(resource\) +\{"availableDisplayModes":\["inline","fullscreen"\],"preferredDisplayMode":"inline"\}\n/m)
+    const json = JSON.parse((await inspect(["--url", url, "--json"])).stdout)
+    const byTool = Object.fromEntries(json.views.map((v: { tool: string }) => [v.tool, v]))
+    assert.deepEqual(byTool.modes.warnings, [])
+    assert.deepEqual(byTool.bad.warnings, [
+      'displayModes: "pip" is not a ChatGPT display mode (inline · fullscreen)',
+      'displayModes: preferredDisplayMode "fullscreen" is not in availableDisplayModes',
+    ])
+  })
+
   test("file entrypoint: 행 = file (.stl, .step). FileInput 이 아닌 inputSchema · 확장자 형식 · 중복 · file 외 필수 입력 = 경고. {} 필수 입력 경고는 global · thread 만", async () => {
     const resource = (uri: string) => ({ uri, mimeType: MIME, text: "<!doctype html><p>x</p>" })
     const fileSchema = { type: "object", properties: { file: { type: "object", properties: { name: { type: "string" }, resourceUri: { type: "string" } } } }, required: ["file"] }

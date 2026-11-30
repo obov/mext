@@ -43,7 +43,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').copyFileSync('src/inspect/ui.html','dist/inspect/ui.html')\" && node -e \"require('node:fs').copyFileSync('src/inspect/apps-panel.js','dist/inspect/apps-panel.js')\" && node -e \"require('node:fs').chmodSync('dist/cli/bin.js',0o755)\"",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').copyFileSync('src/inspect/ui.html','dist/inspect/ui.html')\" && node -e \"require('node:fs').copyFileSync('src/inspect/apps-panel.js','dist/inspect/apps-panel.js')\" && node -e \"require('node:fs').copyFileSync('src/inspect/host-resource.js','dist/inspect/host-resource.js')\" && node -e \"require('node:fs').chmodSync('dist/cli/bin.js',0o755)\"",
     "prepack": "npm run build"
   },
   "engines": {

@@ -5,8 +5,6 @@ MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시�
 작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features`) 두 곳. target 산출물은 전부 생성물이다.
 범위 = openai target (ChatGPT · Codex plugin). claude target 은 후속 (§9).
 
-미구현: §7 mext inspect ui Host 탭 (deep link · file entrypoint 모의 열기) · mext inspect app 의 기능 checks 행 (plan 단계 4)
-
 ```text
 commands/todos/list.ts   extensions: { "com.openai": { entrypoints: ["global"] } }
 mext.config.ts           plugin: { name, version, …, extensions: { "com.openai": { interface, apps } } } · features: [defineFeature(…)]

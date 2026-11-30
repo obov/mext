@@ -151,6 +151,7 @@ extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", 
 entrypoints _meta["openai/ui"].entrypoints (ChatGPT). MCP Apps draft 키 _meta.ui.entrypoints 는 사양이 되면 출력. 직접 연 호출도 authorize 그대로 (specs/apps.md §5.1)
             ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고). file = resourceUri 자원 요청은 ChatGPT 가 처리 (서버 handler 없음)
 점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
+            mext inspect ui Host 탭 = openai/deepLink 주입 · file entrypoint 는 "Open a file" (로컬 파일 → FileInput, host-resource:// 요청은 inspector 가 응답)
 ```
 
 ChatGPT · Codex plugin 묶음 (Agent Plugins 1.0 포터블 형식). 사양: [specs/extensions.md §5](specs/extensions.md).
