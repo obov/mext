@@ -1,5 +1,6 @@
 import * as z from "zod"
 import { defineFeature, isFeature, type Feature } from "./features.ts"
+import { SKILL_FILE, SKILL_NAME, SKILLS_DIR } from "./skills.ts"
 // ui.ts 상수를 import 하지 않는다: ui.ts → registry.ts → catalog.ts 순환에서 이 모듈 평가가 먼저 끝난다 (TDZ)
 const UI_EXTENSION = "io.modelcontextprotocol/ui"
 const UI_ENTRYPOINTS = ["global", "thread"] as const
@@ -109,6 +110,19 @@ export const openAiApps = defineFeature({
       }),
     },
   },
+})
+
+/**
+ * 설치 뒤 Setup 이 실행하는 Skill (specs/extensions.md §3.3). 선언 = 묶음의 Skill 이름, 출력 = plugin 루트 기준 SKILL.md 경로.
+ * 묶음에 없는 Skill = target 의 경로 값 검사 (INVALID_PLUGIN)
+ */
+export const openAiOnboardingSkill = defineFeature({
+  id: "com.openai/onboardingSkill",
+  scope: "plugin",
+  status: "vendor",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#plugin-onboarding",
+  declare: z.string().regex(SKILL_NAME, "must be the name of a skill in skills/ (lowercase letters, digits and single hyphens)"),
+  emit: { "com.openai": { plugin: (name) => ({ manifest: { onboardingSkill: `./${SKILLS_DIR}/${name}/${SKILL_FILE}` } }) } },
 })
 
 /** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints) */
@@ -306,7 +320,7 @@ function displayModeChecks(meta: unknown): string[] {
 }
 
 /** 내장 기능. id 순 */
-export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiDisplayModes, openAiEntrypoints, openAiInterface] as readonly Feature[]
+export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiDisplayModes, openAiEntrypoints, openAiInterface, openAiOnboardingSkill] as readonly Feature[]
 
 /** 카탈로그 = 내장 + 프로젝트 features (id → 기능, id 순). 중복 id = TypeError */
 export function featureCatalog(extra: readonly Feature[] = []): ReadonlyMap<string, Feature> {

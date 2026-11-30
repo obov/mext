@@ -5,7 +5,7 @@ MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시�
 작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features`) 두 곳. target 산출물은 전부 생성물이다.
 범위 = openai target (ChatGPT · Codex plugin). claude target 은 후속 (§9).
 
-미구현: §3.3 com.openai/onboardingSkill (plan 단계 2) · §6 · §7 (plan 단계 3 · 4)
+미구현: §6 · §7 (plan 단계 3 · 4)
 
 ```text
 commands/todos/list.ts   extensions: { "com.openai": { entrypoints: ["global"] } }

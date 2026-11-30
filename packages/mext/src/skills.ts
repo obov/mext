@@ -35,7 +35,7 @@ export interface SkillCollection {
 }
 
 /** Agent Skills name: 1 ~ 64자, a-z 0-9 -, 양끝 - 없음, -- 없음 */
-const SKILL_NAME = /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+export const SKILL_NAME = /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
 const KNOWN_FIELDS = ["name", "description", "license", "compatibility", "metadata", "allowed-tools"]
 
 /** frontmatter 값: 문자열 · metadata (문자열 → 문자열) */

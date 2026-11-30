@@ -160,7 +160,8 @@ ChatGPT · Codex plugin 묶음 (Agent Plugins 1.0 포터블 형식). 사양: [sp
 plugin: {
   name: "todo", version: "1.0.0",
   mcp: { url: "https://todo.example.com/mcp" },                                   // → mcp.json
-  extensions: { "com.openai": { interface: { displayName: "Todo", logo: "./assets/logo.png" }, apps: { todo: { id: "asdk_app_…" } } } },
+  extensions: { "com.openai": { interface: { displayName: "Todo", logo: "./assets/logo.png" }, apps: { todo: { id: "asdk_app_…" } },
+                               onboardingSkill: "todo-setup" } },          // 설치 뒤 Setup = skills/todo-setup/SKILL.md
 }
 ```
 

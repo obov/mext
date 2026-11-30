@@ -121,6 +121,12 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     ...(plugin.keywords !== undefined ? { keywords: [...plugin.keywords] } : {}),
     ...(Object.keys(extensions).length > 0 ? { extensions } : {}),
   }
+  // Skill 먼저 묶는다: extensions 경로 값이 skills/ 를 가리킬 수 있다 (onboardingSkill)
+  const skills = collectSkills(input.cwd, input.registry ? { registry: input.registry } : {})
+  for (const skill of skills.skills) {
+    for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
+  }
+
   for (const p of pluginManifestProblems(manifest)) fail(p)
   // extensions 안 경로 값 = 루트 안 · 묶음에 있는 파일
   for (const [where, path] of pathValues(extensions, "extensions")) {
@@ -136,12 +142,8 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     files.set(MCP_CONFIG_FILE, json(config))
   }
 
-  const skills = collectSkills(input.cwd, input.registry ? { registry: input.registry } : {})
   issues.push(...skills.issues)
   warnings.push(...skills.warnings)
-  for (const skill of skills.skills) {
-    for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
-  }
 
   const sorted = new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
   return {

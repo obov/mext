@@ -12,6 +12,7 @@ import {
   defineCommand,
   defineFeature,
   featureCatalog,
+  loadConfig,
   mcpConfigProblems,
   openAiTarget,
   parseFrontmatter,
@@ -198,6 +199,24 @@ describe("openAiTarget: 기능 emit 경로 · 충돌 검사", () => {
       "INVALID_PLUGIN com.openai/interface: ./assets/a.png must not be a symbolic link",
       'INVALID_PLUGIN plugin.json: extensions["com.openai"].interface.logo points to ./assets/a.png, which is not in the bundle',
     ])
+  })
+
+  test("onboardingSkill: Skill 이름 → ./skills/<이름>/SKILL.md. 없는 Skill · INVALID_SKILL Skill = INVALID_PLUGIN. 이름 형식 = 설정 검사", async () => {
+    const dir = writeProject("onboarding", {
+      "skills/todo-setup/SKILL.md": skill("todo-setup"),
+      "skills/broken/SKILL.md": skill("other"),
+    })
+    const plugin = (name: string): PluginConfig => ({ name: "p", extensions: { "com.openai": { onboardingSkill: name } } })
+    const ok = target(dir, plugin("todo-setup"))
+    assert.deepEqual(ok.issues.filter((i) => i.code === "INVALID_PLUGIN"), [])
+    assert.deepEqual((JSON.parse(new TextDecoder().decode(ok.files.get("plugin.json"))) as { extensions: unknown }).extensions, {
+      "com.openai": { onboardingSkill: "./skills/todo-setup/SKILL.md" },
+    })
+    const issues = (name: string) => target(dir, plugin(name)).issues.filter((i) => i.code === "INVALID_PLUGIN").map((i) => i.message)
+    assert.deepEqual(issues("missing"), ['plugin.json: extensions["com.openai"].onboardingSkill points to ./skills/missing/SKILL.md, which is not in the bundle'])
+    assert.deepEqual(issues("broken"), ['plugin.json: extensions["com.openai"].onboardingSkill points to ./skills/broken/SKILL.md, which is not in the bundle'])
+    const bad = writeProject("onboarding-config", { "mext.config.ts": `export default { plugin: { name: "p", extensions: { "com.openai": { onboardingSkill: "./skills/x/SKILL.md" } } } }\n` })
+    await assert.rejects(loadConfig(bad), /plugin\.extensions\["com\.openai"\]\.onboardingSkill: must be the name of a skill in skills\//)
   })
 
   test("plugin 없음 = TargetUsageError", () => {

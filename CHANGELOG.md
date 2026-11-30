@@ -19,6 +19,7 @@ com.openai/displayModes
 mext build --target openai
                  .mext/targets/openai/ = Agent Plugins 1.0 plugin 루트 (plugin.json · mcp.json · skills/ · .app.json · 자산).
                  검사 = INVALID_PLUGIN · INVALID_SKILL (Agent Skills frontmatter), Skill 본문의 없는 명령어 ID = 경고
+                 onboardingSkill = Skill 이름 → extensions["com.openai"].onboardingSkill (묶음에 없음 = INVALID_PLUGIN)
 ```
 
 ### main 에만 있던 기능의 변경 (v0.8.0 이후 · 릴리스 전)
