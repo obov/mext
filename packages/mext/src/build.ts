@@ -23,7 +23,7 @@ import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typeg
 import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
 import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
 import { featureCatalog } from "./catalog.ts"
-import { assertTarget, openAiTarget, TARGETS_DIR, type TargetBundle } from "./targets/openai.ts"
+import { assertBundle, assertTarget, openAiTarget, targetDirName, TARGETS_DIR, type BundleKind, type TargetBundle } from "./targets/openai.ts"
 import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri, uiViewFile } from "./ui.ts"
 import { bundleUiViews } from "./ui-bundle.ts"
 import { mextVersion } from "./version.ts"
@@ -67,6 +67,10 @@ export interface BuildOptions {
   env?: Record<string, string | undefined>
   /** 클라이언트 plugin 묶음 (specs/extensions.md §5): .mext/targets/<이름>/. 모르는 이름 · plugin 설정 없음 = TargetUsageError */
   target?: string
+  /** 묶음 종류 (upload · local) → .mext/targets/<이름>-<종류>/. target 없음 · 모르는 값 = TargetUsageError */
+  bundle?: string
+  /** ZIP (.mext/targets/openai-upload.zip). bundle upload 만 */
+  archive?: boolean
 }
 
 export interface BuildWarning {
@@ -142,6 +146,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const rolldown = await requireRolldown(cwd, "mext build", options.importRolldown)
 
   const config = await loadConfig(cwd)
+  assertBundle(options.target, options.bundle, options.archive)
   if (options.target !== undefined) assertTarget(options.target, config.plugin)
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
@@ -171,7 +176,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   // plugin 묶음 (specs/extensions.md §5): 메모리에서 만들고 검사 (INVALID_PLUGIN · INVALID_SKILL 도 한 번에)
   const target =
     options.target !== undefined
-      ? openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons })
+      ? openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons, bundle: options.bundle as BundleKind | undefined, archive: options.archive })
       : undefined
   const issues = [
     ...scanned.issues,
@@ -406,12 +411,17 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     writeFileSync(join(outDir, file), content)
   }
   if (localBin) chmodSync(join(outDir, LOCAL_BIN_FILE), 0o755)
-  const targetDir = target ? `${TARGETS_DIR}/${target.target}` : undefined
+  const targetDir = target ? `${TARGETS_DIR}/${targetDirName(target)}` : undefined
+  // 묶음 폴더 + 옆 파일 (ZIP · 개인 marketplace)
+  const targetExtras: Array<[string, Uint8Array]> = target
+    ? [...(target.archive ? [[`${targetDir}.zip`, target.archive] as [string, Uint8Array]] : []), ...(target.marketplace ? [[`${targetDir}.marketplace.json`, target.marketplace] as [string, Uint8Array]] : [])]
+    : []
   if (target) {
     for (const [file, content] of target.files) {
       mkdirSync(dirname(join(outDir, targetDir!, file)), { recursive: true })
       writeFileSync(join(outDir, targetDir!, file), content)
     }
+    for (const [file, content] of targetExtras) writeFileSync(join(outDir, file), content)
   }
 
   // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전. 로컬 bin 이면 만들지 않는다
@@ -447,6 +457,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     BUILD_MANIFEST_FILE,
     ...(cli?.files.map((f) => `${CLI_DIR}/${f}`) ?? []),
     ...(target ? [...target.files.keys()].map((f) => `${targetDir}/${f}`) : []),
+    ...targetExtras.map(([f]) => f),
   ].sort()
   return {
     outDir,

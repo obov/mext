@@ -30,6 +30,11 @@ entrypoint 표시  entrypoints 를 선언한 명령어 = title · icons 필수 (
                  info = 모든 아이콘이 theme 을 가짐 (호스트가 theme 을 보지 않을 수 있음) · svg 색과 배경 대비 3:1 미만
 plugin 로고      interface logo · logoDark · composerIcon · composerIconDark 파일 = OpenAI 디렉터리 이미지 규칙 (확장자 · 5 MiB ·
                  정사각형 · 48~4096 · svg viewBox), 위반 = INVALID_PLUGIN. logo · composerIcon 없음 = 경고 (목록에 기본 아이콘)
+묶음 종류        mext build --target openai --bundle upload [--archive] = ChatGPT Upload plugin 용 (.app.json · mcp.json 없음 · 업로드 규칙 ·
+                 .mext/targets/openai-upload.zip), --bundle local = Desktop 개인 marketplace 용 (mcp.json · .app.json 없음 · <name>-local ·
+                 openai-local.marketplace.json, 설치 명령 안내). 기본 묶음의 .app.json + mcp.json = 경고 (연결 2개)
+com.openai/apps  id 의 plugin_ 접두 (ChatGPT 브라우저 URL 형태) = 떼고 경고. 형식 (asdk_app_ · connector_ · templated_apps_) 밖 = 경고 (upload = 오류)
+mcp.json         서버 = type · url 만 (OpenAI 문서의 extensions["com.openai"].auth 를 Codex 0.171 이 거부. specs/extensions.md §5)
 mext inspect     ui Host 탭 = openai/deepLink · file entrypoint 모의 열기 (host-resource:// read · subscribe · openai/resources/write 를 inspector 가 처리).
                  app = UI 자원 _meta["openai/ui"] 행 · 표시 방식 점검
 ```

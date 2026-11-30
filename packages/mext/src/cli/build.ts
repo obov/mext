@@ -2,7 +2,7 @@ import { relative, sep } from "node:path"
 import { buildProject, type BuildOptions, type BuildResult } from "../build.ts"
 import type { BuildManifestCommand } from "../manifest.ts"
 import { runtimeExec } from "../runtime.ts"
-import { targetSummary, TargetUsageError, TARGETS } from "../targets/openai.ts"
+import { BUNDLES, targetSummary, TargetUsageError, TARGETS } from "../targets/openai.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
@@ -19,6 +19,8 @@ export async function runBuild(argv: readonly string[], io: CliIo, options: Omit
     return EXIT.usage
   }
   let target: string | undefined
+  let bundle: string | undefined
+  let archive = false
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i]!
     if (tok === "--help" || tok === "-h") {
@@ -32,11 +34,28 @@ export async function runBuild(argv: readonly string[], io: CliIo, options: Omit
       target = value
       continue
     }
+    if (tok === "--bundle" || tok.startsWith("--bundle=")) {
+      const value = tok === "--bundle" ? argv[++i] : tok.slice("--bundle=".length)
+      if (value === undefined || value === "" || value.startsWith("-")) return usage(`--bundle needs a value (${BUNDLES.join(", ")})`)
+      if (bundle !== undefined) return usage("--bundle given twice")
+      bundle = value
+      continue
+    }
+    if (tok === "--archive") {
+      archive = true
+      continue
+    }
     return usage(`unexpected argument "${tok}"`)
   }
   let result: BuildResult
   try {
-    result = await buildProject({ ...options, cwd: io.cwd, ...(target !== undefined ? { target } : {}) })
+    result = await buildProject({
+      ...options,
+      cwd: io.cwd,
+      ...(target !== undefined ? { target } : {}),
+      ...(bundle !== undefined ? { bundle } : {}),
+      ...(archive ? { archive } : {}),
+    })
   } catch (error) {
     if (error instanceof TargetUsageError) return usage(error.message)
     io.stderr.write(formatError(error, BUILD_PROG))
@@ -115,10 +134,15 @@ export function buildHelp(): string {
     "Build commands/ into .mext/ for production (mext start · node .mext/server.js).",
     "",
     "Usage:",
-    `  ${BUILD_PROG} [--target openai]`,
+    `  ${BUILD_PROG} [--target openai [--bundle upload [--archive] | --bundle local]]`,
     "",
     "Options:",
-    ...table([["--target openai", "also write a client plugin bundle to .mext/targets/openai/ (needs plugin in mext.config.ts)"]]).map((l) => `  ${l}`),
+    ...table([
+      ["--target openai", "also write a client plugin bundle to .mext/targets/openai/ (needs plugin in mext.config.ts)"],
+      ["--bundle upload", "bundle for ChatGPT > Plugins > Upload plugin: .app.json, no mcp.json (.mext/targets/openai-upload/)"],
+      ["--archive", "with --bundle upload: also write .mext/targets/openai-upload.zip"],
+      ["--bundle local", "bundle for a personal marketplace (ChatGPT Desktop): mcp.json, no .app.json, name <name>-local (.mext/targets/openai-local/)"],
+    ]).map((l) => `  ${l}`),
     "",
     "Output (.mext/):",
     ...table([
@@ -136,6 +160,8 @@ export function buildHelp(): string {
       ["bin.js", "local bin (cli.local: true, instead of cli/). package.json bin points here"],
       ["cli-errors.js", "cli.errors bundle for the local bin"],
       ["targets/openai/", "Agent Plugins bundle (--target openai): plugin.json · mcp.json · skills/ · .app.json · assets"],
+      ["targets/openai-upload/", "--bundle upload (+ openai-upload.zip with --archive)"],
+      ["targets/openai-local/", "--bundle local (+ openai-local.marketplace.json for ~/.agents/plugins/marketplace.json)"],
     ]).map((l) => `  ${l}`),
     "",
     "Requires rolldown (npm install --save-dev rolldown). Package imports stay external.",

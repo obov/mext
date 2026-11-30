@@ -239,8 +239,6 @@ id                비어 있지 않은 문자열. plugin_ 접두 = 떼고 쓴다
 required · optional  선택 boolean
 ```
 
-미구현: plugin_ 접두 떼기 · 형식 검사 (현재 = plugin_ 접두 경고만, id 그대로)
-
 com.openai/displayModes 선언 값 = OpenAI 문서의 DisplayModes 그대로: `{ availableDisplayModes?, preferredDisplayMode? }`.
 화면이 초기화되기 전에 ChatGPT 가 표시 방식을 고르게 한다 (MCP Apps appCapabilities.availableDisplayModes 는 초기화 뒤에만 알 수 있다).
 
@@ -350,8 +348,6 @@ local             개인 marketplace (ChatGPT Desktop 로컬 설치) 시험용. 
 ZIP 형식          항목 = 파일만 (경로 순), deflate (작아질 때) · 아니면 저장, 시각 1980-01-01 고정, UTF-8 이름. 같은 입력 = 같은 바이트
 포털 제출         공개 디렉터리 포털 (Skills only ZIP · With MCP) 묶음 = 다른 규칙 (app_configuration_excluded: ZIP 에 apps 금지). §9 후속
 ```
-
-미구현: --bundle · --archive (위 표 전체)
 
 검사 (T1). 산출물을 쓰기 전에 하고, 위반 = 빌드 오류 `INVALID_PLUGIN` (설정 실수 · 생성기 버그를 모두 막는다).
 

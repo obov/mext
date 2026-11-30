@@ -1,9 +1,10 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { Readable } from "node:stream"
+import { inflateRawSync } from "node:zlib"
 import { z } from "zod"
 import {
   buildProject,
@@ -24,6 +25,7 @@ import {
   type PluginConfig,
 } from "@obov/mext"
 import { brandImageProblems } from "../packages/mext/src/brand-images.ts"
+import { archiveProblems } from "../packages/mext/src/zip.ts"
 import { entrypointLabelFindings } from "../packages/mext/src/entrypoint-labels.ts"
 
 // openai target (specs/extensions.md §5 · §5.1) 단계 A2: plugin 묶음 생성 · T1 검사 (INVALID_PLUGIN) · Skill 검사 (INVALID_SKILL) ·
@@ -49,6 +51,23 @@ function writeProject(name: string, files: Record<string, string>): string {
 }
 
 const skill = (name: string, extra = "", body = "Body\n"): string => `---\nname: ${name}\ndescription: Does ${name}\n${extra}---\n${body}`
+
+/** ZIP 읽기 (중앙 디렉터리 → 이름 · 내용). 저장 · deflate 만 */
+function unzip(zip: Buffer): Map<string, Buffer> {
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
+  const count = zip.readUInt16LE(end + 10)
+  let at = zip.readUInt32LE(end + 16)
+  const out = new Map<string, Buffer>()
+  for (let i = 0; i < count; i++) {
+    const [method, size, nameLength, extra, comment, offset] = [zip.readUInt16LE(at + 10), zip.readUInt32LE(at + 20), zip.readUInt16LE(at + 28), zip.readUInt16LE(at + 30), zip.readUInt16LE(at + 32), zip.readUInt32LE(at + 42)]
+    const name = zip.subarray(at + 46, at + 46 + nameLength).toString("utf8")
+    const start = offset + 30 + zip.readUInt16LE(offset + 26) + zip.readUInt16LE(offset + 28)
+    const body = zip.subarray(start, start + size)
+    out.set(name, method === 8 ? inflateRawSync(body) : Buffer.from(body))
+    at += 46 + nameLength + extra + comment
+  }
+  return out
+}
 
 // raster 머리만 있는 이미지 (로고 파일 규칙은 머리의 형식 · 크기만 본다)
 function png(width: number, height: number): Buffer {
@@ -137,7 +156,7 @@ describe("mext build --target openai", () => {
     )
   })
 
-  test("interface 경로 · apps → 자산 복사 · .app.json. plugin_ id = 경고. 같은 입력 = 같은 바이트. build 출력 한 줄", async () => {
+  test("interface 경로 · apps → 자산 복사 · .app.json. plugin_ 접두 = 떼고 경고. 같은 입력 = 같은 바이트. build 출력 한 줄", async () => {
     const dir = writeProject("full", {
       "package.json": JSON.stringify({ name: "x", type: "module", dependencies: { "@obov/mext": "*", zod: "*" } }),
       "mext.config.ts": `export default { mcp: { name: "srv" }, plugin: { name: "full", version: "2.0.0", author: { name: "A", url: "https://a.example" }, keywords: ["k"], license: "MIT",
@@ -153,14 +172,16 @@ describe("mext build --target openai", () => {
     const r = await cli(dir, ["--target", "openai"])
     assert.equal(r.code, 0, r.stderr)
     assert.match(r.stdout, /\nPlugin \(openai\): \.mext\/targets\/openai\/ \(full@2\.0\.0, 2 skills, mcp\.json, \.app\.json\)\n$/)
-    assert.match(r.stderr, /warning: com\.openai\/apps: apps\.main\.id starts with "plugin_"/)
+    assert.match(r.stderr, /warning: com\.openai\/apps: apps\.main\.id: removed the "plugin_" prefix of the ChatGPT URL \(plugin_asdk_app_1 → asdk_app_1\)\n/)
+    // .app.json + mcp.json = 연결 2개 위험 경고 (기본 묶음)
+    assert.match(r.stderr, /warning: the bundle has both \.app\.json \(registered connection\) and mcp\.json/)
     const out = join(dir, ".mext/targets/openai")
     const manifest = JSON.parse(readFileSync(join(out, "plugin.json"), "utf8")) as Record<string, unknown>
     assert.deepEqual(Object.keys(manifest), ["$schema", "name", "version", "author", "license", "keywords", "extensions"])
     assert.deepEqual(manifest.extensions, {
       "com.openai": { apps: "./.app.json", interface: { displayName: "Full", logo: "./assets/logo.png", composerIcon: "./assets/icon.svg" } },
     })
-    assert.deepEqual(JSON.parse(readFileSync(join(out, ".app.json"), "utf8")), { apps: { main: { id: "plugin_asdk_app_1" } } })
+    assert.deepEqual(JSON.parse(readFileSync(join(out, ".app.json"), "utf8")), { apps: { main: { id: "asdk_app_1" } } })
     assert.deepEqual(readFileSync(join(out, "assets/logo.png")), png(64, 64))
     assert.equal(readFileSync(join(out, "skills/a-skill/scripts/run.sh"), "utf8"), "echo hi\n")
     // mcp.json 서버 키 = mcp.name
@@ -346,6 +367,130 @@ describe("로고 파일 · 아이콘 theme · 대비 (specs/extensions.md §3.3)
       const src = `data:image/svg+xml;base64,${readFileSync(join(TODO, "commands/todos/_icons", file)).toString("base64")}`
       assert.deepEqual(infos([{ src, sizes: ["any"] }]), [], file)
     }
+  })
+})
+
+describe("묶음 종류 (--bundle upload · local · --archive, specs/extensions.md §5)", () => {
+  const PKG = JSON.stringify({ name: "x", type: "module", dependencies: { "@obov/mext": "*", zod: "*" } })
+  const COMMAND = `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand({ description: "b", input: z.object({}), execute: () => 1 })\n`
+  const config = (plugin: string) => `export default { mcp: { name: "srv" }, plugin: { name: "kit", version: "1.2.0", ${plugin} } }\n`
+  const BOTH = 'mcp: { url: "https://kit.example.com/mcp" }, extensions: { "com.openai": { interface: { displayName: "Kit", category: "Developer Tools" }, apps: { kit: { id: "plugin_asdk_app_9" } } } }'
+  const project = (name: string, plugin = BOTH, extra: Record<string, string> = {}) =>
+    writeProject(name, { "package.json": PKG, "mext.config.ts": config(plugin), "commands/a/b.ts": COMMAND, "skills/kit-help/SKILL.md": skill("kit-help"), ...extra })
+  const bundleOf = async (dir: string, bundle: "upload" | "local", archive = false) => {
+    const plugin = (await import(join(dir, "mext.config.ts"))).default.plugin as PluginConfig
+    return openAiTarget({ cwd: dir, plugin, serverName: "srv", catalog: featureCatalog([]), bundle, archive })
+  }
+
+  test("upload: .app.json (plugin_ 접두 뗌) · mcp.json 없음 · ZIP = 폴더와 같은 파일 · 같은 바이트. build 출력 = 묶음 종류 · ZIP", async () => {
+    const dir = project("upload")
+    const r = await cli(dir, ["--target", "openai", "--bundle", "upload", "--archive"])
+    assert.equal(r.code, 0, r.stderr)
+    assert.match(r.stdout, /\nPlugin \(openai, upload\): \.mext\/targets\/openai-upload\/ \(kit@1\.2\.0, 1 skill, \.app\.json\)\nArchive: \.mext\/targets\/openai-upload\.zip \(3 files, [\d.]+ KB\)\. Upload: ChatGPT > Plugins > Upload plugin\n$/)
+    assert.doesNotMatch(r.stderr, /both \.app\.json/)
+    const out = join(dir, ".mext/targets/openai-upload")
+    assert.deepEqual(JSON.parse(readFileSync(join(out, ".app.json"), "utf8")), { apps: { kit: { id: "asdk_app_9" } } })
+    assert.equal(existsSync(join(out, "mcp.json")), false)
+    assert.equal(existsSync(join(dir, ".mext/targets/openai")), false)
+    const zip = unzip(readFileSync(join(dir, ".mext/targets/openai-upload.zip")))
+    assert.deepEqual([...zip.keys()], [".app.json", "plugin.json", "skills/kit-help/SKILL.md"])
+    for (const [file, content] of zip) assert.deepEqual(content, readFileSync(join(out, file)), file)
+    const [one, two] = [await bundleOf(dir, "upload", true), await bundleOf(dir, "upload", true)]
+    assert.deepEqual(Buffer.from(one.archive!), Buffer.from(two.archive!))
+    assert.deepEqual(Buffer.from(one.archive!), readFileSync(join(dir, ".mext/targets/openai-upload.zip")))
+    // --archive 없음 = ZIP 없음
+    assert.equal((await bundleOf(dir, "upload")).archive, undefined)
+  })
+
+  test("upload 오류: skills 0개 · app id 형식 (경고가 오류로) = INVALID_PLUGIN, ZIP 을 만들지 않는다", async () => {
+    const dir = writeProject("upload-bad", { "package.json": PKG, "mext.config.ts": config('extensions: { "com.openai": { apps: { kit: { id: "app_9" } } } }'), "commands/a/b.ts": COMMAND })
+    const bundle = await bundleOf(dir, "upload", true)
+    assert.deepEqual(bundle.issues.map((i) => [i.code, i.message]), [
+      ["INVALID_PLUGIN", 'com.openai/apps: apps.kit.id "app_9" must start with asdk_app_, connector_ or templated_apps_ followed by letters, digits, _ or - (app_id_format)'],
+      ["INVALID_PLUGIN", "--bundle upload needs at least one skill in skills/ (an uploaded plugin must contain a skill: archive_plugin_files_missing)"],
+    ])
+    assert.ok(!bundle.warnings.some((w) => w.message.includes("app_id_format")))
+    assert.equal(bundle.archive, undefined)
+    const r = await cli(dir, ["--target", "openai", "--bundle", "upload", "--archive"])
+    assert.equal(r.code, 1)
+    assert.equal(existsSync(join(dir, ".mext/targets")), false)
+  })
+
+  test("업로드 규칙 (F3): 항목 수 · 경로 단 · 앞뒤 공백 · 대소문자 · 유니코드 정규화 중복", () => {
+    const one = new Uint8Array([1])
+    assert.deepEqual(archiveProblems(new Map([["plugin.json", one]])), [])
+    assert.deepEqual(archiveProblems(new Map(Array.from({ length: 5001 }, (_, i) => [`f${i}`, one] as [string, Uint8Array]))), ["5001 files (at most 5000: archive_too_many_entries)"])
+    assert.deepEqual(
+      archiveProblems(
+        new Map([
+          [`${"d/".repeat(20)}x`, one],
+          ["skills/a /SKILL.md ", one],
+          ["skills/A.md", one],
+          ["skills/a.md", one],
+          ["caf\u00e9.md", one],
+          ["cafe\u0301.md", one],
+        ]),
+      ),
+      [
+        `${"d/".repeat(20)}x has more than 20 path segments (archive_member_path_too_deep)`,
+        '"skills/a /SKILL.md " begins or ends with whitespace (archive_member_path_has_outer_whitespace)',
+        "skills/a.md and skills/A.md are the same path after case and Unicode normalization (archive_member_path_normalization_collision)",
+        "cafe\u0301.md and caf\u00e9.md are the same path after case and Unicode normalization (archive_member_path_normalization_collision)",
+      ],
+    )
+  })
+
+  test("local: 이름 -local · displayName (local) · mcp.json = type · url 만 · .app.json 없음 · marketplace 파일 · 설치 안내 (홈에 쓰지 않는다)", async () => {
+    const dir = project("local")
+    const r = await cli(dir, ["--target", "openai", "--bundle", "local"])
+    assert.equal(r.code, 0, r.stderr)
+    assert.match(r.stdout, /\nPlugin \(openai, local\): \.mext\/targets\/openai-local\/ \(kit-local@1\.2\.0, 1 skill, mcp\.json\)\nInstall \(personal marketplace; mext does not write to your home folder\):\n/)
+    assert.match(r.stdout, /cp -R \.mext\/targets\/openai-local ~\/\.codex\/plugins\/kit-local\n/)
+    // apps 선언의 경고 (plugin_ 접두) 도 없다: local 은 apps 를 묶지 않는다
+    assert.doesNotMatch(r.stderr, /com\.openai\/apps|both \.app\.json/)
+    const out = join(dir, ".mext/targets/openai-local")
+    const manifest = JSON.parse(readFileSync(join(out, "plugin.json"), "utf8")) as { name: string; extensions: Record<string, Record<string, unknown>> }
+    assert.equal(manifest.name, "kit-local")
+    assert.deepEqual(manifest.extensions, { "com.openai": { interface: { displayName: "Kit (local)", category: "Developer Tools" } } })
+    assert.equal(existsSync(join(out, ".app.json")), false)
+    // mcp.json 서버 = type · url 만 (인증 표기 extensions 없음: Codex 0.171 해석기가 거부, specs/extensions.md §5)
+    const mcp = JSON.parse(readFileSync(join(out, "mcp.json"), "utf8")) as { mcpServers: Record<string, Record<string, unknown>> }
+    assert.deepEqual(mcp.mcpServers, { srv: { type: "streamable-http", url: "https://kit.example.com/mcp" } })
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, ".mext/targets/openai-local.marketplace.json"), "utf8")), {
+      name: "mext-local",
+      interface: { displayName: "mext local" },
+      plugins: [
+        { name: "kit-local", source: { source: "local", path: "./.codex/plugins/kit-local" }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Developer Tools" },
+      ],
+    })
+    // plugin.mcp 없음 = INVALID_PLUGIN
+    const none = await bundleOf(project("local-none", 'extensions: { "com.openai": { apps: { kit: { id: "asdk_app_9" } } } }'), "local")
+    assert.deepEqual(none.issues.map((i) => i.message), ["--bundle local needs plugin.mcp.url in mext.config.ts (the local install connects to the server through mcp.json)"])
+  })
+
+  test("mcp.json 검사: 서버 키 = type · url · headers 만 (extensions = INVALID_PLUGIN)", () => {
+    const config = (server: Record<string, unknown>) => ({ $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", mcpServers: { s: { type: "streamable-http", url: "https://x.test/mcp", ...server } } })
+    assert.deepEqual(mcpConfigProblems(config({ headers: { "X-Team": "a" } })), [])
+    assert.deepEqual(mcpConfigProblems(config({ extensions: { "com.openai": { auth: { type: "none" } } } })), ['mcp.json: mcpServers["s"]: unknown key extensions'])
+  })
+
+  test("사용법 오류 = exit 2: --archive 만 · --archive + local · 모르는 값 · 두 번 · --target 없음", async () => {
+    const dir = project("usage")
+    const cases: [string[], RegExp][] = [
+      [["--target", "openai", "--archive"], /error: --archive needs --bundle upload/],
+      [["--target", "openai", "--bundle", "local", "--archive"], /error: --archive needs --bundle upload/],
+      [["--target", "openai", "--bundle", "zip"], /error: unknown bundle "zip" \(available: upload, local\)/],
+      [["--target", "openai", "--bundle=upload", "--bundle", "local"], /error: --bundle given twice/],
+      [["--target", "openai", "--bundle"], /error: --bundle needs a value \(upload, local\)/],
+      [["--bundle", "upload"], /error: --bundle needs --target openai/],
+      [["--archive"], /error: --archive needs --target openai/],
+    ]
+    for (const [argv, message] of cases) {
+      const r = await cli(dir, argv)
+      assert.equal(r.code, 2, argv.join(" "))
+      assert.match(r.stderr, message, argv.join(" "))
+    }
+    assert.match((await cli(dir, ["--help"])).stdout, /--bundle upload [\s\S]*--archive [\s\S]*--bundle local /)
   })
 })
 
