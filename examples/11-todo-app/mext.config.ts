@@ -34,6 +34,8 @@ export default defineConfig({
     extensions: {
       "com.openai": {
         interface: { displayName: "Todo", shortDescription: "My todos with a view", category: "Productivity", defaultPrompt: "Show my todos" },
+        // 설치 뒤 Setup = skills/todo-setup/SKILL.md (plugin.json 에는 ./skills/todo-setup/SKILL.md)
+        onboardingSkill: "todo-setup",
       },
     },
   },

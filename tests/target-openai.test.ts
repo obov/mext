@@ -62,7 +62,7 @@ describe("mext build --target openai", () => {
     const built = await buildProject({ cwd: TODO, outDir, target: "openai" })
     assert.deepEqual(
       built.files.filter((f) => f.startsWith("targets/")),
-      ["targets/openai/mcp.json", "targets/openai/plugin.json", "targets/openai/skills/todo-triage/SKILL.md"],
+      ["targets/openai/mcp.json", "targets/openai/plugin.json", "targets/openai/skills/todo-setup/SKILL.md", "targets/openai/skills/todo-triage/SKILL.md"],
     )
     const dir = join(outDir, "targets/openai")
     assert.equal(
@@ -76,6 +76,7 @@ describe("mext build --target openai", () => {
           extensions: {
             "com.openai": {
               interface: { displayName: "Todo", shortDescription: "My todos with a view", category: "Productivity", defaultPrompt: "Show my todos" },
+              onboardingSkill: "./skills/todo-setup/SKILL.md",
             },
           },
         },
@@ -87,10 +88,15 @@ describe("mext build --target openai", () => {
       $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
       mcpServers: { todo: { type: "streamable-http", url: "http://127.0.0.1:3310/mcp" } },
     })
-    assert.equal(readFileSync(join(dir, "skills/todo-triage/SKILL.md"), "utf8"), readFileSync(join(TODO, "skills/todo-triage/SKILL.md"), "utf8"))
+    for (const skill of ["todo-setup", "todo-triage"]) {
+      assert.equal(readFileSync(join(dir, `skills/${skill}/SKILL.md`), "utf8"), readFileSync(join(TODO, `skills/${skill}/SKILL.md`), "utf8"))
+    }
     // Skill 본문의 명령어 ID 는 모두 Registry 에 있다
     assert.deepEqual(built.warnings.filter((w) => w.code.startsWith("SKILL")), [])
-    assert.deepEqual({ name: built.target?.name, skills: built.target?.skills, mcp: built.target?.mcp, app: built.target?.app }, { name: "todo", skills: ["todo-triage"], mcp: true, app: false })
+    assert.deepEqual(
+      { name: built.target?.name, skills: built.target?.skills, mcp: built.target?.mcp, app: built.target?.app },
+      { name: "todo", skills: ["todo-setup", "todo-triage"], mcp: true, app: false },
+    )
   })
 
   test("interface 경로 · apps → 자산 복사 · .app.json. plugin_ id = 경고. 같은 입력 = 같은 바이트. build 출력 한 줄", async () => {

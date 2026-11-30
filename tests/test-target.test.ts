@@ -81,12 +81,21 @@ describe("examples/11-todo-app (mext dev)", () => {
     assert.deepEqual(Object.keys(report), ["target", "url", "profile", "ok", "steps"])
     assert.deepEqual([report.target, report.profile, report.ok], ["openai", "host", true])
     assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "pass"], ["mock-host", "pass"], ["codex", "skip"], ["manual", "manual"]])
-    assert.match(stepOf(report, "artifacts").items[0]!.message, /^todo@0\.1\.0: 3 files \(mcp\.json · plugin\.json · skills\/todo-triage\/SKILL\.md\)$/)
+    assert.match(stepOf(report, "artifacts").items[0]!.message, /^todo@0\.1\.0: 4 files \(mcp\.json · plugin\.json · skills\/todo-setup\/SKILL\.md · skills\/todo-triage\/SKILL\.md\)$/)
     const mock = stepOf(report, "mock-host").items
-    assert.deepEqual(mock.map((i) => [i.status, i.tool, i.audit]), [["pass", "todos.list", "success"], ["info", "todos.list", undefined], ["pass", "todos.list", "success"]])
-    assert.match(mock[1]!.message, /hostContext \{"openai\/deepLink":\{"url":"\/"\}\}/)
+    assert.deepEqual(mock.map((i) => [i.status, i.tool, i.audit]), [
+      ["pass", "todos.import", "success"],
+      ["pass", "todos.list", "success"],
+      ["info", "todos.list", undefined],
+      ["pass", "todos.list", "success"],
+    ])
+    assert.match(mock[0]!.message, /open a sample\.txt file \(file entrypoint, FileInput; ChatGPT Desktop only\)/)
+    assert.match(mock[2]!.message, /hostContext \{"openai\/deepLink":\{"url":"\/"\}\}/)
     assert.deepEqual(stepOf(report, "codex").items, [{ status: "info", message: "--no-codex" }])
-    assert.ok(stepOf(report, "manual").items.some((i) => /sidebar \(global entrypoint\)/.test(i.message)))
+    const manual = stepOf(report, "manual").items.map((i) => i.message)
+    for (const pattern of [/sidebar \(global entrypoint\)/, /Onboarding: Setup runs skills\/todo-setup/, /todos\.import: ChatGPT Desktop only/, /declared display mode/]) {
+      assert.ok(manual.some((m) => pattern.test(m)), String(pattern))
+    }
     // 텍스트 출력
     const text = await mextTest(dir, ["--target", "openai", "--no-codex"], { TODO_HOST_TOKEN: TODO_TOKENS.host })
     assert.match(text.stdout, /^mext test --target openai: http:\/\/127\.0\.0\.1:\d+\/mcp as host\n\n1\. artifacts {2}pass\n/)

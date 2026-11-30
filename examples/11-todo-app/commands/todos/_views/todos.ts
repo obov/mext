@@ -22,6 +22,8 @@ interface TodoList {
   total: number
   done: number
   cleared?: number
+  /** todos.import (file entrypoint): 호스트가 연 파일. 화면이 읽어서 줄마다 todos.add */
+  import?: { name: string; resourceUri: string }
 }
 
 interface ToolResult {
@@ -81,6 +83,35 @@ function show(result: ToolResult): void {
   const list = result.structuredContent as TodoList
   render(list)
   status(list.cleared === undefined ? "" : `Cleared ${list.cleared}`)
+  if (list.import) void importFile(list.import)
+}
+
+/** 한 줄 = 할 일 하나. 목록 기호 ("- [ ] " · "- " · "* ") 를 빼고 빈 줄 · 제목 (#) 은 건너뛴다 */
+function linesOf(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^[-*]\s+(\[[ xX]\]\s+)?/, "").slice(0, 200))
+    .filter((line) => line !== "" && !line.startsWith("#"))
+}
+
+/** file entrypoint: resourceUri (host-resource://) 읽기 = 호스트가 처리 (ChatGPT · mext inspector). 서버로 가지 않는다 */
+async function importFile(file: { name: string; resourceUri: string }): Promise<void> {
+  status(`Reading ${file.name}…`)
+  try {
+    const item = (await app.readServerResource({ uri: file.resourceUri })).contents[0]
+    if (item === undefined || !("text" in item)) return status(`${file.name}: not a text file`, true)
+    let added = 0
+    for (const text of linesOf(item.text)) {
+      const result = (await app.callServerTool({ name: "todos.add", arguments: { text } })) as ToolResult
+      show(result)
+      // 거부 · LIST_FULL = show 가 오류 표시, 거기서 멈춘다
+      if (result.isError || result.resultType === "input_required") return
+      added++
+    }
+    status(`Imported ${added} from ${file.name}`)
+  } catch (error) {
+    status(error instanceof Error ? error.message : String(error), true)
+  }
 }
 
 async function run(name: string, args: Record<string, unknown>): Promise<void> {

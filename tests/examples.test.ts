@@ -1880,7 +1880,7 @@ describe("10-apps: MCP Apps 화면 (ui) · 화면 전용 명령어 (authorize) �
 
 /* ================================================================ 11-todo-app */
 
-describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval 경로 · 감사 · 요청 기록", () => {
+describe("11-todo-app: 명령 6개 · 화면 전용 authorize · needsApproval 경로 · 감사 · 요청 기록", () => {
   const UI_CLIENT = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } }
   const clientInfo = { name: "todo-host", version: "1.0.0" }
   // 화면을 띄우는 호스트 (MCP Apps + elicitation 선언). elicitation 없는 호스트 = 승인 확인 요청을 받을 수 없다
@@ -1906,36 +1906,53 @@ describe("11-todo-app: 명령 5개 · 화면 전용 authorize · needsApproval �
       .filter(Boolean)
       .map((l) => JSON.parse(l))
 
-  test("tools/list: ui 명령어 도구 5개 (화면 3 · 화면 전용 2) · UI 자원 3개 (같은 HTML) · 미지원 클라이언트 = execute 만", async () => {
+  test("tools/list: ui 명령어 도구 6개 (화면 4 · 화면 전용 2) · UI 자원 4개 (같은 HTML) · 미지원 클라이언트 = execute 만", async () => {
     const { tools } = (await rpc(http.url, "tools/list", {}, host)).result
-    assert.deepEqual(tools.map((t: any) => t.name), ["execute", "todos.add", "todos.clear-done", "todos.list", "todos.remove", "todos.toggle"])
+    assert.deepEqual(tools.map((t: any) => t.name), ["execute", "todos.add", "todos.clear-done", "todos.import", "todos.list", "todos.remove", "todos.toggle"])
     const ui = Object.fromEntries(tools.filter((t: any) => t._meta?.ui).map((t: any) => [t.name, t._meta.ui]))
     const entrypoints = [{ type: "global" }, { type: "thread" }]
     assert.deepEqual(ui, {
       "todos.add": { resourceUri: "ui://todo/todos.add" },
       "todos.clear-done": { resourceUri: "ui://todo/todos.clear-done" },
+      "todos.import": { resourceUri: "ui://todo/todos.import" },
       "todos.list": { resourceUri: "ui://todo/todos.list" },
       "todos.remove": { visibility: ["app"] },
       "todos.toggle": { visibility: ["app"] },
     })
-    // entrypoints = todos.list 만 (openai/ui 키만, draft 키 _meta.ui.entrypoints 없음)
-    assert.deepEqual(tools.filter((t: any) => t._meta?.["openai/ui"]).map((t: any) => [t.name, t._meta["openai/ui"]]), [["todos.list", { entrypoints }]])
+    // entrypoints = todos.list (global · thread) · todos.import (file). openai/ui 키만, draft 키 _meta.ui.entrypoints 없음
+    assert.deepEqual(tools.filter((t: any) => t._meta?.["openai/ui"]).map((t: any) => [t.name, t._meta["openai/ui"]]), [
+      ["todos.import", { entrypoints: [{ type: "file", extensions: [".txt", ".md"] }] }],
+      ["todos.list", { entrypoints }],
+    ])
     // 화면 전용 = dispatcher 설명에 없다
     const execute = tools.find((t: any) => t.name === "execute")
     assert.match(execute.description, /- todos\.clear-done:/)
     assert.doesNotMatch(execute.description, /todos\.(toggle|remove)/)
     assert.deepEqual((await rpc(http.url, "tools/list", {}, { token: TODO_TOKENS.host })).result.tools.map((t: any) => t.name), ["execute"])
     const { resources } = (await rpc(http.url, "resources/list")).result
-    assert.deepEqual(resources.map((r: any) => r.uri), ["ui://todo/todos.add", "ui://todo/todos.clear-done", "ui://todo/todos.list"])
-    // 세 자원 = 같은 화면 HTML (단일 파일, 데이터 없음)
-    const texts = await Promise.all(resources.map(async (r: any) => (await rpc(http.url, "resources/read", { uri: r.uri })).result.contents[0].text))
+    assert.deepEqual(resources.map((r: any) => r.uri), ["ui://todo/todos.add", "ui://todo/todos.clear-done", "ui://todo/todos.import", "ui://todo/todos.list"])
+    // 네 자원 = 같은 화면 HTML (단일 파일, 데이터 없음). 표시 방식 = todos.list 자원 content item 만
+    const items = await Promise.all(resources.map(async (r: any) => (await rpc(http.url, "resources/read", { uri: r.uri })).result.contents[0]))
+    const texts = items.map((item: any) => item.text)
     assert.equal(new Set(texts).size, 1)
+    assert.deepEqual(
+      items.filter((item: any) => item._meta?.["openai/ui"]).map((item: any) => [item.uri, item._meta["openai/ui"]]),
+      [["ui://todo/todos.list", { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" }]],
+    )
     assert.match(texts[0], /<script type="module">/)
     assert.match(texts[0], /mext-todo/)
     assert.doesNotMatch(texts[0], /src="\.\/|href="\.\/|Open the todo view/)
     // eval CSP 위반 회피 (zod-jitless.ts): jitless 설정이 ext-apps 번들의 zod 전역 설정 · 스키마 생성보다 먼저
     const jitless = texts[0].indexOf("jitless: true")
     assert.ok(jitless >= 0 && jitless < texts[0].indexOf("__zod_globalConfig ??"))
+  })
+
+  test("todos.import = FileInput 그대로 import 로 돌려준다 (파일 읽기 = 화면 → 호스트, 서버는 읽지 않는다). 형식 밖 입력 = INVALID_ARGUMENT", async () => {
+    const file = { name: "groceries.md", resourceUri: "host-resource://todo-test/1" }
+    const result = (await tool("todos.import", { file })).structuredContent
+    assert.deepEqual(result.import, file)
+    assert.ok(Array.isArray(result.items))
+    assert.equal(errorOf(await tool("todos.import", {})).code, "INVALID_ARGUMENT")
   })
 
   test("명령 5개: list (예시 2개) → add → toggle → remove → clear-done (확인 요청 accept). 결과 = 목록 전체", async () => {

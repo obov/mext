@@ -1,14 +1,17 @@
 # 11-todo-app
 
-MCP Apps 호스트 실측용 예제. 할 일 목록 화면 하나 · 명령 5개로 호스트 (mext inspector · 공식 Inspector · ChatGPT 등) 의 동작을 같은 절차로 기록한다.
+MCP Apps 호스트 실측용 예제. 할 일 목록 화면 하나 · 명령 6개로 호스트 (mext inspector · 공식 Inspector · ChatGPT 등) 의 동작을 같은 절차로 기록한다.
 사양: [specs/apps.md](../../specs/apps.md) (§10.8 실측 예제 · §11 P8). 화면 · visibility 기본은 [10-apps](../10-apps/README.md) 와 같다.
 
 ```text
-commands/todos/list.ts         T1 화면 진입. ui "./_views/todos.html" → ui://todo/todos.list (모델 · 화면) · entrypoints global · thread (사용자가 직접 연다)
+commands/todos/list.ts         T1 화면 진입. ui "./_views/todos.html" → ui://todo/todos.list (모델 · 화면) · entrypoints global · thread (사용자가 직접 연다) ·
+                               displayModes (UI 자원 _meta["openai/ui"], inline · fullscreen)
 commands/todos/add.ts          T2 추가. 같은 화면 (에이전트가 추가한 결과도 목록 화면으로 그려진다)
 commands/todos/toggle.ts       T3 체크. 화면 전용 (visibility ["app"]) + scopes + authorize (자기 항목만)
 commands/todos/remove.ts       T4 삭제. 화면 전용 + scopes + authorize
 commands/todos/clear-done.ts   T5 완료 항목 일괄 삭제. needsApproval (승인 경로 실측) · 같은 화면
+commands/todos/import.ts       T6 파일 가져오기. file entrypoint (.txt · .md, 입력 = FileInput). 화면이 host-resource:// 를 호스트에 read → 줄마다 todos.add
+skills/                        todo-triage · todo-setup (onboardingSkill, 설치 뒤 Setup)
 commands/todos/_views/         화면 (HTML · TS · CSS). ext-apps App, tool-result 로 목록 수신, host context (테마 · 변수 · 표시 방식) 추종
 data.ts                        메모리 저장소. 주체 (principal.id) 별 목록, 처음 보는 주체 = 예시 2개
 mext.config.ts                 데모 토큰 auth · allowedHosts · allowedOrigins · 승인 방식 · 감사 sink (NDJSON)
@@ -24,7 +27,7 @@ inspect/profiles.json          mext inspect 프로필 (host · viewer · other �
 ```bash
 npm install                    # 저장소 루트 1회
 npm run dev                    # http://127.0.0.1:3310/mcp (mext dev, 화면 = 첫 resources/read 에서 번들)
-npm run build                  # .mext/ui/todos/{list,add,clear-done}.html (같은 HTML 3개)
+npm run build                  # .mext/ui/todos/{list,add,clear-done,import}.html (같은 HTML 4개)
 ```
 
 ```text
@@ -93,7 +96,7 @@ L3  공식 MCP Inspector CLI    --app-info (mext dev · mext start, stdio)      
 L4  ChatGPT                   공개 HTTPS 터널 + 실제 호스트                                  준비 메모만 (아래)
 ```
 
-e2e (tests/examples.test.ts 11-todo-app 6건): 명령 5개 결과 · 화면 전용 도구 authorize 거부 · scopes 거부 · 승인 경로 4가지 ·
+e2e (tests/examples.test.ts 11-todo-app 7건): 명령 6개 결과 · 화면 전용 도구 authorize 거부 · scopes 거부 · 승인 경로 4가지 ·
 감사 · 요청 기록 내용과 가림 · mext build → mext start = mext dev.
 
 ### L1 mext inspect app (결과: 통과)
@@ -234,7 +237,8 @@ _meta       호출 = progressToken · callId · sessionId · windowId · itemId 
 
 `todos.list` = `extensions: { "com.openai": { entrypoints: ["global", "thread"] } }` → tools/list 의 `_meta["openai/ui"].entrypoints` = `[{ "type": "global" }, { "type": "thread" }]` (MCP Apps 를 선언한 클라이언트).
 `todos.add` 는 필수 입력 (text) 이 있어 entrypoint 가 될 수 없다 (빌드 오류 INVALID_EXTENSION). 사양: [specs/apps.md §5.1](../../specs/apps.md).
-file entrypoint (파일 확장자 처리) 는 이 예제에 없다 (ChatGPT Desktop 전용, 입력 = FileInput).
+`todos.import` = `entrypoints: [{ type: "file", extensions: [".txt", ".md"] }]` (ChatGPT Desktop 전용). 호스트가 `{ file: { name, resourceUri } }` 로 부르고,
+화면이 `resourceUri` (host-resource://) 를 호스트에 resources/read 한 뒤 줄마다 `todos.add` (목록 기호 · 빈 줄 · `#` 제목 제외). 서버는 파일을 읽지 않는다.
 
 ```text
 권한        사이드바 · 탭에서 직접 연 호출 = 모델 · visibility 경로를 거치지 않지만 서버에는 같은 tools/call (입력 {}).
@@ -243,22 +247,32 @@ ChatGPT     커넥터가 도구 목록을 다시 읽어야 entrypoint 가 보인
 [ ] E1 global   사이드바 (전역 탐색) 에 Todos 항목 → 열면 전체 화면 목록. 기록: tools/call todos.list argumentKeys [] · _meta 키
 [ ] E2 thread   대화 안 탭 추가 메뉴에 todos.list → 열면 대화 탭에 목록. 대화마다 다른 인스턴스
 [ ] E3 화면 동작 entrypoint 로 연 화면에서 체크 · 추가 → todos.toggle · todos.add 가 서버에 오는지 (S2 와 같은 확인)
+[ ] E4 file     Desktop 에서 .md 파일을 Todo 로 열기 → tools/call todos.import argumentKeys [file] → 줄 수만큼 todos.add. host-resource:// 가 서버에 오지 않는지 (requests.ndjson)
+```
+
+mext inspector 로 같은 흐름 (브라우저, 공개 터널 불필요):
+
+```text
+npm run dev · npm run inspect -- ui (다른 터미널, TODO_HOST_TOKEN=demo-host-token)
+Apps 탭 todos.list     Host 탭 openai/deepLink 입력 (예: /done) → ui/initialize hostContext (메시지 기록. 이 화면은 값을 쓰지 않는다). Fullscreen 버튼 = 표시 방식 요청
+Apps 탭 todos.import   "Open a file (.txt, .md)" → FileInput 호출 + tool-input → 화면이 read (inspector 가 응답) → todos.add 줄 수만큼
+                       서버로 간 host-resource 요청 = fail 칩
 ```
 
 ### L5 plugin 묶음 (`mext build --target openai`)
 
-`mext.config.ts` 의 `plugin` + `skills/todo-triage/` → `.mext/targets/openai/`. 사양: [specs/extensions.md §5](../../specs/extensions.md).
+`mext.config.ts` 의 `plugin` + `skills/` (todo-triage · todo-setup) → `.mext/targets/openai/`. 사양: [specs/extensions.md §5](../../specs/extensions.md).
 
 ```sh
-npx mext build --target openai   # Plugin (openai): .mext/targets/openai/ (todo@0.1.0, 1 skill, mcp.json)
+npx mext build --target openai   # Plugin (openai): .mext/targets/openai/ (todo@0.1.0, 2 skills, mcp.json)
 npm run dev                      # 다른 터미널
 export TODO_HOST_TOKEN=demo-host-token
-npx mext test --target openai    # 산출물 · 서버 점검 · todos.list global · thread 모의 열기 (감사 success) · codex · 체크리스트
+npx mext test --target openai    # 산출물 · 서버 점검 · todos.import file · todos.list global · thread 모의 열기 (감사 success) · codex · 체크리스트
 ```
 
 ```text
-plugin.json   $schema · name · version · description · extensions["com.openai"].interface (.codex-plugin 없음)
+plugin.json   $schema · name · version · description · extensions["com.openai"] interface · onboardingSkill ./skills/todo-setup/SKILL.md (.codex-plugin 없음)
 mcp.json      todo = streamable-http http://127.0.0.1:3310/mcp (공개 시험 = L4 터널 주소로 바꾼다)
-skills/       todo-triage (본문의 todos.* = Registry 명령어. 이름이 바뀌면 빌드 경고 SKILL_COMMAND_REF)
+skills/       todo-triage · todo-setup (본문의 todos.* = Registry 명령어. 이름이 바뀌면 빌드 경고 SKILL_COMMAND_REF)
 ```
 
