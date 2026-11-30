@@ -1,7 +1,8 @@
-import { relative } from "node:path"
+import { relative, sep } from "node:path"
 import { buildProject, type BuildOptions, type BuildResult } from "../build.ts"
 import type { BuildManifestCommand } from "../manifest.ts"
 import { runtimeExec } from "../runtime.ts"
+import { targetSummary, TargetUsageError, TARGETS } from "../targets/openai.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
@@ -13,18 +14,31 @@ export const BUILD_PROG = "mext build"
  * 검증 오류는 MextBuildError 하나에 모아 한 번에 출력, exit 1
  */
 export async function runBuild(argv: readonly string[], io: CliIo, options: Omit<BuildOptions, "cwd"> = {}): Promise<number> {
-  for (const tok of argv) {
+  const usage = (message: string): number => {
+    io.stderr.write(`error: ${message}\nRun "${BUILD_PROG} --help" for usage.\n`)
+    return EXIT.usage
+  }
+  let target: string | undefined
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i]!
     if (tok === "--help" || tok === "-h") {
       io.stdout.write(buildHelp())
       return EXIT.ok
     }
-    io.stderr.write(`error: unexpected argument "${tok}"\nRun "${BUILD_PROG} --help" for usage.\n`)
-    return EXIT.usage
+    if (tok === "--target" || tok.startsWith("--target=")) {
+      const value = tok === "--target" ? argv[++i] : tok.slice("--target=".length)
+      if (value === undefined || value === "" || value.startsWith("-")) return usage(`--target needs a value (${TARGETS.join(", ")})`)
+      if (target !== undefined) return usage("--target given twice")
+      target = value
+      continue
+    }
+    return usage(`unexpected argument "${tok}"`)
   }
   let result: BuildResult
   try {
-    result = await buildProject({ ...options, cwd: io.cwd })
+    result = await buildProject({ ...options, cwd: io.cwd, ...(target !== undefined ? { target } : {}) })
   } catch (error) {
+    if (error instanceof TargetUsageError) return usage(error.message)
     io.stderr.write(formatError(error, BUILD_PROG))
     return exitCodeOf(error)
   }
@@ -75,6 +89,7 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   const local = result.localBin
   if (local) lines.push(`Local bin: ${dir}/bin.js (bin ${local.bin}@${local.version}). Run: ${local.bin} help (after npm link · npm install -g)`)
   if (result.types !== undefined) lines.push(`Types: ${relative(cwd, result.types) || result.types} (createClient<Commands>() from "@obov/mext/client")`)
+  if (result.target) lines.push(targetSummary(result.target, relative(cwd, result.target.dir).split(sep).join("/")))
   return `${lines.join("\n")}\n`
 }
 
@@ -100,7 +115,10 @@ export function buildHelp(): string {
     "Build commands/ into .mext/ for production (mext start · node .mext/server.js).",
     "",
     "Usage:",
-    `  ${BUILD_PROG}`,
+    `  ${BUILD_PROG} [--target openai]`,
+    "",
+    "Options:",
+    ...table([["--target openai", "also write a client plugin bundle to .mext/targets/openai/ (needs plugin in mext.config.ts)"]]).map((l) => `  ${l}`),
     "",
     "Output (.mext/):",
     ...table([
@@ -117,6 +135,7 @@ export function buildHelp(): string {
       ["cli/", "customer CLI npm package (when mext.config.ts has cli): package.json · bin.js · README.md"],
       ["bin.js", "local bin (cli.local: true, instead of cli/). package.json bin points here"],
       ["cli-errors.js", "cli.errors bundle for the local bin"],
+      ["targets/openai/", "Agent Plugins bundle (--target openai): plugin.json · mcp.json · skills/ · .app.json · assets"],
     ]).map((l) => `  ${l}`),
     "",
     "Requires rolldown (npm install --save-dev rolldown). Package imports stay external.",

@@ -244,3 +244,17 @@ ChatGPT     커넥터가 도구 목록을 다시 읽어야 entrypoint 가 보인
 [ ] E3 화면 동작 entrypoint 로 연 화면에서 체크 · 추가 → todos.toggle · todos.add 가 서버에 오는지 (S2 와 같은 확인)
 ```
 
+### L5 plugin 묶음 (`mext build --target openai`)
+
+`mext.config.ts` 의 `plugin` + `skills/todo-triage/` → `.mext/targets/openai/`. 사양: [specs/extensions.md §5](../../specs/extensions.md).
+
+```sh
+npx mext build --target openai   # Plugin (openai): .mext/targets/openai/ (todo@0.1.0, 1 skill, mcp.json)
+```
+
+```text
+plugin.json   $schema · name · version · description · extensions["com.openai"].interface (.codex-plugin 없음)
+mcp.json      todo = streamable-http http://127.0.0.1:3310/mcp (공개 시험 = L4 터널 주소로 바꾼다)
+skills/       todo-triage (본문의 todos.* = Registry 명령어. 이름이 바뀌면 빌드 경고 SKILL_COMMAND_REF)
+```
+

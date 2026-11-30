@@ -147,6 +147,22 @@ entrypoints _meta["openai/ui"].entrypoints (ChatGPT). MCP Apps draft 키 _meta.u
 점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
 ```
 
+ChatGPT · Codex plugin 묶음 (Agent Plugins 1.0 포터블 형식). 사양: [specs/extensions.md §5](specs/extensions.md).
+
+```ts
+// mext.config.ts
+plugin: {
+  name: "todo", version: "1.0.0",
+  mcp: { url: "https://todo.example.com/mcp" },                                   // → mcp.json
+  extensions: { "com.openai": { interface: { displayName: "Todo", logo: "./assets/logo.png" }, apps: { todo: { id: "asdk_app_…" } } } },
+}
+```
+
+```text
+mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · skills/ (프로젝트 skills/ 복사) · .app.json · 자산
+검사         Agent Plugins 스키마 사본 (INVALID_PLUGIN) · Agent Skills frontmatter (INVALID_SKILL) · Skill 본문의 없는 명령어 ID (경고)
+```
+
 ## 고객 CLI
 
 `mext.config.ts` 에 `cli` 를 두면 `mext build` 가 `.mext/cli/` (의존성 없는 npm 패키지, 실행 파일 하나) 를 만든다. 핸들러 · 서버 코드 없음, 원격 실행만.

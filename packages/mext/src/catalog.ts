@@ -68,8 +68,19 @@ export const openAiInterface = defineFeature({
     capabilities: z.array(text).optional(),
     defaultPrompt: z.union([text, z.array(text)]).optional(),
   }),
-  emit: { "com.openai": {} },
+  emit: {
+    "com.openai": {
+      // 경로 필드 = 프로젝트 루트의 같은 경로를 plugin 루트로 복사 (존재 · 루트 안 검사 = target)
+      plugin: (value) => ({
+        manifest: { interface: value },
+        files: Object.fromEntries(OPENAI_INTERFACE_PATHS.flatMap((key) => (value[key] !== undefined ? [[value[key], { copy: value[key] }]] : []))),
+      }),
+    },
+  },
 })
+
+/** .app.json (OpenAI plugin 루트) */
+export const OPENAI_APP_FILE = ".app.json"
 
 export const openAiApps = defineFeature({
   id: "com.openai/apps",
@@ -86,7 +97,18 @@ export const openAiApps = defineFeature({
       }),
     )
     .refine((v) => Object.keys(v).length > 0, "must map at least one alias to { id }"),
-  emit: { "com.openai": {} },
+  emit: {
+    "com.openai": {
+      plugin: (value) => ({
+        manifest: { apps: `./${OPENAI_APP_FILE}` },
+        files: { [`./${OPENAI_APP_FILE}`]: `${JSON.stringify({ apps: value }, null, 2)}\n` },
+        // 문서 차이 (specs/extensions.md §3.3): 검사기 = asdk_app_ · connector_ · templated_apps_, 로컬 시험 안내 = plugin_asdk_app…
+        warnings: Object.entries(value)
+          .filter(([, app]) => app.id.startsWith("plugin_"))
+          .map(([alias]) => `apps.${alias}.id starts with "plugin_" (the submission validator expects asdk_app_ · connector_ · templated_apps_; check in ChatGPT)`),
+      }),
+    },
+  },
 })
 
 /** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints) */
