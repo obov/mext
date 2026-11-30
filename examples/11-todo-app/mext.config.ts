@@ -18,6 +18,9 @@ const PRINCIPALS: Record<string, Principal> = {
 /** 쉼표 목록 환경변수 (L4 터널 주소). 없음 = [] */
 const list = (name: string): string[] => (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean)
 
+/** ChatGPT 에 등록한 MCP 연결 (Plugins > Add custom MCP server > Create as a plugin) 의 plugin_asdk_app… ID. 있으면 .app.json, 없으면 mcp.json */
+const appId = process.env.TODO_APP_ID
+
 export default defineConfig({
   app: () => ({ todos }),
 
@@ -30,12 +33,22 @@ export default defineConfig({
     name: "todo",
     version: "0.1.0",
     description: "Todo list with a view",
-    mcp: { url: process.env.TODO_MCP_URL ?? "http://127.0.0.1:3310/mcp" },
+    // 등록한 연결 (.app.json) 과 묶은 서버 (mcp.json) 를 같이 넣으면 같은 서버가 두 번 연결될 수 있어 하나만
+    ...(appId === undefined ? { mcp: { url: process.env.TODO_MCP_URL ?? "http://127.0.0.1:3310/mcp" } } : {}),
     extensions: {
       "com.openai": {
-        interface: { displayName: "Todo", shortDescription: "My todos with a view", category: "Productivity", defaultPrompt: "Show my todos" },
+        // logo · composerIcon = 플러그인 목록 · 입력창 아이콘 (없으면 기본 아이콘). svg = 정사각형 · 48 이상 (specs/extensions.md §3.3 로고 파일)
+        interface: {
+          displayName: "Todo",
+          shortDescription: "My todos with a view",
+          category: "Productivity",
+          defaultPrompt: "Show my todos",
+          logo: "./assets/todo.svg",
+          composerIcon: "./assets/todo.svg",
+        },
         // 설치 뒤 Setup = skills/todo-setup/SKILL.md (plugin.json 에는 ./skills/todo-setup/SKILL.md)
         onboardingSkill: "todo-setup",
+        ...(appId !== undefined ? { apps: { todo: { id: appId } } } : {}),
       },
     },
   },

@@ -27,6 +27,9 @@ title · icons    defineCommand title (도구 title · annotations.title, 없음
 entrypoint 표시  entrypoints 를 선언한 명령어 = title · icons 필수 (ChatGPT 사이드바 · 탭 · 파일 메뉴의 이름 · 아이콘).
                  --target openai = 누락 · png · svg · webp 밖 형식 INVALID_EXTENSION, sizes · mimeType · mcp.icons 없음 = 경고. mext build · dev = 경고 ENTRYPOINT_LABEL
                  mext test 단계 2 = 실서버 tools/list · serverInfo.icons 같은 판정, 수동 체크리스트 = 실제 title · 아이콘
+                 info = 모든 아이콘이 theme 을 가짐 (호스트가 theme 을 보지 않을 수 있음) · svg 색과 배경 대비 3:1 미만
+plugin 로고      interface logo · logoDark · composerIcon · composerIconDark 파일 = OpenAI 디렉터리 이미지 규칙 (확장자 · 5 MiB ·
+                 정사각형 · 48~4096 · svg viewBox), 위반 = INVALID_PLUGIN. logo · composerIcon 없음 = 경고 (목록에 기본 아이콘)
 mext inspect     ui Host 탭 = openai/deepLink · file entrypoint 모의 열기 (host-resource:// read · subscribe · openai/resources/write 를 inspector 가 처리).
                  app = UI 자원 _meta["openai/ui"] 행 · 표시 방식 점검
 ```

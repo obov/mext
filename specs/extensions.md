@@ -179,8 +179,6 @@ com.openai/apps             plugin    vendor     com.openai: extensions["com.ope
 
 entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
 
-미구현: theme (모든 아이콘이 theme 을 가짐) · 대비 판정 (아래 표 theme · 대비 행. 현재 = light · dark 둘 다 없음 info)
-
 ```text
 근거              OpenAI 원문 (openai/mcp-extensions docs/spec.md "Titles" · "Entrypoint Icons", 2026-11-30 재확인): entrypoint 전용 이름 · 아이콘 필드 없음.
                   제목 = 도구 title → annotations.title → name. 아이콘 = 도구 icons → 서버 아이콘 (serverInfo.icons, local) · 등록 앱 로고 (hosted) → 기본 아이콘
@@ -227,8 +225,6 @@ category          Productivity · Creativity · Developer Tools · Business & Op
 로고 없음         interface.logo · composerIcon 중 없는 것 = 경고 PLUGIN_TARGET. 없으면 플러그인 목록 · 입력창에 기본 아이콘
                   (2026-12-01 실측: 로컬 설치 "Todo (local)" 목록 아이콘 = 기본). 공개 제출은 둘 다 필수 (plugin_logo_path_missing)
 ```
-
-미구현: 로고 파일 · 로고 없음 판정
 
 com.openai/apps 선언 값 = `.app.json` 의 apps 그대로: `{ <별칭>: { id, required?, optional? } }`.
 

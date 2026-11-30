@@ -1,5 +1,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { relative, resolve, sep } from "node:path"
+import { brandImageProblems } from "../brand-images.ts"
+import { OPENAI_INTERFACE_PATHS } from "../catalog.ts"
 import type { BuildIssue } from "../errors.ts"
 import { registryLabelFindings } from "../entrypoint-labels.ts"
 import type { Icon } from "../icons.ts"
@@ -137,6 +139,20 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     const problem = pluginPathProblem(path)
     if (problem !== undefined) fail(`${PLUGIN_MANIFEST_FILE}: ${where} ${problem}`)
     else if (!files.has(path.slice(2))) fail(`${PLUGIN_MANIFEST_FILE}: ${where} points to ${path}, which is not in the bundle`)
+  }
+  // 로고 파일 · 로고 없음 (specs/extensions.md §3.3 com.openai/interface)
+  const iface = extensions["com.openai"]?.interface as Readonly<Record<string, unknown>> | undefined
+  for (const key of OPENAI_INTERFACE_PATHS) {
+    const path = iface?.[key]
+    const bytes = typeof path === "string" ? files.get(path.slice(2)) : undefined
+    if (bytes !== undefined) for (const p of brandImageProblems(path as string, bytes)) fail(`${PLUGIN_MANIFEST_FILE}: interface.${key} ${p}`)
+  }
+  const missingLogos = (["logo", "composerIcon"] as const).filter((key) => typeof iface?.[key] !== "string")
+  if (missingLogos.length > 0) {
+    warnings.push({
+      code: "PLUGIN_TARGET",
+      message: `com.openai/interface: ${missingLogos.join(" · ")} missing: plugin lists show a generic icon (the public directory requires logo and composerIcon)`,
+    })
   }
   files.set(PLUGIN_MANIFEST_FILE, json(manifest))
 

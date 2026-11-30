@@ -236,7 +236,8 @@ _meta       호출 = progressToken · callId · sessionId · windowId · itemId 
 ### L4-E entrypoints (사이드바 · 대화 탭)
 
 `todos.list` = `extensions: { "com.openai": { entrypoints: ["global", "thread"] } }` → tools/list 의 `_meta["openai/ui"].entrypoints` = `[{ "type": "global" }, { "type": "thread" }]` (MCP Apps 를 선언한 클라이언트).
-메뉴 이름 · 아이콘 = 도구 title · icons: todos.list "Todos" · todos.import "Import todos" (`commands/todos/_icons/` svg, light · dark), 앱 아이콘 = `mcp.icons` (`assets/todo.svg`).
+메뉴 이름 · 아이콘 = 도구 title · icons: todos.list "Todos" · todos.import "Import todos" (`commands/todos/_icons/` svg, theme 없는 타일형 하나), 앱 아이콘 = `mcp.icons` (`assets/todo.svg`).
+light · dark 쌍 대신 타일형: ChatGPT Desktop 다크 모드 사이드바가 theme 을 보지 않고 light 아이콘을 그렸다 (2026-12-01 실측). 플러그인 목록 · 입력창 아이콘 = interface `logo` · `composerIcon` (같은 `assets/todo.svg`, viewBox 48).
 entrypoint 명령어는 title · icons 필수 (없음 = `--target openai` 빌드 오류. specs/extensions.md §3.3). 바꾼 뒤 ChatGPT 는 커넥터 재연결로 도구 목록을 다시 읽어야 보인다.
 `todos.add` 는 필수 입력 (text) 이 있어 entrypoint 가 될 수 없다 (빌드 오류 INVALID_EXTENSION). 사양: [specs/apps.md §5.1](../../specs/apps.md).
 `todos.import` = `entrypoints: [{ type: "file", extensions: [".txt", ".md"] }]` (ChatGPT Desktop 전용). 호스트가 `{ file: { name, resourceUri } }` 로 부르고,

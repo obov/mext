@@ -206,7 +206,7 @@ async function serverStep(
       for (const w of warnings) items.push({ status: "warn", tool: tool.name, message: `${feature.id}: ${w}` })
     }
     const outputs = featureKeys(tool, resource)
-    if (outputs.length > 0 && !items.some((i) => i.tool === tool.name)) items.push({ status: "pass", tool: tool.name, message: `checked ${outputs.join(" · ")}` })
+    if (outputs.length > 0 && !items.some((i) => i.tool === tool.name && i.status !== "info")) items.push({ status: "pass", tool: tool.name, message: `checked ${outputs.join(" · ")}` })
   }
   // 서버 아이콘 = serverInfo.icons (server/discover). entrypoint 가 있을 때만
   let serverIcons: Icon[] | undefined

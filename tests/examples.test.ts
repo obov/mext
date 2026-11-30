@@ -1924,17 +1924,14 @@ describe("11-todo-app: 명령 6개 · 화면 전용 authorize · needsApproval �
       ["todos.import", { entrypoints: [{ type: "file", extensions: [".txt", ".md"] }] }],
       ["todos.list", { entrypoints }],
     ])
-    // entrypoint 표시 (specs/extensions.md §3.3): title · icons (svg 인라인 data: URI, light · dark). 그 외 = title 이 ID
+    // entrypoint 표시 (specs/extensions.md §3.3): title · icons (svg 인라인 data: URI, theme 없는 타일형 하나). 그 외 = title 이 ID
     assert.deepEqual(
       tools.filter((t: any) => t.icons).map((t: any) => [t.name, t.title, t.annotations.title, t.icons.map((i: any) => [i.src.slice(0, 26), i.mimeType, i.sizes, i.theme])]),
       ["todos.import", "todos.list"].map((name) => [
         name,
         name === "todos.list" ? "Todos" : "Import todos",
         name === "todos.list" ? "Todos" : "Import todos",
-        [
-          ["data:image/svg+xml;base64,", "image/svg+xml", ["any"], "light"],
-          ["data:image/svg+xml;base64,", "image/svg+xml", ["any"], "dark"],
-        ],
+        [["data:image/svg+xml;base64,", "image/svg+xml", ["any"], undefined]],
       ]),
     )
     assert.equal(tools.find((t: any) => t.name === "todos.add").title, "todos.add")

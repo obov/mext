@@ -50,9 +50,63 @@ function iconFindings(icons: readonly Icon[], where: string, formatLevel: LabelF
     else if (!ENTRYPOINT_ICON_TYPES.includes(type)) out.push({ level: formatLevel, message: `${where}[${i}]: ${type} is not an entrypoint icon type (png · svg · webp)` })
     if (icon.sizes === undefined || icon.sizes.length === 0) out.push({ level: "warning", message: `${where}[${i}]: sizes missing (e.g. ["48x48"], svg ["any"])` })
   }
-  const themes = new Set(icons.map((i) => i.theme).filter((t) => t !== undefined))
-  if (icons.length > 0 && themes.size < 2) out.push({ level: "info", message: `${where}: light and dark variants recommended (theme)` })
+  // theme 의존: 호스트가 theme 을 보지 않을 수 있다 (2026-12-01 ChatGPT Desktop 다크 모드 사이드바 = light 아이콘)
+  if (icons.length > 0 && icons.every((i) => i.theme !== undefined)) {
+    out.push({ level: "info", message: `${where}: every icon declares a theme; hosts may ignore theme (add one theme-less icon readable on light and dark, e.g. a filled tile)` })
+  }
+  for (const [i, icon] of icons.entries()) {
+    const colors = svgColors(icon)
+    if (colors.length === 0) continue
+    for (const bg of icon.theme !== undefined ? [icon.theme] : (["light", "dark"] as const)) {
+      if (colors.some((c) => contrast(c, BACKGROUNDS[bg]) >= MIN_CONTRAST)) continue
+      out.push({ level: "info", message: `${where}[${i}]: low contrast on a ${bg} background (${BACKGROUNDS[bg]}): ${colors.join(", ")}` })
+    }
+  }
   return out
+}
+
+/** 대비 기준 배경: light = 흰색, dark = ChatGPT 사이드바 근사값 (실측 아님) */
+const BACKGROUNDS = { light: "#ffffff", dark: "#181818" } as const
+/** WCAG 비텍스트 대비 */
+const MIN_CONTRAST = 3
+
+/** svg 아이콘 (data: URI) 의 칠 · 선 색 (#rrggbb, 중복 없음). 상속 · 기본 검정 · 그라디언트 계산 없음. 읽을 수 없음 = [] */
+function svgColors(icon: Icon): string[] {
+  const data = /^data:image\/svg\+xml(;[^,]*)?,(.*)$/s.exec(icon.src)
+  if (!data) return []
+  let svg: string
+  try {
+    svg = data[1]?.includes(";base64") ? Buffer.from(data[2]!, "base64").toString("utf8") : decodeURIComponent(data[2]!)
+  } catch {
+    return []
+  }
+  const values = [
+    ...[...svg.matchAll(/\b(?:fill|stroke|stop-color)\s*=\s*["']([^"']+)["']/g)].map((m) => m[1]!),
+    ...[...svg.matchAll(/\b(?:fill|stroke|stop-color)\s*:\s*([^;"'}]+)/g)].map((m) => m[1]!),
+  ]
+  return [...new Set(values.flatMap((v) => hexColor(v.trim().toLowerCase()) ?? []))]
+}
+
+function hexColor(value: string): string | undefined {
+  if (value === "white") return "#ffffff"
+  if (value === "black") return "#000000"
+  if (/^#[0-9a-f]{6}$/.test(value)) return value
+  if (/^#[0-9a-f]{3}$/.test(value)) return `#${value.slice(1).replace(/./g, (c) => c + c)}`
+  return undefined
+}
+
+/** WCAG 대비 비율 (#rrggbb 두 개) */
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+function luminance(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }) as [number, number, number]
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /** entrypoint 도구 하나: title · icons 필수 + 아이콘 형식 */
