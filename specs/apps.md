@@ -543,7 +543,109 @@ MCPJam            MCP Apps 지원 호스트 (§11). 렌더 · 화면발 호출�
 mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 비교 · 감사 이벤트 연결 · 시나리오 · expose · authorize 결과
 ```
 
-화면 시나리오 (inspect/scenarios 에 화면 단계 · 브라우저 자동화) = 범위 밖. 시나리오 · CI 대상은 10.7 CLI 점검만
+화면 시나리오 (시나리오의 화면 단계 · 브라우저 자동화) = §10.9
+
+### 10.9 화면 시나리오 단계 (브라우저 자동화)
+
+미구현: 화면 단계 (ui) · UiDriver · 페이지 자동 모드 · --ui · Playwright 드라이버 (위 전체)
+
+시나리오 (inspector.md §4) 에 화면 단계 `ui` 를 더한다. 화면을 열고 그 안에서 클릭 · 입력 · 결과 확인 · 스크린샷을 한다.
+브라우저를 모는 코드 = UI 드라이버 (본체 밖 모듈, agent plugin 과 같은 방식, inspector.md §7). 판정 · 기록 = 본체.
+
+```text
+mext inspect run --ui <모듈>
+  └─ 시나리오 실행기 (본체) ─ 여는 호출 · 기대 비교 · 기록 ─► Inspector ─► 대상 서버
+       ├─ inspect ui 서버 (같은 Inspector, 빈 포트, Apps 패널) ── /?view=… ── 화면 렌더 · 화면발 호출 중계 (§10.2 · §10.4)
+       └─ UiDriver (plugin) ── 그 페이지를 열고 화면 iframe 안을 조작 · 읽기 · 스크린샷
+```
+
+```json
+{
+  "name": "화면에서 할 일을 추가한다",
+  "as": "host",
+  "steps": [
+    {
+      "ui": "todos.list",
+      "expect": { "ok": true },
+      "actions": [
+        { "fill": "input[name=text]", "text": "Buy milk" },
+        { "click": "#add button[type=submit]" },
+        { "expect": { "calls": [{ "tool": "todos.add", "ok": true }] } },
+        { "expect": { "selector": "#items li", "text": "Buy milk" } },
+        { "screenshot": "added" }
+      ]
+    }
+  ]
+}
+```
+
+```text
+ui                화면 도구 이름 (그 프로필의 MCP Apps 선언 tools/list 에서 _meta.ui.resourceUri 가 있는 도구)
+여는 호출          실행기가 MCP Apps 선언으로 tools/call (call 단계와 같은 경로 · 호출 기록 · 감사 trace)
+                  input · confirmed · answers · decline · expect (ok · value · error · audit) · save = call 단계와 같은 규칙 (여는 호출에 적용)
+렌더              실행기가 페이지 /?view=<도구>&as=<프로필>&record=<기록 id> 를 드라이버로 연다. 페이지 = 그 기록의 결과로 화면을 띄운다
+                  (Apps 패널 "Open view" 와 같은 sandbox · AppBridge · 생명주기, 호출을 다시 하지 않는다)
+                  페이지의 #mext-view-status 글자 = loading → ready (tool-result 전달) | failed: <이유> (UI 자원 read 실패 · 기록 없음 등)
+                  여는 호출이 오류 = 그 isError 결과를 화면에 그대로 전달 (호스트와 같다). ready 가 시간 안에 오지 않음 = 단계 실패
+자동 모드          ?view 로 연 페이지 = 사람 창을 띄우지 않는다: 확인 · 승인 창 = 아니오 · 입력 요청 = 거절 · 링크 열기 · 내려받기 = 거절
+                  confirmed: true 인 단계 = 화면발 호출도 처음부터 확인 표시 (사람이 확인했다는 시나리오 선언, call 단계 confirmed 와 같은 뜻)
+actions           순서대로. 동작 하나 = 키 하나 (+ 그 동작의 인자). 실패 = 단계 실패 + 나머지 동작 건너뜀 (failures path = actions[<n>])
+  click           { "click": "<선택자>" } 화면 안 요소 클릭 (나타나고 누를 수 있을 때까지 기다린다)
+  fill            { "fill": "<선택자>", "text": "<값>" } 입력란 값을 바꾼다
+  press           { "press": "<선택자>", "key": "<키>" } 키 입력 (Enter · Tab · Escape …, 키 이름 = Playwright 키 이름)
+  expect          { "expect": { "selector": …, "text"?: …, "count"?: n } } 화면 안 요소. text = 맞는 요소 중 하나의 글자에 포함 ·
+                    count = 맞는 요소 수 · selector 만 = 1개 이상. 맞을 때까지 다시 읽는다 (timeoutMs)
+                  { "expect": { "calls": [{ "tool", "ok"?, "value"?, "error"? }] } } 화면발 호출 (via view, 부모 = 여는 호출) 중
+                    앞 calls 확인 뒤에 생긴 것을 순서대로 비교 (ok · value · error = call 단계 expect 규칙). 수가 찰 때까지 기다린다
+                  한 expect 에 selector 쪽과 calls 를 같이 쓰지 않는다
+  screenshot      { "screenshot": "<이름>" } 화면 iframe 의 PNG. "page": true = 페이지 전체. 이름 = [A-Za-z0-9._-]+, 같은 이름 = 덮어쓴다
+                  파일 = <스크린샷 폴더>/<시나리오 파일 이름 (확장자 없음)>/<이름>.png
+선택자 · 값        화면 문서 기준 CSS 선택자 (드라이버가 페이지 → sandbox proxy iframe → 화면 iframe 으로 들어가 찾는다)
+                  {{변수}} 치환 = 선택자 · text · key (§4 save 의 변수). 없는 변수 = 그 동작 실패
+                  Playwright 드라이버는 Playwright 선택자 문법도 받는다 (text= · role= …). 드라이버를 바꿔도 되게 = CSS 권장
+timeoutMs         동작마다 기다리는 상한 (기본 5000). 화면 열기 (ready) = 이 값과 15000 중 큰 값
+결과              outcome = 여는 호출 결과 (call 단계와 같은 모양) + screenshots (파일 경로, cwd 기준) + calls (화면발 호출 요약 { tool, ok, code? })
+                  실패한 단계 = 페이지 스크린샷 step-<n>-failure.png 를 같은 폴더에 남기고 screenshots 에 넣는다 (남기지 못함 = 무시)
+                  record = 여는 호출 기록 ID. 이름 생략 = "<도구> view as <프로필>"
+형식 오류          ui 와 call · commands · agent 를 같이 씀 · 모르는 키 · 동작의 키가 하나가 아님 · 모르는 동작 · 인자 타입 · screenshot 이름 형식
+                  = 실행 전 오류 (exit 2, §4 형식 오류와 같다)
+페이지 정리        단계가 끝나면 (통과 · 실패) 그 페이지를 닫는다 (화면 teardown 은 기다리지 않는다). 단계마다 새 페이지
+```
+
+```text
+CLI               mext inspect run [--ui <모듈>] [--screenshots <폴더>] [경로…]
+                  모듈 default export = UiDriver, 또는 ({ cwd, env }) → UiDriver | Promise<UiDriver> (--agent 와 같은 규칙)
+                  ui 단계가 있는데 --ui 없음 = 사용법 오류 (exit 2). --screenshots 기본 = .mext/inspect/screenshots
+                  ui 단계가 있을 때만 실행기가 inspect ui 서버를 127.0.0.1 빈 포트 (sandbox 도 빈 포트) 로 띄우고, 끝나면 드라이버 close · 서버를 닫는다
+                  Apps 패널을 켤 수 없는 프로젝트 (ext-apps · rolldown 없음, §10.1) = ui 단계 실패 (APPS_UNAVAILABLE + 이유)
+--json            단계 결과 그대로 (outcome.screenshots · calls 포함)
+웹 UI             mext inspect ui 의 시나리오 실행 = ui 단계 실패 (UI_UNAVAILABLE: mext inspect run --ui 로 실행). 브라우저 안에서 다른 브라우저를 몰지 않는다
+프로그램 API      runScenario(inspector, scenario, { ui: { driver, pageUrl, screenshots } }) (@obov/mext/inspect). pageUrl = 같은 Inspector 의 startUiServer url
+```
+
+```text
+계약              UiDriver = { name?, open, close? } (@obov/mext/inspect 의 타입). 드라이버는 시나리오 · 기대 결과를 모른다 (조작 · 읽기만)
+open              ({ url, frames, timeoutMs, signal? }) → Promise<UiPage>. url 을 새 페이지로 열고 load 까지
+                  frames = 페이지 문서에서 화면 문서까지 들어갈 iframe 선택자 목록 (본체가 준다: Apps 패널 · sandbox 구조를 드라이버가 몰라도 되게)
+UiPage            click(selector, { timeoutMs }) · fill(selector, text, { timeoutMs }) · press(selector, key, { timeoutMs })
+                  texts(selector, { page? }) → string[]  지금 맞는 요소들의 textContent (기다리지 않는다. page = 페이지 문서 기준, 그 외 = 화면 문서)
+                  screenshot(file, { page? })            화면 = frames 의 첫 iframe 요소 · page = 페이지 전체. 폴더는 실행기가 만든다
+                  close()
+                  실패 = throw (사람이 읽을 이유. 실행기가 failures 의 actual 로 싣는다)
+close             선택. 모든 시나리오가 끝난 뒤 만든 쪽이 부른다
+```
+
+```text
+Playwright 드라이버
+위치              packages/mext-ui-playwright (@obov/mext-ui-playwright, private workspace 패키지. npm 배포 대상 아님)
+                  mext inspect run --ui packages/mext-ui-playwright/src/index.ts
+의존              playwright-core (브라우저를 내려받지 않는다). 본체 (@obov/mext) 는 이 패키지를 모른다 (의존성 · import 없음)
+브라우저          MEXT_UI_BROWSER = Chromium 계열 실행 파일 경로. 없으면 설치된 Google Chrome (channel chrome). 둘 다 없음 = open 실패 (안내)
+                  headless 기본 · MEXT_UI_HEADED=1 = 창 보이기. 브라우저 하나 (첫 open 에 시작) · 단계마다 새 context · 페이지
+분리 이유         본체 inspector = 런타임 의존성 없음 (inspector.md §1). Playwright · 브라우저 실행 파일은 크고 설치 환경을 탄다.
+                  화면 단계를 쓰지 않는 도입 프로젝트에 설치 부담 · 공급망 표면을 더하지 않는다. 계약 (UiDriver) 만 본체에 두면 다른 드라이버
+                  (Puppeteer · 사용자 브라우저 자동화 도구) 로 바꿀 수 있다. 공개 패키지 (예 @obov/mext-test) = 후속 (§13)
+```
 
 ## 11. 호스트 지원
 
@@ -597,3 +699,4 @@ mcp.name 변경     UI 자원 URI 가 바뀐다 (호스트 캐시 · 저장된 �
 화면 안 타입 client. ext-apps `App.callServerTool` 을 transport 로 쓰는 MextClient (client.md) 로 화면 코드가 `Commands` 타입 · `@obov/mext/action` (http.md §12) 을 그대로 쓰게 한다. 화면 전용 명령어 이름 · 입력이 타입으로 묶인다.
 도구 결과의 화면 전용 데이터. 모델 문맥에 넣지 않고 화면에만 주는 값 (사양 확인 필요). 지금은 structuredContent 하나를 함께 쓴다.
 화면 출처 표시. 사양이 화면 호출 표시를 정하면 ctx.caller 에 보고값 (client 와 같은 자가 신고, 판정 근거 아님) 으로 싣는다.
+UI 드라이버 공개 패키지. Playwright 드라이버 (§10.9) 를 npm 패키지 (예 @obov/mext-test) 로 낼지 = UiDriver 계약이 실제 시나리오로 굳은 뒤. 웹 UI 에서 화면 단계 실행 (지금 = UI_UNAVAILABLE).
