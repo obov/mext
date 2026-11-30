@@ -131,14 +131,50 @@ describe("ui 형식 (INVALID_UI)", () => {
   test("extensions entrypoints: 형식 · ui.entry 없음 · 별칭과 함께 = INVALID_EXTENSION", () => {
     const of = (extra: Record<string, unknown>) => collectRegistry({ commands: [{ id: "a.b", file: "a/b.ts", command: cmd(extra) }] }).issues.map((i) => [i.code, i.message])
     const ext = (value: unknown) => ({ extensions: { "com.openai": { entrypoints: value } } })
-    assert.deepEqual(of({ ui: "./v.html", ...ext([]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: must be a non-empty array of "global" · "thread"']])
-    assert.match(of({ ui: "./v.html", ...ext(["file"]) })[0]![1]!, /^extensions\["com\.openai"\]\.entrypoints\.0: Invalid option/)
-    assert.deepEqual(of({ ui: "./v.html", ...ext(["global", "global"]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: has duplicates']])
+    assert.deepEqual(of({ ui: "./v.html", ...ext([]) }), [
+      ["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: must be a non-empty array of "global" · "thread" · { type: "file", extensions }'],
+    ])
+    assert.match(of({ ui: "./v.html", ...ext(["file"]) })[0]![1]!, /^extensions\["com\.openai"\]\.entrypoints\.0: Invalid input/)
+    assert.deepEqual(of({ ui: "./v.html", ...ext(["global", "global"]) }), [
+      ["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: has the same entrypoint type twice (one each of global · thread · file)'],
+    ])
     assert.deepEqual(of({ ui: { visibility: ["app"] }, ...ext(["global"]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: needs ui.entry (there is no view to open)']])
     assert.deepEqual(of({ ...ext(["global"]) }), [["INVALID_EXTENSION", 'extensions["com.openai"].entrypoints: needs ui.entry (there is no view to open)']])
     assert.deepEqual(of({ ui: { entry: "./v.html", entrypoints: ["global"] }, ...ext(["global"]) }), [
       ["INVALID_EXTENSION", 'ui.entrypoints and extensions["com.openai"].entrypoints declare the same thing; keep extensions["com.openai"].entrypoints'],
     ])
+  })
+
+  test("file entrypoint: 확장자 형식 · 종류별 1개 · FileInput 판정 = INVALID_EXTENSION. global + file (file optional) = 통과", () => {
+    const of = (input: z.ZodType, value: unknown) =>
+      collectRegistry({
+        commands: [{ id: "cad.open", file: "cad/open.ts", command: defineCommand({ description: "x", input, readOnly: true, execute, ui: "./v.html", extensions: { "com.openai": { entrypoints: value } } } as never) }],
+      }).issues.map((i) => i.message)
+    const fileInput = z.object({ file: z.object({ name: z.string(), resourceUri: z.string() }) })
+    const at = 'extensions["com.openai"].entrypoints'
+    const file = (...extensions: string[]) => ({ type: "file", extensions })
+    assert.deepEqual(of(fileInput, [file(".stl", ".step")]), [])
+    assert.match(of(fileInput, [file()])[0]!, /entrypoints\.0\.extensions: must list at least one file extension/)
+    assert.match(of(fileInput, [file("stl")])[0]!, /entrypoints\.0\.extensions\.0: must be a file extension starting with "\."/)
+    assert.match(of(fileInput, [file(".a b")])[0]!, /must be a file extension starting with "\."/)
+    assert.match(of(fileInput, [file(".stl", ".STL")])[0]!, /entrypoints\.0\.extensions: has duplicates \(case-insensitive\)/)
+    assert.match(of(fileInput, [{ type: "file", extensions: [".stl"], label: "x" }])[0]!, /Invalid input|Unrecognized key/)
+    assert.deepEqual(of(fileInput, [file(".stl"), file(".obj")]), [`${at}: has the same entrypoint type twice (one each of global · thread · file)`])
+    // FileInput 불일치 = 오류 (호스트가 늘 이 모양으로 부른다)
+    assert.deepEqual(of(z.object({ path: z.string() }), [file(".stl")]), [
+      `${at}: file entrypoint: hosts call the tool with { file: { name, resourceUri } }, but the input rejects it at path`,
+    ])
+    assert.deepEqual(of(z.object({}), [file(".stl")]), [
+      `${at}: file entrypoint: the input drops file.name or file.resourceUri (declare file: z.object({ name: z.string(), resourceUri: z.string() }))`,
+    ])
+    // 표본 name = 첫 확장자 (확장자 refine 통과)
+    const stlOnly = z.object({ file: z.object({ name: z.string().endsWith(".stl"), resourceUri: z.string() }) })
+    assert.deepEqual(of(stlOnly, [file(".stl")]), [])
+    // global + file: {} · FileInput 둘 다
+    assert.deepEqual(of(fileInput, ["global", file(".stl")]), [
+      `${at}: hosts open the view with input {}, but the input requires file (make it optional or give it a default)`,
+    ])
+    assert.deepEqual(of(fileInput.partial(), ["global", "thread", file(".stl")]), [])
   })
 
   test("ui 없는 명령어 = RegisteredCommand.ui 없음", () => {
@@ -611,6 +647,28 @@ describe("entrypoints (§5.1): 도구 _meta[\"openai/ui\"] (draft 키 _meta.ui.e
         assert.deepEqual(legacy.result.tools.find((t: { name: string }) => t.name === "todos.list")._meta["openai/ui"], { entrypoints }, mode)
       })
     }
+  })
+
+  test("file entrypoint 출력 = { type: \"file\", extensions } (적은 그대로, 선언 순서). 서버 handler 추가 없음 (host-resource:// read = 자원 없음)", async () => {
+    const input = z.object({ file: z.object({ name: z.string(), resourceUri: z.string() }).optional() })
+    const reg = withViews(
+      createRegistry({
+        commands: [
+          {
+            id: "cad.open",
+            file: "cad/open.ts",
+            command: defineCommand({ description: "x", input, readOnly: true, execute, ui: "./_v.html", extensions: { "com.openai": { entrypoints: ["global", { type: "file", extensions: [".stl", ".STEP"] }] } } } as never),
+          },
+        ],
+      }),
+      { html: async (id) => `<p>${id}</p>` },
+    )
+    await withHttp({ registry: reg, name: "cad", tools: "command" }, async (server) => {
+      const meta = await toolsOf(server.url, { meta: UI_CLIENT })
+      assert.deepEqual(meta["cad.open"]!["openai/ui"], { entrypoints: [{ type: "global" }, { type: "file", extensions: [".stl", ".STEP"] }] })
+      const read = await rpc(server.url, "resources/read", { uri: "host-resource://hex-bolt" }, { meta: UI_CLIENT, headers: { "Mcp-Name": "host-resource://hex-bolt" } })
+      assert.ok((await readRpc(read)).error, "host-resource:// is not served by mext")
+    })
   })
 
   test("UI 자원 _meta.ui 에 entrypoints 없음 (자원 키만)", async () => {

@@ -114,9 +114,30 @@ export const openAiApps = defineFeature({
 /** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints) */
 const OPENAI_UI = "openai/ui"
 
+/** file entrypoint 의 확장자: HTML accept 의 확장자 형식 ("." 시작, 공백 · 쉼표 · 경로 구분자 없음) */
+const FILE_EXTENSION = /^\.[^\s,/\\]+$/
+
+const fileEntrypoint = z.strictObject({
+  type: z.literal("file"),
+  extensions: z
+    .array(z.string().regex(FILE_EXTENSION, 'must be a file extension starting with "." (e.g. ".stl")'))
+    .min(1, "must list at least one file extension")
+    // accept 비교는 대소문자 무시 (.STL = .stl)
+    .refine((v) => new Set(v.map((e) => e.toLowerCase())).size === v.length, "has duplicates (case-insensitive)"),
+})
+
+/** 선언 값 하나: "global" · "thread" · { type: "file", extensions } */
+export type OpenAiEntrypoint = (typeof UI_ENTRYPOINTS)[number] | { type: "file"; extensions: string[] }
+
+/** file entrypoint 의 표본 FileInput (validate · mockHost). name = 첫 확장자 (명령어 refine 이 확장자를 제한해도 통과하게) */
+export function sampleFileInput(extension: string, resourceUri: string): { file: { name: string; resourceUri: string } } {
+  return { file: { name: `sample${extension}`, resourceUri } }
+}
+
 /**
- * 사용자가 호스트 UI (사이드바 global · 대화 탭 thread) 에서 직접 여는 화면 (specs/apps.md §5.1). status proposed:
- * MCP Apps PR #847 (Draft) 이 사양에 들어가면 emit 에 "mcp" (_meta.ui.entrypoints) 를 더하고 ui.entrypoints 를 정식 별칭으로 (specs/extensions.md §3.4)
+ * 사용자가 호스트 UI (사이드바 global · 대화 탭 thread · 파일 확장자 file) 에서 직접 여는 화면 (specs/apps.md §5.1). status proposed:
+ * MCP Apps PR #847 (Draft) 이 사양에 들어가면 emit 에 "mcp" (_meta.ui.entrypoints) 를 더하고 ui.entrypoints 를 정식 별칭으로 (specs/extensions.md §3.4).
+ * file 은 OpenAI 문서에만 있다 (ChatGPT Desktop 전용)
  */
 export const openAiEntrypoints = defineFeature({
   id: "com.openai/entrypoints",
@@ -124,51 +145,114 @@ export const openAiEntrypoints = defineFeature({
   status: "proposed",
   source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints",
   declare: z
-    .array(z.enum(UI_ENTRYPOINTS))
-    .min(1, `must be a non-empty array of ${UI_ENTRYPOINTS.map((e) => `"${e}"`).join(" · ")}`)
-    .refine((v) => new Set(v).size === v.length, "has duplicates"),
-  validate(_value, { command, ui }) {
+    .array(z.union([z.enum(UI_ENTRYPOINTS), fileEntrypoint]))
+    .min(1, `must be a non-empty array of ${UI_ENTRYPOINTS.map((e) => `"${e}"`).join(" · ")} · { type: "file", extensions }`)
+    // 종류마다 1개 (OpenAI 문서 "up to three entrypoints": global · thread · file)
+    .refine((v) => new Set(v.map(entrypointType)).size === v.length, "has the same entrypoint type twice (one each of global · thread · file)"),
+  validate(value, { command, ui }) {
     if (ui?.entry === undefined) return ["needs ui.entry (there is no view to open)"]
-    // 호스트는 입력 {} 로 부른다 (두 문서 모두 서버가 {} 를 받아야 한다)
-    const parsed = command.input.safeParse({})
-    if (parsed.success) return []
-    const required = parsed.error.issues.map((i) => i.path.join(".")).filter(Boolean)
-    return [`hosts open the view with input {}, but the input requires ${required.length > 0 ? required.join(", ") : "a value"} (make it optional or give it a default)`]
+    const problems: string[] = []
+    // global · thread = 호스트는 입력 {} 로 부른다 (두 문서 모두 서버가 {} 를 받아야 한다)
+    if (value.some((e) => typeof e === "string")) {
+      const parsed = command.input.safeParse({})
+      if (!parsed.success) {
+        const required = parsed.error.issues.map((i) => i.path.join(".")).filter(Boolean)
+        problems.push(`hosts open the view with input {}, but the input requires ${required.length > 0 ? required.join(", ") : "a value"} (make it optional or give it a default)`)
+      }
+    }
+    // file = 호스트는 FileInput 으로 부른다. 불일치 = 열 때마다 INVALID_ARGUMENT 라 빌드 오류 (specs/apps.md §5.1)
+    const file = value.find((e) => typeof e !== "string")
+    if (file !== undefined) {
+      const sample = sampleFileInput(file.extensions[0]!, "host-resource://example")
+      const parsed = command.input.safeParse(sample)
+      if (!parsed.success) {
+        const paths = [...new Set(parsed.error.issues.map((i) => i.path.join(".") || "(input)"))]
+        problems.push(`file entrypoint: hosts call the tool with { file: { name, resourceUri } }, but the input rejects it at ${paths.join(", ")}`)
+      } else {
+        const got = (parsed.data as { file?: { name?: unknown; resourceUri?: unknown } } | null)?.file
+        if (got?.name !== sample.file.name || got?.resourceUri !== sample.file.resourceUri) {
+          problems.push("file entrypoint: the input drops file.name or file.resourceUri (declare file: z.object({ name: z.string(), resourceUri: z.string() }))")
+        }
+      }
+    }
+    return problems
   },
   aliases: [{ path: "ui.entrypoints", deprecated: true }],
   emit: {
     "com.openai": {
-      toolMeta: (value) => ({ [OPENAI_UI]: { entrypoints: value.map((type) => ({ type })) } }),
+      toolMeta: (value) => ({
+        [OPENAI_UI]: { entrypoints: value.map((e) => (typeof e === "string" ? { type: e } : { type: e.type, extensions: [...e.extensions] })) },
+      }),
       // 화면 (resourceUri) 없이 열 수 없는 선언이라 MCP Apps 를 선언한 클라이언트에만 (specs/apps.md §7)
       requires: [UI_EXTENSION],
     },
   },
   checks: (tool) => entrypointChecks(tool),
   mockHost(tool) {
-    const types = entrypointTypes(tool._meta?.[OPENAI_UI])
-    return types.map((type) => ({ kind: "call" as const, label: `open the ${type} entrypoint (arguments {})`, arguments: {} }))
+    return entrypointList(tool._meta?.[OPENAI_UI]).map((entry) => {
+      if (entry.type !== "file") return { kind: "call" as const, label: `open the ${entry.type} entrypoint (arguments {})`, arguments: {} }
+      const ext = entry.extensions?.[0] ?? ".txt"
+      const args = sampleFileInput(ext, `host-resource://mext-test/sample${ext}`)
+      return { kind: "call" as const, label: `open a ${args.file.name} file (file entrypoint, FileInput)`, arguments: args }
+    })
   },
 })
 
-/** _meta["openai/ui"].entrypoints 의 type (형식이 맞는 항목만, 선언 순서) */
-function entrypointTypes(value: unknown): string[] {
+function entrypointType(entry: OpenAiEntrypoint): string {
+  return typeof entry === "string" ? entry : entry.type
+}
+
+/** _meta["openai/ui"].entrypoints 의 항목 (형식이 맞는 항목만, 선언 순서). extensions = 문자열 배열일 때 */
+function entrypointList(value: unknown): { type: string; extensions?: string[] }[] {
   const list = (value as { entrypoints?: unknown } | null | undefined)?.entrypoints
   if (!Array.isArray(list)) return []
-  return list.flatMap((e) => (typeof (e as { type?: unknown } | null)?.type === "string" ? [(e as { type: string }).type] : []))
+  return list.flatMap((e) => {
+    const entry = e as { type?: unknown; extensions?: unknown } | null
+    if (typeof entry?.type !== "string") return []
+    const extensions = Array.isArray(entry.extensions) && entry.extensions.every((x) => typeof x === "string") ? (entry.extensions as string[]) : undefined
+    return [{ type: entry.type, ...(extensions ? { extensions } : {}) }]
+  })
+}
+
+/**
+ * file entrypoint 항목 하나의 점검 (mext test · mext inspect app): extensions 형식 · inputSchema 에 file { name, resourceUri }.
+ * entry = tools/list 의 항목 그대로 (mext 서버가 아니어도 같은 규칙)
+ */
+export function fileEntrypointWarnings(entry: Record<string, unknown>, inputSchema: unknown, where = "entrypoints"): string[] {
+  const warnings: string[] = []
+  const extensions = entry.extensions
+  if (!Array.isArray(extensions) || extensions.length === 0) warnings.push(`${where}: file entrypoint needs a non-empty extensions array`)
+  else {
+    for (const e of extensions) if (typeof e !== "string" || !FILE_EXTENSION.test(e)) warnings.push(`${where}: file extension ${JSON.stringify(e)} must start with "." (e.g. ".stl")`)
+    const lower = extensions.filter((e) => typeof e === "string").map((e) => (e as string).toLowerCase())
+    if (new Set(lower).size !== lower.length) warnings.push(`${where}: file extensions have duplicates (case-insensitive)`)
+  }
+  const schema = inputSchema as { properties?: Record<string, unknown>; required?: unknown } | undefined
+  const file = schema?.properties?.file as { properties?: Record<string, unknown> } | undefined
+  if (typeof file?.properties?.name !== "object" || typeof file.properties.resourceUri !== "object") {
+    warnings.push(`${where}: file entrypoint hosts call the tool with { file: { name, resourceUri } }, but inputSchema has no file.name · file.resourceUri`)
+  }
+  const required = Array.isArray(schema?.required) ? (schema.required as unknown[]).filter((r) => r !== "file") : []
+  if (required.length > 0) warnings.push(`${where}: file entrypoint hosts send only { file }, but inputSchema requires ${required.map(String).join(", ")}`)
+  return warnings
 }
 
 /** 서버가 준 openai/ui entrypoints 점검 (mext test · specs/apps.md §5.1 권장). mext inspect app 은 draft 키까지 따로 본다 */
 function entrypointChecks(tool: { inputSchema?: Record<string, unknown>; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }): string[] {
-  const types = entrypointTypes(tool._meta?.[OPENAI_UI])
-  if (types.length === 0) return []
+  const entries = entrypointList(tool._meta?.[OPENAI_UI])
+  if (entries.length === 0) return []
   const warnings: string[] = []
   const ui = tool._meta?.ui as { resourceUri?: unknown; visibility?: unknown } | undefined
   if (ui?.resourceUri === undefined) warnings.push("entrypoints without _meta.ui.resourceUri (there is no view to open)")
-  const required = Array.isArray(tool.inputSchema?.required) ? (tool.inputSchema.required as unknown[]) : []
-  if (required.length > 0) warnings.push(`entrypoints: hosts call the tool with {}, but inputSchema requires ${required.map(String).join(", ")}`)
+  if (entries.some((e) => e.type === "global" || e.type === "thread")) {
+    const required = Array.isArray(tool.inputSchema?.required) ? (tool.inputSchema.required as unknown[]) : []
+    if (required.length > 0) warnings.push(`entrypoints: hosts call the tool with {}, but inputSchema requires ${required.map(String).join(", ")}`)
+  }
   if (tool.annotations?.readOnlyHint !== true) warnings.push("entrypoints: opening the view should not change anything (annotations.readOnlyHint is not true)")
   if (Array.isArray(ui?.visibility) && !ui.visibility.includes("model")) warnings.push('entrypoints: visibility has no "model"; hosts that open entrypoints through the agent cannot open it')
-  for (const type of types) if (!["global", "thread", "file"].includes(type)) warnings.push(`entrypoints: unknown type ${JSON.stringify(type)}`)
+  const raw = (tool._meta?.[OPENAI_UI] as { entrypoints?: Record<string, unknown>[] } | undefined)?.entrypoints ?? []
+  for (const entry of raw) if (entry?.type === "file") warnings.push(...fileEntrypointWarnings(entry, tool.inputSchema))
+  for (const { type } of entries) if (!["global", "thread", "file"].includes(type)) warnings.push(`entrypoints: unknown type ${JSON.stringify(type)}`)
   return warnings
 }
 

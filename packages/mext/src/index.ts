@@ -185,7 +185,8 @@ export type {
   MockHostAction,
   PluginEmit,
 } from "./features.ts"
-export { BUILTIN_FEATURES, featureCatalog, OPENAI_CATEGORIES, OPENAI_DISPLAY_MODES } from "./catalog.ts"
+export { BUILTIN_FEATURES, featureCatalog, fileEntrypointWarnings, OPENAI_CATEGORIES, OPENAI_DISPLAY_MODES, sampleFileInput } from "./catalog.ts"
+export type { OpenAiEntrypoint } from "./catalog.ts"
 export { PLUGIN_NAME } from "./plugin.ts"
 export type { PluginConfig, PluginExtensions } from "./plugin.ts"
 export { collectSkills, parseFrontmatter, skillFrontmatterProblems, unknownCommandRefs } from "./skills.ts"

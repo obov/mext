@@ -135,6 +135,9 @@ ui: { visibility: ["app"] }
 ui: "./_views/list.html",
 extensions: { "com.openai": { entrypoints: ["global", "thread"] } }
 
+// 파일 확장자 처리 (ChatGPT Desktop 전용). 입력 = FileInput { file: { name, resourceUri } }
+extensions: { "com.openai": { entrypoints: [{ type: "file", extensions: [".stl"] }] } }
+
 // ChatGPT 표시 방식 (UI 자원 _meta["openai/ui"]). inline · fullscreen
 extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" } } }
 ```
@@ -146,7 +149,7 @@ extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", 
 협상        확장을 선언한 클라이언트에만 _meta.ui · 화면 도구. 2025 HTTP (판정 불가) = 선언한 것으로 본다
 실행        화면의 호출도 같은 invoke (expose · scopes · authorize · 승인 · 감사). 승인은 도메인 상태로 (specs/apps.md §8)
 entrypoints _meta["openai/ui"].entrypoints (ChatGPT). MCP Apps draft 키 _meta.ui.entrypoints 는 사양이 되면 출력. 직접 연 호출도 authorize 그대로 (specs/apps.md §5.1)
-            ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고)
+            ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고). file = resourceUri 자원 요청은 ChatGPT 가 처리 (서버 handler 없음)
 점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
 ```
 

@@ -12,6 +12,8 @@
 ```text
 기능 카탈로그     defineCommand extensions · defineFeature · mext.config.ts plugin · features (specs/extensions.md)
                  선언 이름 = 벤더 문서 그대로. 모르는 namespace · key = 빌드 오류 INVALID_EXTENSION
+file entrypoint  extensions["com.openai"].entrypoints 의 { type: "file", extensions } (ChatGPT Desktop 파일 확장자 처리).
+                 입력이 FileInput { file: { name, resourceUri } } 를 받지 못함 = 빌드 오류 INVALID_EXTENSION
 com.openai/displayModes
                  UI 자원 content item _meta["openai/ui"].availableDisplayModes · preferredDisplayMode (ChatGPT 표시 방식)
 mext build --target openai
