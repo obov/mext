@@ -93,6 +93,8 @@ describe("mext build --target openai", () => {
     }
     // Skill 본문의 명령어 ID 는 모두 Registry 에 있다
     assert.deepEqual(built.warnings.filter((w) => w.code.startsWith("SKILL")), [])
+    // entrypoint 표시: todos.list · todos.import title · icons (light · dark) + mcp.icons = 경고 없음
+    assert.deepEqual(built.warnings.filter((w) => w.code === "PLUGIN_TARGET"), [])
     assert.deepEqual(
       { name: built.target?.name, skills: built.target?.skills, mcp: built.target?.mcp, app: built.target?.app },
       { name: "todo", skills: ["todo-setup", "todo-triage"], mcp: true, app: false },
@@ -169,6 +171,75 @@ describe("mext build --target openai", () => {
       ])
       return true
     })
+  })
+})
+
+describe("entrypoint 표시 (이름 · 아이콘, specs/extensions.md §3.3)", () => {
+  const PKG = JSON.stringify({ name: "x", type: "module", dependencies: { "@obov/mext": "*", zod: "*" } })
+  const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>'
+  const command = (extra: string, entrypoints = '["global"]') =>
+    `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand({ description: "x", input: z.object({}), readOnly: true, ui: "./v.html", ${extra}extensions: { "com.openai": { entrypoints: ${entrypoints} } }, execute: () => 1 })\n`
+
+  test("title · icons 없음 · 형식 밖 mimeType = INVALID_EXTENSION, mimeType 모름 · sizes 없음 · mcp.icons 없음 = 경고. entrypoint 없는 명령어 = 판정 없음", () => {
+    const dir = writeProject("labels", { "commands/app/x.svg": SVG })
+    const make = (extra: Record<string, unknown>, entrypoints: unknown = ["global"]) =>
+      defineCommand({ description: "x", input: z.object({}), readOnly: true, ui: "./v.html", extensions: { "com.openai": { entrypoints } }, execute: () => 1, ...extra })
+    const { registry, issues } = collectRegistry({
+      root: join(dir, "commands"),
+      commands: [
+        { id: "app.bare", file: "app/bare.ts", command: make({}) },
+        { id: "app.jpeg", file: "app/jpeg.ts", command: make({ title: "Jpeg", icons: [{ src: "https://x.test/a.jpg", sizes: ["48x48"] }] }, ["thread"]) },
+        { id: "app.loose", file: "app/loose.ts", command: make({ title: "Loose", icons: [{ src: "https://x.test/icon" }, { src: "./x.svg", sizes: ["any"], theme: "dark" }] }) },
+        { id: "app.ok", file: "app/ok.ts", command: make({ title: "Ok", icons: [{ src: "./x.svg", sizes: ["any"] }] }) },
+        { id: "app.plain", file: "app/plain.ts", command: defineCommand({ description: "x", input: z.object({}), execute: () => 1 }) },
+      ],
+    })
+    assert.deepEqual(issues, [])
+    const bundle = openAiTarget({ cwd: dir, plugin: { name: "p" }, catalog: featureCatalog([]), registry })
+    assert.deepEqual(bundle.issues.map((i) => [i.code, i.message]), [
+      ["INVALID_EXTENSION", 'com.openai/entrypoints: app.bare: title missing: ChatGPT shows "app.bare" for the entrypoint (set defineCommand title)'],
+      ["INVALID_EXTENSION", "com.openai/entrypoints: app.bare: icons missing: ChatGPT falls back to the server icon or a generic icon (set defineCommand icons)"],
+      ["INVALID_EXTENSION", "com.openai/entrypoints: app.jpeg: icons[0]: image/jpeg is not an entrypoint icon type (png · svg · webp)"],
+    ])
+    assert.deepEqual(bundle.warnings.map((w) => [w.code, w.message]), [
+      ["PLUGIN_TARGET", "com.openai/entrypoints: app.loose: icons[0]: mimeType unknown (set mimeType: image/png · image/svg+xml · image/webp)"],
+      ["PLUGIN_TARGET", 'com.openai/entrypoints: app.loose: icons[0]: sizes missing (e.g. ["48x48"], svg ["any"])'],
+      ["PLUGIN_TARGET", "com.openai/entrypoints: mcp.icons missing: no server icon for the app (serverInfo.icons)"],
+    ])
+    // 서버 아이콘이 있으면 경고 없음
+    const withServer = openAiTarget({ cwd: dir, plugin: { name: "p" }, catalog: featureCatalog([]), registry, serverIcons: [{ src: "https://x.test/s.png", sizes: ["48x48"] }] })
+    assert.ok(!withServer.warnings.some((w) => w.message.includes("mcp.icons")))
+  })
+
+  test("mext build (target 없음) = 경고 ENTRYPOINT_LABEL · 산출. --target openai = 빌드 오류 INVALID_EXTENSION (exit 1, 쓰지 않는다)", async () => {
+    const dir = writeProject("labels-build", {
+      "package.json": PKG,
+      "mext.config.ts": 'export default { plugin: { name: "labels" } }\n',
+      "commands/app/open.ts": command(""),
+      "commands/app/v.html": "<!doctype html><title>v</title>",
+    })
+    const built = await buildProject({ cwd: dir })
+    assert.deepEqual(
+      built.warnings.filter((w) => w.code === "ENTRYPOINT_LABEL").map((w) => w.message),
+      [
+        'com.openai/entrypoints: app.open: title missing: ChatGPT shows "app.open" for the entrypoint (set defineCommand title) (an error with --target openai)',
+        "com.openai/entrypoints: app.open: icons missing: ChatGPT falls back to the server icon or a generic icon (set defineCommand icons) (an error with --target openai)",
+      ],
+    )
+    const r = await cli(dir, ["--target", "openai"])
+    assert.equal(r.code, 1)
+    assert.match(r.stderr, /INVALID_EXTENSION.*app\.open: title missing/)
+    // title · icons + mcp.icons = 경고 없음 (모듈 캐시를 피해 다른 폴더)
+    const fixed = writeProject("labels-build-ok", {
+      "package.json": PKG,
+      "mext.config.ts": 'export default { mcp: { icons: [{ src: "./assets.svg", sizes: ["any"] }] }, plugin: { name: "labels" } }\n',
+      "assets.svg": SVG,
+      "commands/app/open.ts": command('title: "Open", icons: [{ src: "./open.svg", sizes: ["any"] }], '),
+      "commands/app/open.svg": SVG,
+      "commands/app/v.html": "<!doctype html><title>v</title>",
+    })
+    const ok = await buildProject({ cwd: fixed, target: "openai" })
+    assert.deepEqual(ok.warnings.filter((w) => w.code === "ENTRYPOINT_LABEL" || w.code === "PLUGIN_TARGET"), [])
   })
 })
 

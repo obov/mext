@@ -2,6 +2,7 @@ import * as z from "zod"
 import type { Command } from "./command.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import type { Registry } from "./registry.ts"
+import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
 import { supportsUi, UI_EXTENSION, type CommandUi } from "./ui.ts"
 
 /**
@@ -430,6 +431,8 @@ export function assertFeatureProject(registry: Registry, options: { tools?: stri
   const issues = featureProjectIssues(registry, options)
   if (issues.length > 0) throw new MextBuildError(issues)
   for (const line of featureAliasWarnings(registry)) warn(line)
+  // entrypoint 표시 (specs/extensions.md §3.3): mext dev = 경고 (--target openai = 오류)
+  for (const line of entrypointLabelWarnings(registry)) warn(line)
 }
 
 /** deprecated 별칭 경고 (EXTENSION_ALIAS, specs/extensions.md §2.1). ID 순 */

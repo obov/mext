@@ -4,6 +4,12 @@ import { listOf } from "../../data.ts"
 
 export default defineCommand({
   description: "Show my todo list. Hosts with MCP Apps show it as an interactive view (check, remove, add)",
+  // entrypoint 표시 (specs/extensions.md §3.3): ChatGPT 사이드바 · 대화 탭의 이름 · 아이콘. entrypoints 가 있으면 필수
+  title: "Todos",
+  icons: [
+    { src: "./_icons/list.svg", sizes: ["any"], theme: "light" },
+    { src: "./_icons/list-dark.svg", sizes: ["any"], theme: "dark" },
+  ],
   input: z.object({}),
   readOnly: true,
   // 화면 진입 도구: _meta.ui.resourceUri = ui://todo/todos.list. 모델 · 화면 모두 부른다 (visibility 기본)

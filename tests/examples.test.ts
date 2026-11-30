@@ -1924,6 +1924,24 @@ describe("11-todo-app: 명령 6개 · 화면 전용 authorize · needsApproval �
       ["todos.import", { entrypoints: [{ type: "file", extensions: [".txt", ".md"] }] }],
       ["todos.list", { entrypoints }],
     ])
+    // entrypoint 표시 (specs/extensions.md §3.3): title · icons (svg 인라인 data: URI, light · dark). 그 외 = title 이 ID
+    assert.deepEqual(
+      tools.filter((t: any) => t.icons).map((t: any) => [t.name, t.title, t.annotations.title, t.icons.map((i: any) => [i.src.slice(0, 26), i.mimeType, i.sizes, i.theme])]),
+      ["todos.import", "todos.list"].map((name) => [
+        name,
+        name === "todos.list" ? "Todos" : "Import todos",
+        name === "todos.list" ? "Todos" : "Import todos",
+        [
+          ["data:image/svg+xml;base64,", "image/svg+xml", ["any"], "light"],
+          ["data:image/svg+xml;base64,", "image/svg+xml", ["any"], "dark"],
+        ],
+      ]),
+    )
+    assert.equal(tools.find((t: any) => t.name === "todos.add").title, "todos.add")
+    assert.deepEqual(
+      (await rpc(http.url, "tools/list", {}, host)).result._meta["io.modelcontextprotocol/serverInfo"].icons.map((i: any) => [i.mimeType, i.sizes]),
+      [["image/svg+xml", ["any"]]],
+    )
     // 화면 전용 = dispatcher 설명에 없다
     const execute = tools.find((t: any) => t.name === "execute")
     assert.match(execute.description, /- todos\.clear-done:/)

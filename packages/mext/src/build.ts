@@ -21,6 +21,7 @@ import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
 import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
+import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
 import { featureCatalog } from "./catalog.ts"
 import { assertTarget, openAiTarget, TARGETS_DIR, type TargetBundle } from "./targets/openai.ts"
 import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri, uiViewFile } from "./ui.ts"
@@ -76,7 +77,8 @@ export interface BuildWarning {
    * UI_APPROVAL = 화면에서 부를 수 있는 ui 명령어에 승인 (specs/apps.md §8).
    * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9).
    * EXTENSION_ALIAS = 확장 기능의 deprecated 별칭 선언 (specs/extensions.md §2.1).
-   * PLUGIN_TARGET · SKILL_FORMAT · SKILL_COMMAND_REF = --target 묶음 (specs/extensions.md §5 · §5.1)
+   * PLUGIN_TARGET · SKILL_FORMAT · SKILL_COMMAND_REF = --target 묶음 (specs/extensions.md §5 · §5.1).
+   * ENTRYPOINT_LABEL = entrypoint 명령어의 title · icons 누락 · 형식 (target 없는 빌드, --target openai = 오류. specs/extensions.md §3.3)
    */
   code:
     | "UNDECLARED_DEPENDENCY"
@@ -87,6 +89,7 @@ export interface BuildWarning {
     | "UI_EXTERNAL_URL"
     | "EXTENSION_ALIAS"
     | "PLUGIN_TARGET"
+    | "ENTRYPOINT_LABEL"
     | "SKILL_FORMAT"
     | "SKILL_COMMAND_REF"
   message: string
@@ -168,7 +171,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   // plugin 묶음 (specs/extensions.md §5): 메모리에서 만들고 검사 (INVALID_PLUGIN · INVALID_SKILL 도 한 번에)
   const target =
     options.target !== undefined
-      ? openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry })
+      ? openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons })
       : undefined
   const issues = [
     ...scanned.issues,
@@ -243,6 +246,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...featureAliasWarnings(registry).map((message) => ({ code: "EXTENSION_ALIAS" as const, message })),
     ...views.warnings.map((message) => ({ code: "UI_EXTERNAL_URL" as const, message })),
     ...(target?.warnings ?? []),
+    // entrypoint 표시 (specs/extensions.md §3.3): target 없는 빌드 = 묶음 오류 항목만 경고 (--target openai = 오류)
+    ...(target === undefined ? entrypointLabelWarnings(registry).map((message) => ({ code: "ENTRYPOINT_LABEL" as const, message })) : []),
   ]
   /** 외부 패키지 이름 → 처음 import 한 파일 */
   const externals = new Map<string, string | undefined>()

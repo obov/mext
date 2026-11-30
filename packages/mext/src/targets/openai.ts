@@ -1,6 +1,8 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { relative, resolve, sep } from "node:path"
 import type { BuildIssue } from "../errors.ts"
+import { registryLabelFindings } from "../entrypoint-labels.ts"
+import type { Icon } from "../icons.ts"
 import type { Feature } from "../features.ts"
 import { pluginExtensionValues, type PluginConfig } from "../plugin.ts"
 import type { Registry } from "../registry.ts"
@@ -44,7 +46,7 @@ export interface TargetBundle {
   skills: string[]
   mcp: boolean
   app: boolean
-  /** INVALID_PLUGIN · INVALID_SKILL. 있으면 쓰지 않는다 */
+  /** INVALID_PLUGIN · INVALID_SKILL · INVALID_EXTENSION (entrypoint 표시). 있으면 쓰지 않는다 */
   issues: BuildIssue[]
   warnings: TargetWarning[]
 }
@@ -56,8 +58,10 @@ export interface TargetInput {
   /** mcp.json 서버 키. 기본 plugin.name (mext.config.ts mcp.name) */
   serverName?: string | undefined
   catalog: ReadonlyMap<string, Feature>
-  /** Skill 본문의 명령어 참조 검사 (없으면 하지 않는다) */
+  /** Skill 본문의 명령어 참조 검사 · entrypoint 표시 판정 (없으면 하지 않는다) */
   registry?: Registry
+  /** mext.config.ts mcp.icons (인라인 값). entrypoint 표시 판정의 서버 아이콘 */
+  serverIcons?: readonly Icon[] | undefined
 }
 
 /** target 이름 확인. 모르는 이름 · plugin 없음 = TargetUsageError */
@@ -144,6 +148,14 @@ export function openAiTarget(input: TargetInput): TargetBundle {
 
   issues.push(...skills.issues)
   warnings.push(...skills.warnings)
+
+  // entrypoint 표시 (specs/extensions.md §3.3): title · icons · 형식 = 오류, mimeType · sizes · 서버 아이콘 = 경고
+  if (input.registry !== undefined) {
+    for (const f of registryLabelFindings(input.registry, input.serverIcons)) {
+      if (f.level === "error") issues.push({ code: "INVALID_EXTENSION", message: `com.openai/entrypoints: ${f.message}` })
+      else if (f.level === "warning") warnings.push({ code: "PLUGIN_TARGET", message: `com.openai/entrypoints: ${f.message}` })
+    }
+  }
 
   const sorted = new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
   return {
