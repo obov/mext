@@ -60,7 +60,8 @@ async function startDev(dir: string, env: Record<string, string> = {}): Promise<
   return { child, url }
 }
 
-type Report = { target: string; url: string; profile: string; ok: boolean; steps: { name: string; status: string; items: { status: string; message: string; tool?: string; code?: string; audit?: string }[] }[] }
+type Item = { status: string; message: string; tool?: string; code?: string; traceId?: string; audit?: string }
+type Report = { target: string; url: string; profile: string; ok: boolean; steps: { name: string; status: string; items: Item[] }[]; baseline?: { file: string; ok: boolean; differences: unknown[] } }
 const stepOf = (report: Report, name: string) => report.steps.find((s) => s.name === name)!
 
 describe("examples/11-todo-app (mext dev)", () => {
@@ -162,6 +163,74 @@ describe("examples/11-todo-app (mext dev)", () => {
     assert.match(stepOf(report, "server").items[0]!.message, /TODO_HOST_TOKEN/)
   })
 
+  test("--baseline: 같은 결과 = 차이 없음 exit 0 (url · traceId 가 달라도). 항목 변경 = - · +, 나아진 결과 · 프로필 = 차이 exit 1", async () => {
+    const env = { TODO_HOST_TOKEN: TODO_TOKENS.host }
+    const saved = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"], env)
+    assert.equal(saved.code, 0, saved.stdout + saved.stderr)
+    const base = JSON.parse(saved.stdout) as Report
+    assert.ok(stepOf(base, "mock-host").items.some((i) => i.traceId !== undefined))
+    // 다른 포트 · trace ID 로 저장된 기준 = 같은 결과
+    const moved = JSON.parse(saved.stdout.split(base.url).join("http://127.0.0.1:1/mcp").replace(/"traceId": "[^"]+"/g, '"traceId": "other"')) as Report
+    writeFileSync(join(dir, "baseline.json"), JSON.stringify(moved))
+    const same = await mextTest(dir, ["--target", "openai", "--json", "--no-codex", "--baseline", "baseline.json"], env)
+    assert.equal(same.code, 0, same.stdout + same.stderr)
+    const sameReport = JSON.parse(same.stdout) as Report
+    assert.deepEqual(Object.keys(sameReport), ["target", "url", "profile", "ok", "steps", "baseline"])
+    assert.deepEqual(sameReport.baseline, { file: "baseline.json", ok: true, differences: [] })
+    const text = await mextTest(dir, ["--target", "openai", "--no-codex", "--baseline=baseline.json"], env)
+    assert.equal(text.code, 0)
+    assert.match(text.stdout, /\n\nBaseline: baseline\.json\n {2}no differences\n\nResult: 0 fail, 0 warn, 0 baseline differences\n$/)
+
+    // 항목 변경 (message) · 기준에 없던 항목 = - · +. 나아진 결과 (기준 warn → 지금 pass) 도 차이. 프로필 다름 = field
+    const changed = structuredClone(base)
+    const server = stepOf(changed, "server")
+    const first = server.items[0]!
+    server.items[0] = { ...first, message: `${first.message} (old)` }
+    server.status = "warn"
+    server.items.push({ status: "warn", message: "old warning" })
+    changed.profile = "viewer"
+    writeFileSync(join(dir, "baseline.json"), JSON.stringify(changed))
+    const diff = await mextTest(dir, ["--target", "openai", "--json", "--no-codex", "--baseline", "baseline.json"], env)
+    assert.equal(diff.code, 1, diff.stdout + diff.stderr)
+    const diffReport = JSON.parse(diff.stdout) as Report
+    assert.equal(diffReport.ok, false)
+    assert.deepEqual(diffReport.steps.map((s) => s.status), ["pass", "pass", "pass", "skip", "manual"])
+    const { traceId: _t, ...firstItem } = first
+    assert.deepEqual(diffReport.baseline, {
+      file: "baseline.json",
+      ok: false,
+      differences: [
+        { kind: "field", field: "profile", baseline: "viewer", current: "host" },
+        { kind: "status", step: "server", baseline: "warn", current: "pass" },
+        { kind: "added", step: "server", item: firstItem },
+        { kind: "removed", step: "server", item: { ...firstItem, message: `${first.message} (old)` } },
+        { kind: "removed", step: "server", item: { status: "warn", message: "old warning" } },
+      ],
+    })
+    const diffText = await mextTest(dir, ["--target", "openai", "--no-codex", "--baseline", "baseline.json"], env)
+    assert.equal(diffText.code, 1)
+    assert.match(diffText.stdout, /\nBaseline: baseline\.json\n {5}profile {2}viewer → host\n {5}server {3}warn → pass\n {2}\+ {2}server {3}info {2}\d+ tools listed/)
+    assert.match(diffText.stdout, /\n {2}- {2}server {3}warn {2}old warning\n/)
+    assert.match(diffText.stdout, /\nResult: 0 fail, 0 warn, 5 baseline differences \(exit 1\)\n$/)
+  })
+
+  test("--baseline 파일 없음 · JSON 아님 · 모양 아님 · 값 없음 = 사용법 오류 exit 2 (시험 전)", async () => {
+    writeFileSync(join(dir, "broken.json"), "{")
+    writeFileSync(join(dir, "shape.json"), JSON.stringify({ target: "openai", steps: [{ name: "server" }] }))
+    const cases: [string[], RegExp][] = [
+      [["--baseline", "missing.json"], /--baseline missing\.json: cannot read the file/],
+      [["--baseline", "broken.json"], /--baseline broken\.json: not JSON/],
+      [["--baseline", "shape.json"], /--baseline shape\.json: not a "mext test --json" report \(target · steps\)/],
+      [["--baseline"], /--baseline requires a value/],
+    ]
+    for (const [argv, message] of cases) {
+      const r = await mextTest(dir, ["--target", "openai", "--no-codex", ...argv])
+      assert.equal(r.code, 2, argv.join(" "))
+      assert.match(r.stderr, message)
+      assert.equal(r.stdout, "")
+    }
+  })
+
   test("사용법 오류 = exit 2 (--target 없음 · 모르는 target · --as 여러 개 · 모르는 인자). --help = exit 0 · mext help 에 test", async () => {
     const cases: [string[], RegExp][] = [
       [[], /--target is required \(openai\)/],
@@ -176,6 +245,7 @@ describe("examples/11-todo-app (mext dev)", () => {
       assert.match(r.stderr, message)
     }
     assert.match((await mextTest(dir, ["--help"])).stdout, /--target openai \[--url <MCP URL>\]/)
+    assert.match((await mextTest(dir, ["--help"])).stdout, /\[--baseline <file>\][\s\S]*Any difference fails, improvements included/)
     const help = await mextTest(dir, ["--help"])
     assert.equal(help.code, 0)
     let out = ""

@@ -389,8 +389,6 @@ license · allowed-tools   선택. 문자열
 
 ## 6. `mext test --target openai`
 
-미구현: --baseline (기준 결과 비교)
-
 ```text
 명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
 대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
@@ -419,9 +417,11 @@ license · allowed-tools   선택. 문자열
                   제외 = url · ok · traceId · baseline (실행마다 바뀌는 값). message 안의 대상 url = "<url>" 로 바꿔 비교 (기준 파일 = 그 파일의 url)
                   차이 = fail, 나아진 것 포함 (warn → pass · 항목 추가도 차이). 차이 있음 = ok false · exit 1
                   기준 파일 없음 · JSON 아님 · 모양 아님 (target 문자열 · steps 배열 아님) = 사용법 오류 exit 2, 시험을 시작하지 않는다
-                  차이 단위 = 단계 상태 (<단계>: <기준> → <현재>, 단계 없음 = none) · 항목 (단계별 순서 비교, - 기준에만 · + 현재에만)
+                  차이 단위 = target · profile (<필드>: <기준> → <현재>) · 단계 상태 (<단계>: <기준> → <현재>, 단계 없음 = none) ·
+                  항목 (단계별 순서 비교, - 기준에만 · + 현재에만)
                   사람용 = 끝에 "Baseline: <file>" 절 (차이 줄 · 없으면 "no differences"), Result 줄에 차이 개수
-                  --json 에 baseline = { file, ok, differences: [{ step, kind: "status", baseline, current } | { step, kind: "removed" | "added", item }] }
+                  --json 에 baseline = { file, ok, differences: [{ kind: "field", field, baseline, current } | { kind: "status", step, baseline, current } |
+                  { kind: "removed" | "added", step, item }] } (baseline · current 없음 = null, item = 비교한 값)
                   환경에 따라 바뀌는 항목 (codex 유무 · 감사 연결) 도 비교한다: 기준 = 같은 환경에서 저장 (CI = --no-codex 권장)
 ```
 

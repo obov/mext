@@ -271,6 +271,8 @@ npx mext build --target openai   # Plugin (openai): .mext/targets/openai/ (todo@
 npm run dev                      # 다른 터미널
 export TODO_HOST_TOKEN=demo-host-token
 npx mext test --target openai    # 산출물 · 서버 점검 · todos.import file · todos.list global · thread 모의 열기 (감사 success) · codex · 체크리스트
+npx mext test --target openai --json --no-codex > baseline.json      # 기준 저장
+npx mext test --target openai --no-codex --baseline baseline.json    # 기준과 다르면 exit 1
 ```
 
 ```text
