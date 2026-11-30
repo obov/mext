@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.9.0](https://github.com/obov/mext/compare/v0.8.0...v0.9.0) (2026-12-01)
+
+
+### Features
+
+* **apps:** entrypoints (global · thread, ChatGPT 사이드바 · 대화 탭) ([5a01c6f](https://github.com/obov/mext/commit/5a01c6ff3fa1d7c75037d93d40c60de74ee87126))
+* **apps:** entrypoints = 기능 com.openai/entrypoints, draft 키 _meta.ui.entrypoints 출력 중단 ([3371c90](https://github.com/obov/mext/commit/3371c90aa35eb965e487a76986e4a711aa49b232))
+* **apps:** file entrypoint (파일 확장자 처리) 선언 · 출력 · FileInput 판정 ([3c15dda](https://github.com/obov/mext/commit/3c15dda6543e772f648d7fc8726e14c1eaadef26))
+* **apps:** inspector Apps 패널 · sandbox · 화면 생명주기 ([b83b563](https://github.com/obov/mext/commit/b83b563a2d47b7221dc5452d03e5915ece914697))
+* **apps:** inspector Apps 패널 · sandbox · 화면 생명주기 (mext inspect ui) ([b83b554](https://github.com/obov/mext/commit/b83b5547e97dd2d4e3d8c6349b34b25c78c72a59))
+* **apps:** inspector CSP 점검 · 위반 표시 · 선언된 permissions 만 allow ([59ca915](https://github.com/obov/mext/commit/59ca915aea2299828be4dd37751031992d4bc3e4))
+* **apps:** inspector CSP 점검 · 위반 표시 (단계 4) ([897abee](https://github.com/obov/mext/commit/897abee58c457bd9216ed962b970a3957e0ef826))
+* **apps:** inspector 프로필별 화면 미리보기 ([3df691b](https://github.com/obov/mext/commit/3df691bd611dd54efc6ac7ed4c4f2da96ab56b89))
+* **apps:** inspector 프로필별 화면 미리보기 (단계 5) ([8685c3b](https://github.com/obov/mext/commit/8685c3bc41760eebb8d30e131142077130feea01))
+* **apps:** inspector 호스트 환경 전환 · Apps 미지원 비교 ([0bf6410](https://github.com/obov/mext/commit/0bf6410a600ec0076f28024acade43b5e8b32ae0))
+* **apps:** inspector 호스트 환경 전환 · Apps 미지원 비교 · 타입 client capability 옵션 ([5919f02](https://github.com/obov/mext/commit/5919f024a6568bb18327d6685086a83dc452b27a))
+* **apps:** inspector 화면발 tools/call 중계 · visibility 거부 · 감사 연결 ([c0e176e](https://github.com/obov/mext/commit/c0e176e425b849774a1f50973194e42ebb99fb14))
+* **apps:** inspector 화면발 tools/call 중계 · visibility 거부 · 감사 연결 (단계 3) ([49b8788](https://github.com/obov/mext/commit/49b878849fb970d802fa0c7c8f6a2e552ba65104))
+* **apps:** MCP Apps 단계 2 화면 번들 ([7383102](https://github.com/obov/mext/commit/738310243cb08f1ecdacfc013c48d68cb882c0e5))
+* **apps:** MCP Apps 단계 3 UI 자원 ([2f929b6](https://github.com/obov/mext/commit/2f929b665ada61f90d09d522377c5f74e8810d93))
+* **apps:** MCP Apps 단계 4 도구 연결 · 확장 협상 ([57c1eec](https://github.com/obov/mext/commit/57c1eec9c52823a9bbf1ef46235958e75e811f14))
+* **apps:** MCP Apps 단계 6 mext inspect app ([280d0f5](https://github.com/obov/mext/commit/280d0f52b70412407ee9c104e983abbd9b6689c0))
+* **apps:** mext inspect app (화면 명령어 CLI 점검, 브라우저 없음) ([9f8aea4](https://github.com/obov/mext/commit/9f8aea41c00eeb76f6354125df561018eded3d74))
+* **apps:** ui.entrypoints (global · thread) → 도구 _meta.ui.entrypoints · _meta["openai/ui"] · inspect app 점검 ([3a3fc3f](https://github.com/obov/mext/commit/3a3fc3fab22ed255ae76d223fcf717b1fff8a82e))
+* **apps:** 도구 연결 (ui 명령어 도구 · _meta.ui · help 제외) · 확장 협상 (선언 · 클라이언트 판정) ([4e4c81a](https://github.com/obov/mext/commit/4e4c81a7c6051f8c1374b530c3ca525f2215977b))
+* **apps:** 11-todo-app file entrypoint (todos.import) · 표시 방식 · onboarding Skill ([6e35f4e](https://github.com/obov/mext/commit/6e35f4e956fe735751ca8140d8b008378c9e2cde))
+* **extensions:** com.openai/displayModes (UI 자원 표시 방식) · emit resourceMeta ([d7435d1](https://github.com/obov/mext/commit/d7435d1f0125026d4f2284140b09f33f291bb170))
+* **extensions:** com.openai/onboardingSkill (설치 뒤 Setup Skill) ([12b24fa](https://github.com/obov/mext/commit/12b24fa32640c3480f5c0da2c8b7c0d0ecd6ce3c))
+* **extensions:** inspector Host 탭 deep link · file entrypoint 모의 열기 · UI 자원 기능 checks ([22cad14](https://github.com/obov/mext/commit/22cad146aac525fc8ab0d40a93380871e825c27f))
+* **extensions:** mext build --target openai (Agent Plugins 묶음 · T1 검사 · Skill 검사) ([cbe14bd](https://github.com/obov/mext/commit/cbe14bdc84285a94a6b8886babe40d983dc30c6a))
+* **extensions:** mext test --target openai (산출물 · 서버 점검 · 모의 호스트 · codex · 수동 체크리스트) ([ed54cc8](https://github.com/obov/mext/commit/ed54cc85c1a8d87b389a036c23e0273213f62ac9))
+* **extensions:** 기능 카탈로그 · openai target (plugin 묶음 · mext test · file entrypoint · inspector) ([cf7ac0d](https://github.com/obov/mext/commit/cf7ac0de607642aa59b72a4774462286d7333035))
+* **extensions:** 기능 카탈로그 골격 · 명령어 extensions · plugin · features 설정 ([13f231d](https://github.com/obov/mext/commit/13f231dd508e8d3360e5311f431def9923f5a532))
+* **extensions:** 11-todo-app 화면 Fullscreen 버튼 제거 · 묶음 2종 절차 ([d478dd0](https://github.com/obov/mext/commit/d478dd0f6282c9f4a10d0878e0065400124656e6))
+* **extensions:** entrypoint 표시 판정 (title · icons 필수) · --target openai 오류 · build · dev 경고 ([18dc0d7](https://github.com/obov/mext/commit/18dc0d78c8ece3774ac43fc9e89d853fed6ea9b7))
+* **extensions:** mext build --bundle upload · local · --archive, 앱 ID plugin_ 접두 정리, mcp.json 키 고정 ([1a4a075](https://github.com/obov/mext/commit/1a4a075066dc31a53b3a829ad791e5707734d7b5))
+* **extensions:** mext test entrypoint 표시 점검 (실서버 title · icons · serverInfo.icons) · 체크리스트 실제 값 ([c9c2d38](https://github.com/obov/mext/commit/c9c2d38e2668a1edd667bd01a869d4cfe9ef2261))
+* **extensions:** 아이콘 theme 의존 · 대비 안내, 로고 파일 규칙 · 로고 없음 경고, 예제 타일형 아이콘 · 로고 ([7770e56](https://github.com/obov/mext/commit/7770e5647aa295ad353a6c754a6fab15dbaf10ec))
+* **mext:** app 시작 · 종료 hook (onStart · onClose) ([99060e8](https://github.com/obov/mext/commit/99060e8f11b4007011b2ef1a5e19b5c4eb6ff487))
+* **mext:** app 시작 · 종료 hook (onStart · onClose) ([c30a8e4](https://github.com/obov/mext/commit/c30a8e463081dc425bc29af53ba598e94d7ad232))
+* **mext:** server.allowedOrigins · allowedHosts 함수 형태 (요청마다 판정) ([372c498](https://github.com/obov/mext/commit/372c498f386f5a0a22312bad3a3e472f5779a2a7))
+* **mext:** server.allowedOrigins · allowedHosts 함수 형태 (요청마다 판정) ([6a00112](https://github.com/obov/mext/commit/6a0011221d1859e71377b16cca6571f33abda011))
+* **mext:** 코드로 CLI 조립 (runLocalCommand · LocalRunSource · saveContent 공개) ([58258fa](https://github.com/obov/mext/commit/58258fa1f965e5deb13150f5ac3f92ca8ea41033))
+* **mext:** 코드로 CLI 조립 (runLocalCommand · LocalRunSource · saveContent 공개) ([05ebf16](https://github.com/obov/mext/commit/05ebf1642f90bfbb8e76515bf0dca0ab8b0ad538))
+* **mext:** 명령어 title · icons, 서버 mcp.icons (도구 title · icons · serverInfo.icons) ([529ad31](https://github.com/obov/mext/commit/529ad3109bcf3b3a26af7a15bdad4d972bf75c30))
+
+### Bug Fixes
+
+* **apps:** UI 자원 _meta.ui.permissions 를 사양 모양 { &lt;이름&gt;: {} } 로 ([f6c546e](https://github.com/obov/mext/commit/f6c546e53db9409ca0adff3a24bd23a4f378b973))
+* **apps:** UI 자원 _meta.ui.permissions 사양 모양 ([80e9650](https://github.com/obov/mext/commit/80e965070974300377b0b523066769bce9f65dd8))
+
 ## [0.8.0](https://github.com/obov/mext/compare/v0.7.2...v0.8.0) (2026-11-12)
 
 
