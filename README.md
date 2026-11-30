@@ -150,6 +150,8 @@ extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", 
 실행        화면의 호출도 같은 invoke (expose · scopes · authorize · 승인 · 감사). 승인은 도메인 상태로 (specs/apps.md §8)
 entrypoints _meta["openai/ui"].entrypoints (ChatGPT). MCP Apps draft 키 _meta.ui.entrypoints 는 사양이 되면 출력. 직접 연 호출도 authorize 그대로 (specs/apps.md §5.1)
             ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고). file = resourceUri 자원 요청은 ChatGPT 가 처리 (서버 handler 없음)
+            표시 = defineCommand title · icons 필수 (사이드바 이름 · 아이콘). 없음 = --target openai 빌드 오류, mext dev · build = 경고
+            서버 아이콘 = mext.config.ts mcp.icons (specs/extensions.md §3.3 "entrypoint 표시")
 점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
             mext inspect ui Host 탭 = openai/deepLink 주입 · file entrypoint 는 "Open a file" (로컬 파일 → FileInput, host-resource:// 요청은 inspector 가 응답)
 ```

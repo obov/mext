@@ -1,4 +1,5 @@
 import { VERSION } from "../version-constant.ts"
+import type { Icon } from "../icons.ts"
 
 /**
  * 원격 실행용 최소 MCP 클라이언트 (Streamable HTTP, 프로토콜 2026-07-28, stateless).
@@ -32,7 +33,9 @@ export const MAX_INPUT_ROUNDS = 8
 
 export interface RemoteTool {
   name: string
+  title?: string
   description?: string
+  icons?: Icon[]
   inputSchema?: Record<string, unknown>
   outputSchema?: Record<string, unknown>
   annotations?: Record<string, unknown>

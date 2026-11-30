@@ -3,6 +3,8 @@ import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
 import type { AuditEvent } from "../audit.ts"
+import { declaredEntrypoints, entrypointLabelFindings, iconLabel, serverIconFindings, type LabelFinding, type LabelTool } from "../entrypoint-labels.ts"
+import type { Icon } from "../icons.ts"
 import { featureCatalog } from "../catalog.ts"
 import { loadConfig, resolveCommandsDir, type MextConfig } from "../config.ts"
 import { MextBuildError } from "../errors.ts"
@@ -133,14 +135,14 @@ async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   try {
     const profile = inspector.profile(flags.as).name
     const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, target.url)
-    const { step: server, tools, resources } = await serverStep(inspector, profile, catalog)
+    const { step: server, tools, resources, serverIcons } = await serverStep(inspector, profile, catalog)
     const mock = tools ? await mockHostStep(inspector, profile, catalog, tools, resources) : skipped("mock-host", "server checks could not list tools")
     const codex = !flags.codex
       ? skipped("codex", "--no-codex")
       : bundle === undefined
         ? skipped("codex", "artifacts failed")
         : await codexStep(bundle, io.env)
-    const steps = [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources)]
+    const steps = [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources, serverIcons)]
     return { target: flags.target!, url: target.url, profile, ok: steps.every((s) => s.status !== "fail"), steps }
   } finally {
     inspector.close()
@@ -159,7 +161,7 @@ async function artifactStep(cwd: string, config: MextConfig, catalog: ReadonlyMa
     for (const issue of error.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.id ? `${issue.id}: ` : ""}${issue.message}` })
     return { step: { name: "artifacts", status: "fail", items } }
   }
-  const bundle = openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry })
+  const bundle = openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry, serverIcons: config.mcp?.icons })
   for (const issue of bundle.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.message}` })
   for (const warning of bundle.warnings) items.push({ status: "warn", message: `${warning.code}: ${warning.message}` })
   if (bundle.issues.length > 0) return { step: { name: "artifacts", status: "fail", items } }
@@ -176,7 +178,7 @@ async function serverStep(
   inspector: Inspector,
   profile: string,
   catalog: ReadonlyMap<string, Feature>,
-): Promise<{ step: TestStep; tools?: RemoteTool[]; resources: Map<string, ViewResource> }> {
+): Promise<{ step: TestStep; tools?: RemoteTool[]; resources: Map<string, ViewResource>; serverIcons?: Icon[] }> {
   const resources = new Map<string, ViewResource>()
   let tools: RemoteTool[]
   try {
@@ -185,7 +187,13 @@ async function serverStep(
     return { step: { name: "server", status: "fail", items: [{ status: "fail", message: `tools/list failed: ${error instanceof Error ? error.message : String(error)}` }] }, resources }
   }
   const items: TestItem[] = []
+  let entrypointTools = 0
   for (const tool of tools) {
+    // entrypoint 표시 (specs/extensions.md §3.3): 실서버 도구 title · annotations.title · icons
+    if (entrypointsOfTool(tool).length > 0) {
+      entrypointTools++
+      for (const f of entrypointLabelFindings(labelToolOf(tool))) items.push({ status: LEVEL_STATUS[f.level], tool: tool.name, message: `com.openai/entrypoints: ${f.message}` })
+    }
     const ui = isRecord(tool._meta?.ui) ? tool._meta.ui : undefined
     let resource: ViewResource | undefined
     if (ui?.resourceUri !== undefined) {
@@ -200,8 +208,33 @@ async function serverStep(
     const outputs = featureKeys(tool, resource)
     if (outputs.length > 0 && !items.some((i) => i.tool === tool.name)) items.push({ status: "pass", tool: tool.name, message: `checked ${outputs.join(" · ")}` })
   }
+  // 서버 아이콘 = serverInfo.icons (server/discover). entrypoint 가 있을 때만
+  let serverIcons: Icon[] | undefined
+  if (entrypointTools > 0) {
+    try {
+      const icons = (await inspector.apps(profile).serverInfo())?.icons
+      serverIcons = Array.isArray(icons) ? (icons as Icon[]) : undefined
+      for (const f of serverIconFindings(serverIcons)) items.push({ status: LEVEL_STATUS[f.level], message: `com.openai/entrypoints: ${f.message.replace("mcp.icons", "serverInfo.icons")}` })
+    } catch (error) {
+      items.push({ status: "warn", message: `server/discover failed: ${error instanceof Error ? error.message : String(error)}` })
+    }
+  }
   items.unshift({ status: "info", message: `${tools.length} tool${tools.length === 1 ? "" : "s"} listed with MCP Apps declared` })
-  return { step: { name: "server", status: statusOf(items), items }, tools, resources }
+  return { step: { name: "server", status: statusOf(items), items }, tools, resources, ...(serverIcons ? { serverIcons } : {}) }
+}
+
+const LEVEL_STATUS: Readonly<Record<LabelFinding["level"], ItemStatus>> = { error: "fail", warning: "warn", info: "info" }
+
+/** tools/list 항목의 entrypoint 종류 (_meta["openai/ui"].entrypoints) */
+function entrypointsOfTool(tool: RemoteTool): string[] {
+  const ui = tool._meta?.["openai/ui"]
+  return declaredEntrypoints(isRecord(ui) ? ui.entrypoints : undefined)
+}
+
+/** ChatGPT 제목 순서: title → annotations.title → name */
+function labelToolOf(tool: RemoteTool): LabelTool {
+  const title = typeof tool.title === "string" ? tool.title : typeof tool.annotations?.title === "string" ? tool.annotations.title : undefined
+  return { name: tool.name, title, icons: Array.isArray(tool.icons) ? tool.icons : undefined }
 }
 
 /** 표시용: 도구 · UI 자원 _meta 의 mext · MCP Apps 밖 키 (기능 출력. 예 tool _meta["openai/ui"] · resource _meta["openai/ui"]) */
@@ -339,7 +372,7 @@ function lastLine(text: string): string {
 
 /* 5. 수동 체크리스트 */
 
-function manualStep(config: MextConfig, tools: readonly RemoteTool[], resources: ReadonlyMap<string, ViewResource>): TestStep {
+function manualStep(config: MextConfig, tools: readonly RemoteTool[], resources: ReadonlyMap<string, ViewResource>, serverIcons: readonly Icon[] | undefined): TestStep {
   const items: TestItem[] = []
   const todo = (message: string): void => void items.push({ status: "todo", message })
   const openai = config.plugin?.extensions?.["com.openai"] ?? {}
@@ -350,6 +383,14 @@ function manualStep(config: MextConfig, tools: readonly RemoteTool[], resources:
   if (iface) todo("Directory submission limits: displayName · shortDescription lengths (upload and directory limits differ)")
   if (typeof openai.onboardingSkill === "string") todo(`Onboarding: Setup runs skills/${openai.onboardingSkill} after install`)
   for (const tool of tools) {
+    // entrypoint 표시 = 실서버 값 그대로 (ChatGPT 가 쓰는 순서: 도구 icons → serverInfo.icons → 기본)
+    const types = entrypointsOfTool(tool)
+    if (types.length > 0) {
+      const label = labelToolOf(tool)
+      const places = types.map((t) => ENTRYPOINT_PLACES[t] ?? t).join(" · ")
+      const icons = label.icons && label.icons.length > 0 ? label.icons.map(iconLabel).join(" · ") : serverIcons && serverIcons.length > 0 ? `server icon ${serverIcons.map(iconLabel).join(" · ")}` : "a generic icon"
+      todo(`${tool.name}: the ${places} show${types.length === 1 ? "s" : ""} "${label.title ?? tool.name}" with ${icons}`)
+    }
     const list = (tool._meta?.["openai/ui"] as { entrypoints?: unknown } | undefined)?.entrypoints
     for (const entry of Array.isArray(list) ? list : []) {
       const type = (entry as { type?: unknown } | null)?.type
@@ -367,6 +408,9 @@ function manualStep(config: MextConfig, tools: readonly RemoteTool[], resources:
   }
   return { name: "manual", status: "manual", items }
 }
+
+/** 수동 체크리스트의 entrypoint 위치 이름 */
+const ENTRYPOINT_PLACES: Readonly<Record<string, string>> = { global: "sidebar", thread: "thread tab menu", file: "open-with menu" }
 
 /* 출력 */
 

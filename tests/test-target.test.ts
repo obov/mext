@@ -96,6 +96,11 @@ describe("examples/11-todo-app (mext dev)", () => {
     for (const pattern of [/sidebar \(global entrypoint\)/, /Onboarding: Setup runs skills\/todo-setup/, /todos\.import: ChatGPT Desktop only/, /declared display mode/]) {
       assert.ok(manual.some((m) => pattern.test(m)), String(pattern))
     }
+    // entrypoint 표시 = 실서버 값 (title · 인라인 svg 아이콘 light · dark)
+    assert.ok(manual.includes('todos.list: the sidebar · thread tab menu show "Todos" with image/svg+xml any light · image/svg+xml any dark'), manual.join("\n"))
+    assert.ok(manual.includes('todos.import: the open-with menu shows "Import todos" with image/svg+xml any light · image/svg+xml any dark'))
+    // 단계 2: title · icons 판정 통과 (fail · warn 없음)
+    assert.deepEqual(stepOf(report, "server").items.filter((i) => i.status === "fail" || i.status === "warn"), [])
     // 텍스트 출력
     const text = await mextTest(dir, ["--target", "openai", "--no-codex"], { TODO_HOST_TOKEN: TODO_TOKENS.host })
     assert.match(text.stdout, /^mext test --target openai: http:\/\/127\.0\.0\.1:\d+\/mcp as host\n\n1\. artifacts {2}pass\n/)
@@ -187,13 +192,16 @@ describe("file entrypoint · 거부 · 실행 실패 · 산출물 실패 (프로
       "mext.config.ts": `export default { mcp: { name: "cad" }, plugin: { name: "cad", version: "1.0.0", extensions: { "com.openai": { onboardingSkill: "cad-setup" } } } }\n`,
       "skills/cad-setup/SKILL.md": "---\nname: cad-setup\ndescription: Set up CAD\n---\nRun `cad.open`.\n",
       "commands/cad/_v.html": "<!doctype html><p>cad</p>\n",
+      "commands/cad/tray.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>',
+      // entrypoint 표시: open = title · icons (light · dark), secret = 한 테마 (info), broken = 없음 (fail). mcp.icons 없음 = warn
       "commands/cad/open.ts": command(
-        `{ description: "Open a CAD file", input: z.object({ file: z.object({ name: z.string(), resourceUri: z.string() }) }), readOnly: true, ui: "./_v.html",
+        `{ description: "Open a CAD file", title: "CAD viewer",
+          icons: [{ src: "https://cad.example/icon.png", sizes: ["48x48"], theme: "light" }, { src: "https://cad.example/icon-dark.png", sizes: ["48x48"], theme: "dark" }], input: z.object({ file: z.object({ name: z.string(), resourceUri: z.string() }) }), readOnly: true, ui: "./_v.html",
           extensions: { "com.openai": { entrypoints: [{ type: "file", extensions: [".stl", ".step"] }], displayModes: { preferredDisplayMode: "fullscreen" } } },
           execute: ({ file }) => ({ opened: file.name, uri: file.resourceUri }) }`,
       ),
       "commands/cad/secret.ts": command(
-        `{ description: "Secret tray", input: z.object({}), readOnly: true, ui: "./_v.html", extensions: { "com.openai": { entrypoints: ["thread"] } }, authorize: () => false, execute: () => 1 }`,
+        `{ description: "Secret tray", title: "Tray", icons: [{ src: "./tray.svg", sizes: ["any"] }], input: z.object({}), readOnly: true, ui: "./_v.html", extensions: { "com.openai": { entrypoints: ["thread"] } }, authorize: () => false, execute: () => 1 }`,
       ),
       "commands/cad/broken.ts": command(
         `{ description: "Broken library", input: z.object({}), readOnly: true, ui: "./_v.html", extensions: { "com.openai": { entrypoints: ["global"] } }, execute: () => { throw new Error("boom") } }`,
@@ -212,7 +220,7 @@ describe("file entrypoint · 거부 · 실행 실패 · 산출물 실패 (프로
     const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"])
     assert.equal(r.code, 1, r.stdout + r.stderr)
     const report = JSON.parse(r.stdout) as Report
-    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "pass"], ["mock-host", "fail"], ["codex", "skip"], ["manual", "manual"]])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "fail"], ["server", "fail"], ["mock-host", "fail"], ["codex", "skip"], ["manual", "manual"]])
     const byTool = (tool: string) => stepOf(report, "mock-host").items.filter((i) => i.tool === tool)
     const [open] = byTool("cad.open")
     assert.equal(open!.status, "pass")
@@ -225,6 +233,22 @@ describe("file entrypoint · 거부 · 실행 실패 · 산출물 실패 (프로
     assert.equal(broken[1]!.status, "info")
     assert.ok(stepOf(report, "server").items.some((i) => i.tool === "cad.open" && i.message === 'checked tool _meta["openai/ui"] · resource _meta["openai/ui"]'))
     const manual = stepOf(report, "manual").items.map((i) => i.message)
+    // entrypoint 표시 (specs/extensions.md §3.3): 단계 1 = 빌드 판정, 단계 2 = 실서버 tools/list · server/discover 같은 판정
+    assert.deepEqual(stepOf(report, "artifacts").items.filter((i) => i.message.includes("com.openai/entrypoints")).map((i) => [i.status, i.message]), [
+      ["fail", 'INVALID_EXTENSION: com.openai/entrypoints: cad.broken: title missing: ChatGPT shows "cad.broken" for the entrypoint (set defineCommand title)'],
+      ["fail", "INVALID_EXTENSION: com.openai/entrypoints: cad.broken: icons missing: ChatGPT falls back to the server icon or a generic icon (set defineCommand icons)"],
+      ["warn", "PLUGIN_TARGET: com.openai/entrypoints: mcp.icons missing: no server icon for the app (serverInfo.icons)"],
+    ])
+    assert.deepEqual(stepOf(report, "server").items.filter((i) => i.message.startsWith("com.openai/entrypoints")).map((i) => [i.status, i.tool, i.message.replace("com.openai/entrypoints: ", "")]), [
+      ["fail", "cad.broken", 'title missing: ChatGPT shows "cad.broken" for the entrypoint (set defineCommand title)'],
+      ["fail", "cad.broken", "icons missing: ChatGPT falls back to the server icon or a generic icon (set defineCommand icons)"],
+      ["info", "cad.secret", "icons: light and dark variants recommended (theme)"],
+      ["warn", undefined, "serverInfo.icons missing: no server icon for the app (serverInfo.icons)"],
+    ])
+    // 실제 표시값 (title · 아이콘 형식 · 크기 · 테마)
+    assert.ok(manual.includes('cad.open: the open-with menu shows "CAD viewer" with image/png 48x48 light · image/png 48x48 dark'), manual.join("\n"))
+    assert.ok(manual.includes('cad.secret: the thread tab menu shows "Tray" with image/svg+xml any'))
+    assert.ok(manual.includes('cad.broken: the sidebar shows "cad.broken" with a generic icon'))
     assert.ok(manual.includes("cad.open: ChatGPT Desktop only (not Web · iOS · Android): opening a .stl · .step file uses this view"), manual.join("\n"))
     assert.ok(manual.includes("Onboarding: Setup runs skills/cad-setup after install"))
     assert.ok(manual.includes('cad.open: the view opens with the declared display mode {"preferredDisplayMode":"fullscreen"} (entrypoints always open fullscreen)'))
@@ -240,6 +264,9 @@ describe("file entrypoint · 거부 · 실행 실패 · 산출물 실패 (프로
         ["fail", "INVALID_PLUGIN"],
         ["fail", "INVALID_SKILL"],
         ["fail", "INVALID_SKILL"],
+        ["fail", "INVALID_EXTENSION"],
+        ["fail", "INVALID_EXTENSION"],
+        ["warn", "PLUGIN_TARGET"],
       ])
       assert.deepEqual(stepOf(report, "codex"), { name: "codex", status: "skip", items: [{ status: "info", message: "artifacts failed" }] })
       assert.equal(existsSync(join(dir, ".mext/targets")), false)

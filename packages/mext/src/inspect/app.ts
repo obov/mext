@@ -59,6 +59,8 @@ export interface AppsClient {
   readResource(uri: string): Promise<Record<string, unknown>>
   /** tools/call (CallToolResult 그대로). 입력 요청 (MRTR) · JSON-RPC 오류 = 던진다 */
   callTool(tool: RemoteTool, args: Record<string, unknown>): Promise<Record<string, unknown>>
+  /** server/discover 결과 _meta["io.modelcontextprotocol/serverInfo"] (없음 = undefined). 실패 = 던진다 */
+  serverInfo(): Promise<Record<string, unknown> | undefined>
 }
 
 export function createAppsClient(options: AppsClientOptions): AppsClient {
@@ -78,8 +80,16 @@ export function createAppsClient(options: AppsClientOptions): AppsClient {
     tools: () => client.listTools(),
     readResource: (uri) => client.readResource(uri),
     callTool: (tool, args) => client.callTool(tool, args),
+    async serverInfo() {
+      const result = await client.request("server/discover")
+      const info = isRecord(result._meta) ? result._meta[SERVER_INFO_META_KEY] : undefined
+      return isRecord(info) ? info : undefined
+    },
   }
 }
+
+/** 2026-07-28 결과 _meta 의 serverInfo 키 */
+const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo"
 
 /** 선언 · 미선언 한쪽의 결과 */
 export interface AppsSide {

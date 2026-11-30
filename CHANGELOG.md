@@ -24,6 +24,9 @@ mext test --target openai
                  산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) · 수동 체크리스트
 title · icons    defineCommand title (도구 title · annotations.title, 없음 = 명령어 ID) · icons (도구 icons), mext.config.ts mcp.icons (serverInfo.icons).
                  MCP Icon 형식. 상대 경로 = data: URI 인라인 (64KB 상한, 없음 · 초과 = 빌드 오류 INVALID_ICON)
+entrypoint 표시  entrypoints 를 선언한 명령어 = title · icons 필수 (ChatGPT 사이드바 · 탭 · 파일 메뉴의 이름 · 아이콘).
+                 --target openai = 누락 · png · svg · webp 밖 형식 INVALID_EXTENSION, sizes · mimeType · mcp.icons 없음 = 경고. mext build · dev = 경고 ENTRYPOINT_LABEL
+                 mext test 단계 2 = 실서버 tools/list · serverInfo.icons 같은 판정, 수동 체크리스트 = 실제 title · 아이콘
 mext inspect     ui Host 탭 = openai/deepLink · file entrypoint 모의 열기 (host-resource:// read · subscribe · openai/resources/write 를 inspector 가 처리).
                  app = UI 자원 _meta["openai/ui"] 행 · 표시 방식 점검
 ```
