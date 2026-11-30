@@ -21,7 +21,8 @@ import { isAgentClient, type AgentClient, type AgentPluginContext } from "../ins
 import { checkApps } from "../inspect/app.ts"
 import { prepareApps } from "../inspect/apps.ts"
 import { resolveAudit } from "../inspect/audit.ts"
-import { startUiServer, UI_DEFAULT_PORT } from "../inspect/ui-server.ts"
+import { startUiServer, UI_DEFAULT_PORT, type UiServer } from "../inspect/ui-server.ts"
+import { isUiDriver, type UiDriver, type UiPluginContext } from "../inspect/ui-driver.ts"
 import { findProfile, INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, resolveProfile, type ProfileSet } from "../inspect/profiles.ts"
 import {
   appendStep,
@@ -34,6 +35,7 @@ import {
   type Scenario,
   type ScenarioResult,
   type StepResult,
+  type UiRunOptions,
 } from "../inspect/scenario.ts"
 import type { CommandHelp } from "../mcp/help.ts"
 import { parseArgs } from "./args.ts"
@@ -64,17 +66,19 @@ interface Flags {
   port?: string
   "sandbox-port"?: string
   agent?: string
+  ui?: string
+  screenshots?: string
   name?: string
 }
 
-const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "sandbox-port", "agent", "name"] as const
+const VALUE_FLAGS = ["url", "profiles", "as", "answers", "save", "port", "sandbox-port", "agent", "ui", "screenshots", "name"] as const
 const BOOLEAN_FLAGS = ["json", "confirmed", "decline", "raw", "bail", "strict"] as const
 /** 하위 명령별로 받는 플래그 (공통 제외) */
 const SUBCOMMAND_FLAGS: Record<string, readonly string[]> = {
   commands: [],
   show: [],
   call: ["confirmed", "decline", "raw", "answers", "save"],
-  run: ["bail", "agent"],
+  run: ["bail", "agent", "ui", "screenshots"],
   profiles: [],
   ui: ["port", "sandbox-port", "agent"],
   "mcp-config": ["name"],
@@ -145,7 +149,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
         .map((s) => s.trim())
         .filter((s) => s !== "")
     } else if (name === "answers") flags.answers = parseAnswers(value)
-    else flags[name as "url" | "profiles" | "save" | "port" | "sandbox-port" | "agent" | "name"] = value
+    else flags[name as "url" | "profiles" | "save" | "port" | "sandbox-port" | "agent" | "ui" | "screenshots" | "name"] = value
   }
   const [sub, ...args] = positionals
   if (sub === undefined || sub === "help") {
@@ -205,7 +209,7 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     default: {
       if (flags.as && flags.as.length > 1) throw new UsageError("--as takes one profile for run (steps name their own profile with \"as\")")
       try {
-        return await runScenarios(inspector, profiles, args, flags, io)
+        return await runScenarios(inspector, target, profiles, args, flags, io, audit?.available ? undefined : audit?.reason)
       } finally {
         inspector.close()
       }
@@ -591,18 +595,70 @@ async function parseInput(
 
 /* run */
 
-async function runScenarios(inspector: Inspector, profiles: ProfileSet, paths: readonly string[], flags: Flags, io: CliIo): Promise<number> {
+async function runScenarios(
+  inspector: Inspector,
+  target: InspectTarget,
+  profiles: ProfileSet,
+  paths: readonly string[],
+  flags: Flags,
+  io: CliIo,
+  auditReason: string | undefined,
+): Promise<number> {
   const scenarios = scenarioFiles(io.cwd, paths).map((file) => loadScenario(file, profiles))
   const needsAgent = scenarios.some((scenario) => scenario.steps.some((step) => "agent" in step))
   if (needsAgent && flags.agent === undefined) {
     throw new UsageError('these scenarios have "agent" steps: pass --agent <module> (a module whose default export is an AgentClient, or a function that makes one)')
   }
+  const needsUi = scenarios.some((scenario) => scenario.steps.some((step) => "ui" in step))
+  if (needsUi && flags.ui === undefined) {
+    throw new UsageError('these scenarios have "ui" steps: pass --ui <module> (a module whose default export is a UiDriver, or a function that makes one)')
+  }
   const agent = flags.agent !== undefined ? await loadAgent(flags.agent, io) : undefined
+  let driver: UiDriver | undefined
+  let server: UiServer | undefined
   try {
-    return await runLoaded(inspector, scenarios, agent, flags, io)
+    driver = flags.ui !== undefined ? await loadUi(flags.ui, io) : undefined
+    let ui: UiRunOptions | undefined
+    if (driver && needsUi) {
+      // 화면 단계 (specs/apps.md §10.9): 같은 Inspector 로 inspect ui 페이지 (빈 포트) 를 띄워 드라이버가 연다
+      const apps = await prepareApps({ inspector, cwd: io.cwd })
+      if (apps?.available) {
+        server = await startUiServer({ inspector, target, cwd: io.cwd, port: 0, sandboxPort: 0, apps, ...(auditReason !== undefined ? { auditReason } : {}) })
+      }
+      ui = {
+        driver,
+        screenshots: flags.screenshots ?? DEFAULT_SCREENSHOTS,
+        cwd: io.cwd,
+        ...(server ? { pageUrl: server.url } : { appsUnavailable: apps && !apps.available ? apps.reason : "the target has no view tools (_meta.ui.resourceUri)" }),
+      }
+    }
+    return await runLoaded(inspector, scenarios, agent, ui, flags, io)
   } finally {
+    await server?.close().catch(() => {})
+    await driver?.close?.().catch(() => {})
     await agent?.close?.().catch(() => {})
   }
+}
+
+/** --screenshots 기본 (specs/apps.md §10.9) */
+const DEFAULT_SCREENSHOTS = ".mext/inspect/screenshots"
+
+/** --ui <모듈>: default export = UiDriver, 또는 그것을 만드는 함수 ({ cwd, env }) */
+async function loadUi(path: string, io: CliIo): Promise<UiDriver> {
+  const file = resolve(io.cwd, path)
+  if (!existsSync(file)) throw new UsageError(`--ui: ${shown(io.cwd, file)} not found`)
+  const module = (await import(pathToFileURL(file).href)) as { default?: unknown }
+  const plugin = module.default
+  let driver: unknown = plugin
+  if (typeof plugin === "function") {
+    try {
+      driver = await (plugin as (context: UiPluginContext) => unknown)({ cwd: io.cwd, env: io.env })
+    } catch (error) {
+      throw new UsageError(`--ui: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  if (!isUiDriver(driver)) throw new UsageError(`--ui: the default export of ${shown(io.cwd, file)} must be a UiDriver ({ open }) or a function that returns one`)
+  return driver
 }
 
 /** --agent <모듈>: default export = AgentClient, 또는 그것을 만드는 함수 ({ cwd, env }) */
@@ -626,7 +682,14 @@ async function loadAgent(path: string, io: CliIo): Promise<AgentClient> {
   return client
 }
 
-async function runLoaded(inspector: Inspector, scenarios: readonly Scenario[], agent: AgentClient | undefined, flags: Flags, io: CliIo): Promise<number> {
+async function runLoaded(
+  inspector: Inspector,
+  scenarios: readonly Scenario[],
+  agent: AgentClient | undefined,
+  ui: UiRunOptions | undefined,
+  flags: Flags,
+  io: CliIo,
+): Promise<number> {
   const results: ScenarioResult[] = []
   for (const scenario of scenarios) {
     // --as = 시나리오 · 단계가 프로필을 적지 않았을 때의 기본값
@@ -635,6 +698,7 @@ async function runLoaded(inspector: Inspector, scenarios: readonly Scenario[], a
     const result = await runScenario(inspector, effective, {
       bail: flags.bail,
       ...(agent ? { agent } : {}),
+      ...(ui ? { ui } : {}),
       ...(io.signal ? { signal: io.signal } : {}),
       onStep: (step) => {
         if (!flags.json) io.stdout.write(stepLines(step))
@@ -671,6 +735,8 @@ function stepLines(step: StepResult): string {
       if (said !== undefined) lines.push(`      agent said: ${said.length > 200 ? `${said.slice(0, 197)}…` : said}`)
     }
   } else if (!step.pass && outcome && !outcome.ok) lines.push(`      result: ${outcome.error.code}: ${outcome.error.message}`)
+  // ui 단계: 남긴 스크린샷 (실패 = step-<n>-failure.png 포함)
+  if (outcome && "screenshots" in outcome && outcome.screenshots.length > 0) lines.push(`      screenshots: ${outcome.screenshots.join(", ")}`)
   return `${lines.join("\n")}\n`
 }
 
@@ -780,6 +846,8 @@ export function inspectHelp(): string {
     ...table([
       ["--bail", "Stop a scenario at its first failing step"],
       ["--agent <module>", 'Agent client for "agent" steps (default export: { connect, send, onEvent })'],
+      ["--ui <module>", 'Browser driver for "ui" steps (default export: { open }), e.g. packages/mext-ui-playwright/src/index.ts'],
+      ["--screenshots <dir>", 'Folder for "screenshot" actions and failure screenshots (default: .mext/inspect/screenshots)'],
     ]).map((l) => `  ${l}`),
     "",
     "Exit code: 0 = every call succeeded / every scenario passed, 1 = an error result or a failed scenario, 2 = usage or file format error.",
