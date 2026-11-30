@@ -547,8 +547,6 @@ mext inspector    공식 도구로 확인되지 않는 것만 담당: 프로필 
 
 ### 10.9 화면 시나리오 단계 (브라우저 자동화)
 
-미구현: Playwright 드라이버 (packages/mext-ui-playwright)
-
 시나리오 (inspector.md §4) 에 화면 단계 `ui` 를 더한다. 화면을 열고 그 안에서 클릭 · 입력 · 결과 확인 · 스크린샷을 한다.
 브라우저를 모는 코드 = UI 드라이버 (본체 밖 모듈, agent plugin 과 같은 방식, inspector.md §7). 판정 · 기록 = 본체.
 

@@ -1,0 +1,20 @@
+{
+  "name": "@obov/mext-ui-playwright",
+  "version": "0.0.0",
+  "private": true,
+  "description": "mext inspect UI driver for \"ui\" scenario steps (Playwright, installed Chrome or MEXT_UI_BROWSER). Not published.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  },
+  "devDependencies": {
+    "@obov/mext": "*"
+  }
+}
