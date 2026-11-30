@@ -179,6 +179,8 @@ com.openai/apps             plugin    vendor     com.openai: extensions["com.ope
 
 entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
 
+미구현: theme (모든 아이콘이 theme 을 가짐) · 대비 판정 (아래 표 theme · 대비 행. 현재 = light · dark 둘 다 없음 info)
+
 ```text
 근거              OpenAI 원문 (openai/mcp-extensions docs/spec.md "Titles" · "Entrypoint Icons", 2026-11-30 재확인): entrypoint 전용 이름 · 아이콘 필드 없음.
                   제목 = 도구 title → annotations.title → name. 아이콘 = 도구 icons → 서버 아이콘 (serverInfo.icons, local) · 등록 앱 로고 (hosted) → 기본 아이콘
@@ -189,10 +191,15 @@ title             defineCommand title (specs/mext.md §4). 없음 (도구 title 
 icons             defineCommand icons. 없음 = "icons"
 형식              mimeType (선언 · data: URI · 상대 경로 확장자 · URL 확장자) ∈ image/png · image/svg+xml · image/webp. 밖 = "형식", 알 수 없음 = "mimeType"
 sizes             아이콘마다 sizes (svg = ["any"]). 없음 = "sizes"
-theme             light · dark 둘 다 있지 않음 = "theme" (권장)
+theme             모든 아이콘이 theme (light · dark) 을 가짐 = "theme". 호스트가 theme 을 보지 않을 수 있다
+                  (2026-12-01 실측: ChatGPT Desktop 다크 모드 사이드바가 light 아이콘을 표시). 권장 = theme 없는 아이콘 하나 (배경 있는 타일형)
+                  theme 의미 = MCP Icon.theme 원문: light = 밝은 배경용, dark = 어두운 배경용, 없음 = 모든 배경
+대비              svg 아이콘의 칠 · 선 색 (fill · stroke · stop-color 속성 · style 의 #rgb · #rrggbb · white · black) 중
+                  대상 배경과 대비 3:1 이상 (WCAG 비텍스트) 인 색이 없음 = "대비". 대상 배경 = theme light → #ffffff, dark → #181818
+                  (ChatGPT 사이드바 근사값), 없음 → 둘 다. 색을 읽을 수 없음 (raster · URL · currentColor · 색 속성 없음) = 판정 없음
 서버 아이콘       entrypoint 가 하나라도 있으면 mext.config.ts mcp.icons. 없음 = "서버" (도구 icons 가 우선이라 경고)
 
-위치                         title · icons · 형식       mimeType · sizes · 서버     theme
+위치                         title · icons · 형식       mimeType · sizes · 서버     theme · 대비
 mext build --target openai   INVALID_EXTENSION          경고 PLUGIN_TARGET          -
 mext test --target openai    단계 1 fail · 단계 2 fail   단계 1 · 2 warn             단계 2 info
 mext build · mext dev        경고                       -                           -
@@ -212,7 +219,16 @@ category          Productivity · Creativity · Developer Tools · Business & Op
                   Education & Research · Security · Finance · Healthcare · Travel · Entertainment · Other
 그 외 키          INVALID (닫힌 목록. 새 키 = mext 업데이트 또는 features)
 길이 한도         검사하지 않는다 (업로드 · 디렉터리 제출 한도가 다르다: displayName 80 · 30). mext test 수동 체크리스트에 적는다
+로고 파일         경로 필드 파일 = 디렉터리 이미지 규칙 (submission-errors "Image errors"). 위반 = INVALID_PLUGIN (--target openai · mext test 단계 1)
+                  확장자 .png · .jpg · .jpeg · .webp · .svg, 5 MiB 이하
+                  raster = 내용 형식 (PNG · JPEG · WebP 머리) 이 확장자와 같음 · 정사각형 · 48×48 이상 · 4096×4096 이하
+                  svg = UTF-8 · 루트 요소 <svg> · 숫자 viewBox 또는 숫자 width · height (단위 · % 없음) · 양수 · 정사각형 · 48 이상
+                  XML 정합성 전체는 보지 않는다 (루트 요소까지)
+로고 없음         interface.logo · composerIcon 중 없는 것 = 경고 PLUGIN_TARGET. 없으면 플러그인 목록 · 입력창에 기본 아이콘
+                  (2026-12-01 실측: 로컬 설치 "Todo (local)" 목록 아이콘 = 기본). 공개 제출은 둘 다 필수 (plugin_logo_path_missing)
 ```
+
+미구현: 로고 파일 · 로고 없음 판정
 
 com.openai/apps 선언 값 = `.app.json` 의 apps 그대로: `{ <별칭>: { id, required?, optional? } }`.
 
