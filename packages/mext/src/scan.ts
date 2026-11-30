@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isCommand } from "./command.ts"
+import type { Feature } from "./features.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import { createRegistry, type Registry, type RegistryCommandInput, type RegistryNamespaceInput } from "./registry.ts"
@@ -142,9 +143,9 @@ async function importCommands(
   return { commands, issues }
 }
 
-/** 개발 모드 런타임 스캔: commands/ → Registry */
-export async function loadRegistry(dir: string): Promise<Registry> {
-  return createRegistry(await scanCommands(dir))
+/** 개발 모드 런타임 스캔: commands/ → Registry. features = mext.config.ts features (specs/extensions.md §2.3) */
+export async function loadRegistry(dir: string, options: { features?: readonly Feature[] | undefined } = {}): Promise<Registry> {
+  return createRegistry({ ...(await scanCommands(dir)), ...(options.features ? { features: options.features } : {}) })
 }
 
 function isDirectory(path: string): boolean {

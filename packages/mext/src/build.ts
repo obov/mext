@@ -20,6 +20,9 @@ import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
+import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
+import { featureCatalog } from "./catalog.ts"
+import { assertTarget, openAiTarget, TARGETS_DIR, type TargetBundle } from "./targets/openai.ts"
 import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri, uiViewFile } from "./ui.ts"
 import { bundleUiViews } from "./ui-bundle.ts"
 import { mextVersion } from "./version.ts"
@@ -61,6 +64,8 @@ export interface BuildOptions {
   importRolldown?: () => Promise<RolldownModule>
   /** manifest.release 의 MEXT_RELEASE_ID · SOURCE_DATE_EPOCH (meta 설정이 있을 때, specs/http.md §9). 기본 process.env */
   env?: Record<string, string | undefined>
+  /** 클라이언트 plugin 묶음 (specs/extensions.md §5): .mext/targets/<이름>/. 모르는 이름 · plugin 설정 없음 = TargetUsageError */
+  target?: string
 }
 
 export interface BuildWarning {
@@ -69,9 +74,21 @@ export interface BuildWarning {
    * LOCAL_BIN_UNDECLARED = cli.local 인데 package.json bin["<bin>"] 이 .mext/bin.js 가 아님.
    * RETIRED_VERSION_FILES = retired 버전의 변환 파일 폴더 (쓰지 않는다, specs/http.md §7).
    * UI_APPROVAL = 화면에서 부를 수 있는 ui 명령어에 승인 (specs/apps.md §8).
-   * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9)
+   * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9).
+   * EXTENSION_ALIAS = 확장 기능의 deprecated 별칭 선언 (specs/extensions.md §2.1).
+   * PLUGIN_TARGET · SKILL_FORMAT · SKILL_COMMAND_REF = --target 묶음 (specs/extensions.md §5 · §5.1)
    */
-  code: "UNDECLARED_DEPENDENCY" | "BUNDLER_WARNING" | "LOCAL_BIN_UNDECLARED" | "RETIRED_VERSION_FILES" | "UI_APPROVAL" | "UI_EXTERNAL_URL"
+  code:
+    | "UNDECLARED_DEPENDENCY"
+    | "BUNDLER_WARNING"
+    | "LOCAL_BIN_UNDECLARED"
+    | "RETIRED_VERSION_FILES"
+    | "UI_APPROVAL"
+    | "UI_EXTERNAL_URL"
+    | "EXTENSION_ALIAS"
+    | "PLUGIN_TARGET"
+    | "SKILL_FORMAT"
+    | "SKILL_COMMAND_REF"
   message: string
 }
 
@@ -88,6 +105,8 @@ export interface BuildResult {
   localBin?: { bin: string; version: string }
   /** 명령어 타입 생성 파일 (config.types 가 있을 때, specs/client.md §4). 절대 경로 */
   types?: string
+  /** --target 묶음. dir = 절대 경로 (.mext/targets/<이름>) */
+  target?: TargetBundle & { dir: string }
 }
 
 /** rolldown 을 찾을 수 없음. message 에 설치 명령 */
@@ -120,9 +139,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const rolldown = await requireRolldown(cwd, "mext build", options.importRolldown)
 
   const config = await loadConfig(cwd)
+  if (options.target !== undefined) assertTarget(options.target, config.plugin)
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
-  const { registry, issues: registryIssues } = collectRegistry(scanned)
+  const { registry, issues: registryIssues } = collectRegistry({ ...scanned, ...(config.features ? { features: config.features } : {}) })
   const routesDir = resolveRoutesDir(cwd, config)
   const routes = await collectRoutes(routesDir)
   const resourcesDir = resolveResourcesDir(cwd, config)
@@ -145,6 +165,11 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   }
   // 화면 번들 (specs/apps.md §9): 검사 단계에서. 번들 실패 = INVALID_UI (다른 issue 와 함께 한 번에)
   const views = await bundleUiViews(registry, { ...uiOptions, rolldown })
+  // plugin 묶음 (specs/extensions.md §5): 메모리에서 만들고 검사 (INVALID_PLUGIN · INVALID_SKILL 도 한 번에)
+  const target =
+    options.target !== undefined
+      ? openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry })
+      : undefined
   const issues = [
     ...scanned.issues,
     ...registryIssues,
@@ -159,7 +184,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...http.issues,
     // MCP Apps 화면 (specs/apps.md §3 · §4 · §5 · §9): entry 파일 · 예약 접두 · dispatcher 이름 · 번들
     ...uiProjectIssues(registry, uiOptions),
+    // 확장 기능 (specs/extensions.md §4): 도구 _meta 출력 기능 = 자기 도구 필요
+    ...featureProjectIssues(registry, { tools: config.tools }),
     ...views.issues,
+    ...(target?.issues ?? []),
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
 
@@ -212,7 +240,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const warnings: BuildWarning[] = [
     ...(versionScan?.warnings ?? []).map((message) => ({ code: "RETIRED_VERSION_FILES" as const, message })),
     ...uiApprovalWarnings(registry).map((message) => ({ code: "UI_APPROVAL" as const, message })),
+    ...featureAliasWarnings(registry).map((message) => ({ code: "EXTENSION_ALIAS" as const, message })),
     ...views.warnings.map((message) => ({ code: "UI_EXTERNAL_URL" as const, message })),
+    ...(target?.warnings ?? []),
   ]
   /** 외부 패키지 이름 → 처음 import 한 파일 */
   const externals = new Map<string, string | undefined>()
@@ -290,6 +320,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
         ...(ui !== undefined
           ? { ui: manifestUi(ui, uiUri(config.mcp?.name, c.id), views.bundles.has(c.id) ? uiViewFile(registered!.file!) : undefined) }
           : {}),
+        ...(registered?.extensions !== undefined ? { extensions: structuredClone(registered.extensions) } : {}),
+        ...(registered?.featureMeta !== undefined ? { featureMeta: structuredClone([...registered.featureMeta]) } : {}),
       }
     }),
     ...(resourceList.length > 0
@@ -366,6 +398,13 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     writeFileSync(join(outDir, file), content)
   }
   if (localBin) chmodSync(join(outDir, LOCAL_BIN_FILE), 0o755)
+  const targetDir = target ? `${TARGETS_DIR}/${target.target}` : undefined
+  if (target) {
+    for (const [file, content] of target.files) {
+      mkdirSync(dirname(join(outDir, targetDir!, file)), { recursive: true })
+      writeFileSync(join(outDir, targetDir!, file), content)
+    }
+  }
 
   // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전. 로컬 bin 이면 만들지 않는다
   // 고객 CLI = 원격 실행의 기본 표면 (mcp) 에서 보이는 명령어 · 그 manifestHash (§4 expose). 숨긴 명령어가 없으면 manifest 그대로
@@ -399,6 +438,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...Object.keys(generated),
     BUILD_MANIFEST_FILE,
     ...(cli?.files.map((f) => `${CLI_DIR}/${f}`) ?? []),
+    ...(target ? [...target.files.keys()].map((f) => `${targetDir}/${f}`) : []),
   ].sort()
   return {
     outDir,
@@ -408,6 +448,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(cli ? { cli } : {}),
     ...(localBin ? { localBin } : {}),
     ...(typesPath !== undefined ? { types: typesPath } : {}),
+    ...(target ? { target: { ...target, dir: join(outDir, targetDir!) } } : {}),
   }
 }
 

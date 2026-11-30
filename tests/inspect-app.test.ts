@@ -245,11 +245,11 @@ describe("가짜 서버: 오류 · 경고 · --strict", () => {
     }
     const r = await inspect(["--url", url])
     assert.equal(r.code, 0, r.stdout + r.stderr)
-    assert.match(r.stdout, /^good\n {2}resourceUri {2}ui:\/\/fake\/good\n {2}visibility +model, app \(default\)\n {2}entrypoints +global, thread\n/m)
+    assert.match(r.stdout, /^good\n {2}resourceUri +ui:\/\/fake\/good\n {2}visibility +model, app \(default\)\n {2}entrypoints +global, thread\n {2}entrypoints \(draft key\) +global, thread\n/m)
     const json = JSON.parse((await inspect(["--url", url, "--json"])).stdout)
     const byTool = Object.fromEntries(json.views.map((v: { tool: string }) => [v.tool, v]))
-    assert.deepEqual([byTool.good.entrypoints, byTool.good.warnings], [["global", "thread"], []])
-    assert.deepEqual(byTool.bad.entrypoints, ["global", "sidebar", "thread"])
+    assert.deepEqual([byTool.good.entrypoints, byTool.good.draftEntrypoints, byTool.good.warnings], [["global", "thread"], ["global", "thread"], []])
+    assert.deepEqual([byTool.bad.entrypoints, byTool.bad.draftEntrypoints], [["thread"], ["global", "sidebar"]])
     assert.deepEqual(byTool.bad.warnings, [
       '_meta.ui.entrypoints: "thread" is not { type: string } (hosts skip it)',
       '_meta.ui.entrypoints: unknown type "sidebar"',
@@ -259,6 +259,53 @@ describe("가짜 서버: 오류 · 경고 · --strict", () => {
       'entrypoints: visibility has no "model"; hosts that open entrypoints through the agent cannot open it',
     ])
     assert.deepEqual(byTool.noview.warnings, ["entrypoints without _meta.ui.resourceUri (there is no view to open)"])
+  })
+
+  test("UI 자원 _meta[\"openai/ui\"] (표시 방식) = 행 + 기능 checks 경고 (pip · preferred 밖)", async () => {
+    const resource = (uri: string, openai: unknown) => ({ uri, mimeType: MIME, text: "<!doctype html><p>x</p>", _meta: { "openai/ui": openai } })
+    fake = {
+      tools: [view("modes", { resourceUri: "ui://fake/modes" }), view("bad", { resourceUri: "ui://fake/bad" })],
+      resources: {
+        "ui://fake/modes": resource("ui://fake/modes", { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" }),
+        "ui://fake/bad": resource("ui://fake/bad", { availableDisplayModes: ["pip"], preferredDisplayMode: "fullscreen" }),
+      },
+    }
+    const r = await inspect(["--url", url])
+    assert.match(r.stdout, /^modes\n(?: {2}.+\n)* {2}_meta\["openai\/ui"\] \(resource\) +\{"availableDisplayModes":\["inline","fullscreen"\],"preferredDisplayMode":"inline"\}\n/m)
+    const json = JSON.parse((await inspect(["--url", url, "--json"])).stdout)
+    const byTool = Object.fromEntries(json.views.map((v: { tool: string }) => [v.tool, v]))
+    assert.deepEqual(byTool.modes.warnings, [])
+    assert.deepEqual(byTool.bad.warnings, [
+      'displayModes: "pip" is not a ChatGPT display mode (inline · fullscreen)',
+      'displayModes: preferredDisplayMode "fullscreen" is not in availableDisplayModes',
+    ])
+  })
+
+  test("file entrypoint: 행 = file (.stl, .step). FileInput 이 아닌 inputSchema · 확장자 형식 · 중복 · file 외 필수 입력 = 경고. {} 필수 입력 경고는 global · thread 만", async () => {
+    const resource = (uri: string) => ({ uri, mimeType: MIME, text: "<!doctype html><p>x</p>" })
+    const fileSchema = { type: "object", properties: { file: { type: "object", properties: { name: { type: "string" }, resourceUri: { type: "string" } } } }, required: ["file"] }
+    const tool = (name: string, inputSchema: Record<string, unknown>, extensions: unknown) => ({
+      name,
+      inputSchema,
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: `ui://fake/${name}` }, "openai/ui": { entrypoints: [{ type: "file", extensions }] } },
+    })
+    fake = {
+      tools: [tool("viewer", fileSchema, [".stl", ".step"]), tool("broken", { type: "object", properties: { path: { type: "string" } }, required: ["path"] }, ["stl", ".A", ".a"])],
+      resources: { "ui://fake/viewer": resource("ui://fake/viewer"), "ui://fake/broken": resource("ui://fake/broken") },
+    }
+    const r = await inspect(["--url", url])
+    assert.match(r.stdout, /^viewer\n {2}resourceUri +ui:\/\/fake\/viewer\n {2}visibility +model, app \(default\)\n {2}entrypoints +file \(\.stl, \.step\)\n/m)
+    const json = JSON.parse((await inspect(["--url", url, "--json"])).stdout)
+    const byTool = Object.fromEntries(json.views.map((v: { tool: string }) => [v.tool, v]))
+    assert.deepEqual(byTool.viewer.warnings, [])
+    const at = '_meta["openai/ui"].entrypoints'
+    assert.deepEqual(byTool.broken.warnings, [
+      `${at}: file extension "stl" must start with "." (e.g. ".stl")`,
+      `${at}: file extensions have duplicates (case-insensitive)`,
+      `${at}: file entrypoint hosts call the tool with { file: { name, resourceUri } }, but inputSchema has no file.name · file.resourceUri`,
+      `${at}: file entrypoint hosts send only { file }, but inputSchema requires path`,
+    ])
   })
 
   test("화면 도구 없음 = exit 0 · 사용법: 다른 하위 명령의 플래그 = exit 2", async () => {

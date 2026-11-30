@@ -309,6 +309,8 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       inputSchema: c.inputSchema,
       ...(c.outputSchema !== undefined ? { outputSchema: c.outputSchema } : {}),
       ...(c.ui !== undefined ? { ui: uiFromManifest(c.ui)! } : {}),
+      ...(c.extensions !== undefined ? { extensions: c.extensions } : {}),
+      ...(c.featureMeta !== undefined ? { featureMeta: c.featureMeta } : {}),
       async load() {
         const href = new URL(c.module, base).href
         const mod = (await importModule(href)) as { default?: unknown } | undefined

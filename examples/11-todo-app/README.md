@@ -232,8 +232,9 @@ _meta       호출 = progressToken · callId · sessionId · windowId · itemId 
 
 ### L4-E entrypoints (사이드바 · 대화 탭)
 
-`todos.list` = `entrypoints: ["global", "thread"]` → tools/list 의 `_meta.ui.entrypoints` · `_meta["openai/ui"].entrypoints` = `[{ "type": "global" }, { "type": "thread" }]`.
-`todos.add` 는 필수 입력 (text) 이 있어 entrypoint 가 될 수 없다 (빌드 오류 INVALID_UI). 사양: [specs/apps.md §5.1](../../specs/apps.md).
+`todos.list` = `extensions: { "com.openai": { entrypoints: ["global", "thread"] } }` → tools/list 의 `_meta["openai/ui"].entrypoints` = `[{ "type": "global" }, { "type": "thread" }]` (MCP Apps 를 선언한 클라이언트).
+`todos.add` 는 필수 입력 (text) 이 있어 entrypoint 가 될 수 없다 (빌드 오류 INVALID_EXTENSION). 사양: [specs/apps.md §5.1](../../specs/apps.md).
+file entrypoint (파일 확장자 처리) 는 이 예제에 없다 (ChatGPT Desktop 전용, 입력 = FileInput).
 
 ```text
 권한        사이드바 · 탭에서 직접 연 호출 = 모델 · visibility 경로를 거치지 않지만 서버에는 같은 tools/call (입력 {}).
@@ -242,5 +243,22 @@ ChatGPT     커넥터가 도구 목록을 다시 읽어야 entrypoint 가 보인
 [ ] E1 global   사이드바 (전역 탐색) 에 Todos 항목 → 열면 전체 화면 목록. 기록: tools/call todos.list argumentKeys [] · _meta 키
 [ ] E2 thread   대화 안 탭 추가 메뉴에 todos.list → 열면 대화 탭에 목록. 대화마다 다른 인스턴스
 [ ] E3 화면 동작 entrypoint 로 연 화면에서 체크 · 추가 → todos.toggle · todos.add 가 서버에 오는지 (S2 와 같은 확인)
+```
+
+### L5 plugin 묶음 (`mext build --target openai`)
+
+`mext.config.ts` 의 `plugin` + `skills/todo-triage/` → `.mext/targets/openai/`. 사양: [specs/extensions.md §5](../../specs/extensions.md).
+
+```sh
+npx mext build --target openai   # Plugin (openai): .mext/targets/openai/ (todo@0.1.0, 1 skill, mcp.json)
+npm run dev                      # 다른 터미널
+export TODO_HOST_TOKEN=demo-host-token
+npx mext test --target openai    # 산출물 · 서버 점검 · todos.list global · thread 모의 열기 (감사 success) · codex · 체크리스트
+```
+
+```text
+plugin.json   $schema · name · version · description · extensions["com.openai"].interface (.codex-plugin 없음)
+mcp.json      todo = streamable-http http://127.0.0.1:3310/mcp (공개 시험 = L4 터널 주소로 바꾼다)
+skills/       todo-triage (본문의 todos.* = Registry 명령어. 이름이 바뀌면 빌드 경고 SKILL_COMMAND_REF)
 ```
 

@@ -688,6 +688,8 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
     assert.equal(apps.extAppsVersion, JSON.parse(readFileSync(join(repo, "node_modules/@modelcontextprotocol/ext-apps/package.json"), "utf8")).version)
     assert.equal(readFileSync(join(project, ".mext/inspect/apps.js"), "utf8"), apps.script)
     assert.ok(apps.script.includes("ui/notifications/sandbox-resource-ready") && apps.script.includes("data-mext-apps"))
+    // OpenAI 확장 (specs/extensions.md §7): deep link hostContext · file entrypoint 의 host-resource:// 가로채기 (host-resource.js 묶음)
+    for (const text of ["openai/deepLink", "host-resource://", "openai/resources/write", "notifications/resources/updated", "data-apps-open-file"]) assert.ok(apps.script.includes(text), text)
     const again = await bundleAppsScript({ cwd: project, rolldown: await requireRolldown(project) })
     assert.equal(again.script, apps.script)
     assert.ok(!apps.script.includes(project) && !apps.script.includes(repo), "no absolute paths")
@@ -776,6 +778,43 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
       for (const e of extensionsOf(plain)) assert.equal((e as any)["io.modelcontextprotocol/ui"], undefined)
     } finally {
       await ui.close()
+    }
+  })
+
+  test("/api/apps/views: file entrypoint 도구 = fileExtensions (패널의 파일 열기 버튼)", async () => {
+    const file = await startMcpHttpServer({
+      registry: withViews(
+        createRegistry({
+          commands: [
+            {
+              id: "cad.open",
+              file: "cad/open.ts",
+              command: defineCommand({
+                description: "Open",
+                readOnly: true,
+                input: z.object({ file: z.object({ name: z.string(), resourceUri: z.string() }) }),
+                ui: "./v.html",
+                extensions: { "com.openai": { entrypoints: [{ type: "file", extensions: [".stl", ".step"] }] } },
+                execute: () => ({ ok: true }),
+              } as never),
+            },
+          ],
+        }),
+        { html: async () => "<!doctype html><p>cad</p>" },
+      ),
+      name: "cad",
+      server: { port: 0 },
+    })
+    const cad = createInspector({ url: file.url, profiles: parseProfiles({ profiles: { anonymous: {} } }, "inline"), env: {} })
+    const apps = await prepareApps({ inspector: cad, cwd: project })
+    const ui = await startUiServer({ inspector: cad, target: { url: file.url, source: "flag" }, cwd: project, port: 0, apps: apps! })
+    try {
+      const views = await (await fetch(new URL("/api/apps/views?as=anonymous", ui.url), { headers: { "X-Mext-Inspect": ui.token } })).json()
+      assert.deepEqual(views.views, [{ tool: "cad.open", resourceUri: "ui://cad/cad.open", fileExtensions: [".stl", ".step"] }])
+    } finally {
+      await ui.close()
+      cad.close()
+      await file.close()
     }
   })
 

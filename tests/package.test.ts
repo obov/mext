@@ -28,13 +28,14 @@ function files(dir: string): string[] {
 test("dist: 소스 1:1 미러 · .ts import 없음 · bin shebang · 실행 권한", async () => {
   await built
   const js = files(join(pkg, "dist")).filter((f) => f.endsWith(".js"))
-  // src = .ts (컴파일) + 브라우저 원본 .js (빌드 단계 없이 복사: inspect/apps-panel.js)
-  const ts = files(join(pkg, "src")).filter((f) => f.endsWith(".ts") || f.endsWith(".js"))
+  // src = .ts (컴파일) + 브라우저 원본 .js (빌드 단계 없이 복사: inspect/apps-panel.js · host-resource.js). .d.ts = 그 .js 의 타입 (출력 없음)
+  const ts = files(join(pkg, "src")).filter((f) => (f.endsWith(".ts") && !f.endsWith(".d.ts")) || f.endsWith(".js"))
   assert.deepEqual(
     js.map((f) => f.slice(join(pkg, "dist").length, -".js".length)).sort(),
     ts.map((f) => f.slice(join(pkg, "src").length, -".ts".length)).sort(),
   )
   assert.equal(readFileSync(join(pkg, "dist/inspect/apps-panel.js"), "utf8"), readFileSync(join(pkg, "src/inspect/apps-panel.js"), "utf8"))
+  assert.equal(readFileSync(join(pkg, "dist/inspect/host-resource.js"), "utf8"), readFileSync(join(pkg, "src/inspect/host-resource.js"), "utf8"))
   for (const f of js) {
     assert.doesNotMatch(readFileSync(f, "utf8"), /(?:from |import\()\s*["']\.{1,2}\/[^"']*\.ts["']/, f)
   }

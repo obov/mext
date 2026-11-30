@@ -1,0 +1,341 @@
+import * as z from "zod"
+import { defineFeature, isFeature, type Feature, type MockHostAction } from "./features.ts"
+import { SKILL_FILE, SKILL_NAME, SKILLS_DIR } from "./skills.ts"
+// ui.ts 상수를 import 하지 않는다: ui.ts → registry.ts → catalog.ts 순환에서 이 모듈 평가가 먼저 끝난다 (TDZ)
+const UI_EXTENSION = "io.modelcontextprotocol/ui"
+const UI_ENTRYPOINTS = ["global", "thread"] as const
+
+/**
+ * 내장 기능 카탈로그 (specs/extensions.md §3.3). 선언 이름 = 벤더 문서 그대로 (standard 가 되기 전에는 mext 고유 이름을 만들지 않는다)
+ */
+
+/** OpenAI plugin 디렉터리 category (developers.openai.com plugins/deploy/submission-errors "Listing and interface errors") */
+export const OPENAI_CATEGORIES = [
+  "Productivity",
+  "Creativity",
+  "Developer Tools",
+  "Business & Operations",
+  "Data & Analytics",
+  "Communication",
+  "Education & Research",
+  "Security",
+  "Finance",
+  "Healthcare",
+  "Travel",
+  "Entertainment",
+  "Other",
+] as const
+
+const text = z.string().trim().min(1, "must be a non-empty string")
+const httpsUrl = text.refine((v) => {
+  try {
+    const url = new URL(v)
+    return url.protocol === "https:" && url.username === "" && url.password === ""
+  } catch {
+    return false
+  }
+}, "must be an https URL")
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "must be a #rrggbb color")
+/** plugin 루트 기준 상대 경로 (Agent Plugins §4.1). 파일 존재 · 루트 안은 target 생성이 검사한다 */
+const relativePath = z
+  .string()
+  .regex(/^\.\/[^\\]+$/, 'must be a "./" relative path')
+  .refine((v) => !v.split("/").includes(".."), 'must not contain ".."')
+
+/** extensions["com.openai"].interface 의 경로 필드 (plugin 루트로 복사) */
+export const OPENAI_INTERFACE_PATHS = ["composerIcon", "composerIconDark", "logo", "logoDark"] as const
+
+export const openAiInterface = defineFeature({
+  id: "com.openai/interface",
+  scope: "plugin",
+  status: "vendor",
+  source: "https://developers.openai.com/plugins/build/plugins#add-openai-specific-metadata",
+  declare: z.strictObject({
+    displayName: text.optional(),
+    shortDescription: text.optional(),
+    longDescription: text.optional(),
+    developerName: text.optional(),
+    category: z.enum(OPENAI_CATEGORIES).optional(),
+    websiteURL: httpsUrl.optional(),
+    supportURL: httpsUrl.optional(),
+    privacyPolicyURL: httpsUrl.optional(),
+    termsOfServiceURL: httpsUrl.optional(),
+    brandColor: color.optional(),
+    brandColorDark: color.optional(),
+    composerIcon: relativePath.optional(),
+    composerIconDark: relativePath.optional(),
+    logo: relativePath.optional(),
+    logoDark: relativePath.optional(),
+    capabilities: z.array(text).optional(),
+    defaultPrompt: z.union([text, z.array(text)]).optional(),
+  }),
+  emit: {
+    "com.openai": {
+      // 경로 필드 = 프로젝트 루트의 같은 경로를 plugin 루트로 복사 (존재 · 루트 안 검사 = target)
+      plugin: (value) => ({
+        manifest: { interface: value },
+        files: Object.fromEntries(OPENAI_INTERFACE_PATHS.flatMap((key) => (value[key] !== undefined ? [[value[key], { copy: value[key] }]] : []))),
+      }),
+    },
+  },
+})
+
+/** .app.json (OpenAI plugin 루트) */
+export const OPENAI_APP_FILE = ".app.json"
+
+export const openAiApps = defineFeature({
+  id: "com.openai/apps",
+  scope: "plugin",
+  status: "vendor",
+  source: "https://developers.openai.com/plugins/deploy/submission-errors#mcp-server-reference-errors",
+  declare: z
+    .record(
+      text,
+      z.strictObject({
+        id: text,
+        required: z.boolean().optional(),
+        optional: z.boolean().optional(),
+      }),
+    )
+    .refine((v) => Object.keys(v).length > 0, "must map at least one alias to { id }"),
+  emit: {
+    "com.openai": {
+      plugin: (value) => ({
+        manifest: { apps: `./${OPENAI_APP_FILE}` },
+        files: { [`./${OPENAI_APP_FILE}`]: `${JSON.stringify({ apps: value }, null, 2)}\n` },
+        // 문서 차이 (specs/extensions.md §3.3): 검사기 = asdk_app_ · connector_ · templated_apps_, 로컬 시험 안내 = plugin_asdk_app…
+        warnings: Object.entries(value)
+          .filter(([, app]) => app.id.startsWith("plugin_"))
+          .map(([alias]) => `apps.${alias}.id starts with "plugin_" (the submission validator expects asdk_app_ · connector_ · templated_apps_; check in ChatGPT)`),
+      }),
+    },
+  },
+})
+
+/**
+ * 설치 뒤 Setup 이 실행하는 Skill (specs/extensions.md §3.3). 선언 = 묶음의 Skill 이름, 출력 = plugin 루트 기준 SKILL.md 경로.
+ * 묶음에 없는 Skill = target 의 경로 값 검사 (INVALID_PLUGIN)
+ */
+export const openAiOnboardingSkill = defineFeature({
+  id: "com.openai/onboardingSkill",
+  scope: "plugin",
+  status: "vendor",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#plugin-onboarding",
+  declare: z.string().regex(SKILL_NAME, "must be the name of a skill in skills/ (lowercase letters, digits and single hyphens)"),
+  emit: { "com.openai": { plugin: (name) => ({ manifest: { onboardingSkill: `./${SKILLS_DIR}/${name}/${SKILL_FILE}` } }) } },
+})
+
+/** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints) */
+const OPENAI_UI = "openai/ui"
+
+/** file entrypoint 의 확장자: HTML accept 의 확장자 형식 ("." 시작, 공백 · 쉼표 · 경로 구분자 없음) */
+const FILE_EXTENSION = /^\.[^\s,/\\]+$/
+
+const fileEntrypoint = z.strictObject({
+  type: z.literal("file"),
+  extensions: z
+    .array(z.string().regex(FILE_EXTENSION, 'must be a file extension starting with "." (e.g. ".stl")'))
+    .min(1, "must list at least one file extension")
+    // accept 비교는 대소문자 무시 (.STL = .stl)
+    .refine((v) => new Set(v.map((e) => e.toLowerCase())).size === v.length, "has duplicates (case-insensitive)"),
+})
+
+/** 선언 값 하나: "global" · "thread" · { type: "file", extensions } */
+export type OpenAiEntrypoint = (typeof UI_ENTRYPOINTS)[number] | { type: "file"; extensions: string[] }
+
+/** file entrypoint 의 표본 FileInput (validate · mockHost). name = 첫 확장자 (명령어 refine 이 확장자를 제한해도 통과하게) */
+export function sampleFileInput(extension: string, resourceUri: string): { file: { name: string; resourceUri: string } } {
+  return { file: { name: `sample${extension}`, resourceUri } }
+}
+
+/**
+ * 사용자가 호스트 UI (사이드바 global · 대화 탭 thread · 파일 확장자 file) 에서 직접 여는 화면 (specs/apps.md §5.1). status proposed:
+ * MCP Apps PR #847 (Draft) 이 사양에 들어가면 emit 에 "mcp" (_meta.ui.entrypoints) 를 더하고 ui.entrypoints 를 정식 별칭으로 (specs/extensions.md §3.4).
+ * file 은 OpenAI 문서에만 있다 (ChatGPT Desktop 전용)
+ */
+export const openAiEntrypoints = defineFeature({
+  id: "com.openai/entrypoints",
+  scope: "command",
+  status: "proposed",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints",
+  declare: z
+    .array(z.union([z.enum(UI_ENTRYPOINTS), fileEntrypoint]))
+    .min(1, `must be a non-empty array of ${UI_ENTRYPOINTS.map((e) => `"${e}"`).join(" · ")} · { type: "file", extensions }`)
+    // 종류마다 1개 (OpenAI 문서 "up to three entrypoints": global · thread · file)
+    .refine((v) => new Set(v.map(entrypointType)).size === v.length, "has the same entrypoint type twice (one each of global · thread · file)"),
+  validate(value, { command, ui }) {
+    if (ui?.entry === undefined) return ["needs ui.entry (there is no view to open)"]
+    const problems: string[] = []
+    // global · thread = 호스트는 입력 {} 로 부른다 (두 문서 모두 서버가 {} 를 받아야 한다)
+    if (value.some((e) => typeof e === "string")) {
+      const parsed = command.input.safeParse({})
+      if (!parsed.success) {
+        const required = parsed.error.issues.map((i) => i.path.join(".")).filter(Boolean)
+        problems.push(`hosts open the view with input {}, but the input requires ${required.length > 0 ? required.join(", ") : "a value"} (make it optional or give it a default)`)
+      }
+    }
+    // file = 호스트는 FileInput 으로 부른다. 불일치 = 열 때마다 INVALID_ARGUMENT 라 빌드 오류 (specs/apps.md §5.1)
+    const file = value.find((e) => typeof e !== "string")
+    if (file !== undefined) {
+      const sample = sampleFileInput(file.extensions[0]!, "host-resource://example")
+      const parsed = command.input.safeParse(sample)
+      if (!parsed.success) {
+        const paths = [...new Set(parsed.error.issues.map((i) => i.path.join(".") || "(input)"))]
+        problems.push(`file entrypoint: hosts call the tool with { file: { name, resourceUri } }, but the input rejects it at ${paths.join(", ")}`)
+      } else {
+        const got = (parsed.data as { file?: { name?: unknown; resourceUri?: unknown } } | null)?.file
+        if (got?.name !== sample.file.name || got?.resourceUri !== sample.file.resourceUri) {
+          problems.push("file entrypoint: the input drops file.name or file.resourceUri (declare file: z.object({ name: z.string(), resourceUri: z.string() }))")
+        }
+      }
+    }
+    return problems
+  },
+  aliases: [{ path: "ui.entrypoints", deprecated: true }],
+  emit: {
+    "com.openai": {
+      toolMeta: (value) => ({
+        [OPENAI_UI]: { entrypoints: value.map((e) => (typeof e === "string" ? { type: e } : { type: e.type, extensions: [...e.extensions] })) },
+      }),
+      // 화면 (resourceUri) 없이 열 수 없는 선언이라 MCP Apps 를 선언한 클라이언트에만 (specs/apps.md §7)
+      requires: [UI_EXTENSION],
+    },
+  },
+  checks: (tool) => entrypointChecks(tool),
+  mockHost(tool) {
+    return entrypointList(tool._meta?.[OPENAI_UI]).flatMap((entry): MockHostAction[] => {
+      if (entry.type === "file") {
+        const ext = entry.extensions?.[0] ?? ".txt"
+        const args = sampleFileInput(ext, `host-resource://mext-test/sample${ext}`)
+        return [{ kind: "call", label: `open a ${args.file.name} file (file entrypoint, FileInput; ChatGPT Desktop only)`, arguments: args }]
+      }
+      const open: MockHostAction = { kind: "call", label: `open the ${entry.type} entrypoint (arguments {})`, arguments: {} }
+      // global = deep link 로 열 수 있다: 화면은 hostContext["openai/deepLink"] 로 받는다 (기본 "/")
+      if (entry.type !== "global") return [open]
+      return [open, { kind: "hostContext", label: "deep link into the global entrypoint", context: { "openai/deepLink": { url: "/" } } }]
+    })
+  },
+})
+
+function entrypointType(entry: OpenAiEntrypoint): string {
+  return typeof entry === "string" ? entry : entry.type
+}
+
+/** _meta["openai/ui"].entrypoints 의 항목 (형식이 맞는 항목만, 선언 순서). extensions = 문자열 배열일 때 */
+function entrypointList(value: unknown): { type: string; extensions?: string[] }[] {
+  const list = (value as { entrypoints?: unknown } | null | undefined)?.entrypoints
+  if (!Array.isArray(list)) return []
+  return list.flatMap((e) => {
+    const entry = e as { type?: unknown; extensions?: unknown } | null
+    if (typeof entry?.type !== "string") return []
+    const extensions = Array.isArray(entry.extensions) && entry.extensions.every((x) => typeof x === "string") ? (entry.extensions as string[]) : undefined
+    return [{ type: entry.type, ...(extensions ? { extensions } : {}) }]
+  })
+}
+
+/**
+ * file entrypoint 항목 하나의 점검 (mext test · mext inspect app): extensions 형식 · inputSchema 에 file { name, resourceUri }.
+ * entry = tools/list 의 항목 그대로 (mext 서버가 아니어도 같은 규칙)
+ */
+export function fileEntrypointWarnings(entry: Record<string, unknown>, inputSchema: unknown, where = "entrypoints"): string[] {
+  const warnings: string[] = []
+  const extensions = entry.extensions
+  if (!Array.isArray(extensions) || extensions.length === 0) warnings.push(`${where}: file entrypoint needs a non-empty extensions array`)
+  else {
+    for (const e of extensions) if (typeof e !== "string" || !FILE_EXTENSION.test(e)) warnings.push(`${where}: file extension ${JSON.stringify(e)} must start with "." (e.g. ".stl")`)
+    const lower = extensions.filter((e) => typeof e === "string").map((e) => (e as string).toLowerCase())
+    if (new Set(lower).size !== lower.length) warnings.push(`${where}: file extensions have duplicates (case-insensitive)`)
+  }
+  const schema = inputSchema as { properties?: Record<string, unknown>; required?: unknown } | undefined
+  const file = schema?.properties?.file as { properties?: Record<string, unknown> } | undefined
+  if (typeof file?.properties?.name !== "object" || typeof file.properties.resourceUri !== "object") {
+    warnings.push(`${where}: file entrypoint hosts call the tool with { file: { name, resourceUri } }, but inputSchema has no file.name · file.resourceUri`)
+  }
+  const required = Array.isArray(schema?.required) ? (schema.required as unknown[]).filter((r) => r !== "file") : []
+  if (required.length > 0) warnings.push(`${where}: file entrypoint hosts send only { file }, but inputSchema requires ${required.map(String).join(", ")}`)
+  return warnings
+}
+
+/** 서버가 준 openai/ui entrypoints 점검 (mext test · specs/apps.md §5.1 권장). mext inspect app 은 draft 키까지 따로 본다 */
+function entrypointChecks(tool: { inputSchema?: Record<string, unknown>; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }): string[] {
+  const entries = entrypointList(tool._meta?.[OPENAI_UI])
+  if (entries.length === 0) return []
+  const warnings: string[] = []
+  const ui = tool._meta?.ui as { resourceUri?: unknown; visibility?: unknown } | undefined
+  if (ui?.resourceUri === undefined) warnings.push("entrypoints without _meta.ui.resourceUri (there is no view to open)")
+  if (entries.some((e) => e.type === "global" || e.type === "thread")) {
+    const required = Array.isArray(tool.inputSchema?.required) ? (tool.inputSchema.required as unknown[]) : []
+    if (required.length > 0) warnings.push(`entrypoints: hosts call the tool with {}, but inputSchema requires ${required.map(String).join(", ")}`)
+  }
+  if (tool.annotations?.readOnlyHint !== true) warnings.push("entrypoints: opening the view should not change anything (annotations.readOnlyHint is not true)")
+  if (Array.isArray(ui?.visibility) && !ui.visibility.includes("model")) warnings.push('entrypoints: visibility has no "model"; hosts that open entrypoints through the agent cannot open it')
+  const raw = (tool._meta?.[OPENAI_UI] as { entrypoints?: Record<string, unknown>[] } | undefined)?.entrypoints ?? []
+  for (const entry of raw) if (entry?.type === "file") warnings.push(...fileEntrypointWarnings(entry, tool.inputSchema))
+  for (const { type } of entries) if (!["global", "thread", "file"].includes(type)) warnings.push(`entrypoints: unknown type ${JSON.stringify(type)}`)
+  return warnings
+}
+
+/** ChatGPT 표시 방식 (pip 없음) */
+export const OPENAI_DISPLAY_MODES = ["inline", "fullscreen"] as const
+
+/**
+ * UI 자원 content item 의 _meta["openai/ui"] 표시 방식 (specs/extensions.md §3.3). 화면 초기화 전에 ChatGPT 가 방식을 고른다
+ * (MCP Apps appCapabilities.availableDisplayModes 는 초기화 뒤에만 알 수 있다)
+ */
+export const openAiDisplayModes = defineFeature({
+  id: "com.openai/displayModes",
+  scope: "command",
+  status: "vendor",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#display-modes",
+  declare: z
+    .strictObject({
+      availableDisplayModes: z
+        .array(z.enum(OPENAI_DISPLAY_MODES))
+        .min(1, "must not be empty (omit it to support every mode)")
+        .refine((v) => new Set(v).size === v.length, "has duplicates")
+        .optional(),
+      preferredDisplayMode: z.enum(OPENAI_DISPLAY_MODES).optional(),
+    })
+    .refine((v) => v.availableDisplayModes !== undefined || v.preferredDisplayMode !== undefined, "needs availableDisplayModes or preferredDisplayMode")
+    .refine(
+      (v) => v.preferredDisplayMode === undefined || v.availableDisplayModes === undefined || v.availableDisplayModes.includes(v.preferredDisplayMode),
+      { message: "must be one of availableDisplayModes", path: ["preferredDisplayMode"] },
+    ),
+  emit: { "com.openai": { resourceMeta: (value) => ({ [OPENAI_UI]: value }) } },
+  checks: (_tool, context) => displayModeChecks(context?.resource?._meta),
+})
+
+/** UI 자원 content item 의 openai/ui 표시 방식 점검 (mext 서버가 아니어도 같은 규칙) */
+function displayModeChecks(meta: unknown): string[] {
+  const ui = (meta as Record<string, unknown> | undefined)?.[OPENAI_UI] as { availableDisplayModes?: unknown; preferredDisplayMode?: unknown } | undefined
+  if (typeof ui !== "object" || ui === null) return []
+  const warnings: string[] = []
+  const known = (v: unknown): boolean => (OPENAI_DISPLAY_MODES as readonly unknown[]).includes(v)
+  const available = ui.availableDisplayModes
+  if (available !== undefined) {
+    if (!Array.isArray(available) || available.length === 0) warnings.push("displayModes: availableDisplayModes must be a non-empty array")
+    else for (const v of available.filter((x) => !known(x))) warnings.push(`displayModes: ${JSON.stringify(v)} is not a ChatGPT display mode (inline · fullscreen)`)
+  }
+  const preferred = ui.preferredDisplayMode
+  if (preferred !== undefined) {
+    if (!known(preferred)) warnings.push(`displayModes: preferredDisplayMode ${JSON.stringify(preferred)} is not a ChatGPT display mode (inline · fullscreen)`)
+    else if (Array.isArray(available) && !available.includes(preferred)) warnings.push(`displayModes: preferredDisplayMode ${JSON.stringify(preferred)} is not in availableDisplayModes`)
+  }
+  return warnings
+}
+
+/** 내장 기능. id 순 */
+export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiDisplayModes, openAiEntrypoints, openAiInterface, openAiOnboardingSkill] as readonly Feature[]
+
+/** 카탈로그 = 내장 + 프로젝트 features (id → 기능, id 순). 중복 id = TypeError */
+export function featureCatalog(extra: readonly Feature[] = []): ReadonlyMap<string, Feature> {
+  const out = new Map<string, Feature>()
+  for (const feature of [...BUILTIN_FEATURES, ...extra]) {
+    if (!isFeature(feature)) throw new TypeError("features must be defineFeature results")
+    if (out.has(feature.id)) {
+      throw new TypeError(`feature ${feature.id} is defined twice${BUILTIN_FEATURES.includes(out.get(feature.id)!) ? " (built in)" : ""}`)
+    }
+    out.set(feature.id, feature)
+  }
+  return new Map([...out].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+}

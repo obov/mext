@@ -4,6 +4,7 @@
 // 화면 = 신뢰하지 않는 코드: sandbox 출처 (다른 포트) 의 proxy 문서 안 불투명 출처 iframe. 화면 ↔ 패널 = postMessage (AppBridge) 만.
 // 서버가 준 값은 textContent 로만 넣는다 (innerHTML 없음)
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge"
+import { createHostFile, fileInput, handleHostResource, isHostResourceRequest, RESOURCE_META_KEY } from "./host-resource.js"
 
 const tag = document.querySelector("script[data-mext-apps]")
 const SANDBOX = tag.dataset.sandbox
@@ -71,7 +72,11 @@ P.host = {
   styles: "theme",
   /** 화면을 띄우는 호출 (tools/call) 에 MCP Apps 선언 (선언 제어) */
   declare: true,
+  /** hostContext["openai/deepLink"] 의 app-relative URL (specs/extensions.md §7). "" = 없음 */
+  deepLink: "",
 }
+/** file entrypoint 로 연 파일 순번 (host-resource://mext-inspect/<n>) */
+let fileSeq = 0
 
 // 선언 제어: 화면을 띄우는 호출만 /api/call 에 apps 를 싣는다 (페이지의 stream 을 감싼다. 다른 호출 = 그대로)
 const pageStream = window.stream
@@ -135,8 +140,25 @@ function decorate() {
   if (!view || typeof view.resourceUri !== "string") return
   const id = S.selected
   const names = involved()
+  // file entrypoint (ChatGPT Desktop): 로컬 파일 → FileInput 으로 호출 · 화면의 host-resource:// 요청은 inspector 가 처리
+  const extensions = Array.isArray(view.fileExtensions) ? view.fileExtensions : []
+  const picker = extensions.length
+    ? h("input", {
+        type: "file",
+        accept: extensions.join(","),
+        hidden: true,
+        onchange: (event) => {
+          const picked = event.target.files && event.target.files[0]
+          event.target.value = ""
+          void openFile(id, view, picked)
+        },
+      })
+    : null
   actions.append(
     h("button", { "data-apps-open": true, disabled: S.running !== null, title: `Call ${id} with this input and render its view (${view.resourceUri})`, onclick: () => void openView(id, view) }, `Open view as ${S.profile}`),
+    ...(picker
+      ? [picker, h("button", { "data-apps-open-file": true, disabled: S.running !== null, title: `Open a ${extensions.join(" · ")} file with ${id} (file entrypoint, ChatGPT Desktop only)`, onclick: () => picker.click() }, `Open a file (${extensions.join(" · ")})`)]
+      : []),
     ...(names.length > 1
       ? [h("button", { "data-apps-open-all": true, disabled: S.running !== null, title: `Call ${id} as each profile and render the views side by side`, onclick: () => void openViews(id, view, names) }, `Open views as ${names.join(", ")}`)]
       : []),
@@ -170,6 +192,30 @@ async function openView(tool, view) {
   }
   await closeAll()
   const session = newSession(tool, view, S.profile, input)
+  start([session])
+  const call = runCall(session)
+  session.callDone = call
+  let resource
+  try {
+    resource = await getJson(`/api/apps/resource?uri=${encodeURIComponent(view.resourceUri)}&as=${encodeURIComponent(session.profile)}`)
+  } catch (error) {
+    resource = { ok: false, errors: [error.message] }
+  }
+  if (!live(session)) return
+  await present(session, resource)
+  await call
+}
+
+/**
+ * file entrypoint 모의 열기 (specs/extensions.md §7): 파일 → 메모리 사본 (host-resource://mext-inspect/<n>) → FileInput 으로 같은 호출 경로 ·
+ * tool-input 같은 인자. 화면의 그 URI read · subscribe · openai/resources/write = inspector 가 응답 (서버로 보내지 않는다)
+ */
+async function openFile(tool, view, picked) {
+  if (!picked) return
+  const file = createHostFile({ name: picked.name, bytes: await picked.arrayBuffer(), mimeType: picked.type || undefined, n: ++fileSeq })
+  await closeAll()
+  const session = newSession(tool, view, S.profile, fileInput(file))
+  session.file = file
   start([session])
   const call = runCall(session)
   session.callDone = call
@@ -223,7 +269,7 @@ async function openViews(tool, view, profiles) {
 }
 
 function newSession(tool, view, profile, input) {
-  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], calls: [], violations: [], relays: new AbortController(), open: true }
+  const session = { tool, profile, input, view, readOnly: S.info ? S.info.readOnly : undefined, started: now(), steps: new Map(), messages: [], model: [], calls: [], violations: [], hostResource: [], relays: new AbortController(), open: true }
   session.frame = h("div", { class: "apps-slot" }, h("div", { class: "muted" }, "Reading the UI resource…"))
   session.label = h("button", { class: "apps-col-head", onclick: () => ((P.session = session), render()) })
   session.col = h("div", { class: "apps-col" }, session.label, session.frame)
@@ -291,7 +337,11 @@ async function mount(session) {
   const bridge = new AppBridge(
     null,
     { name: "mext inspect", version: S.state.version },
-    { openLinks: {}, downloadFile: {}, logging: {}, serverTools: {}, message: { text: {}, image: {}, resource: {}, resourceLink: {} }, updateModelContext: { text: {}, image: {}, resource: {}, resourceLink: {}, structuredContent: {} } },
+    {
+      openLinks: {}, downloadFile: {}, logging: {}, serverTools: {}, message: { text: {}, image: {}, resource: {}, resourceLink: {} }, updateModelContext: { text: {}, image: {}, resource: {}, resourceLink: {}, structuredContent: {} },
+      // file entrypoint 로 연 화면 = 호스트 자원 API 광고 (OpenAI MCP extensions)
+      ...(session.file ? { experimental: { [RESOURCE_META_KEY]: {} } } : {}),
+    },
     { hostContext: hostContext(session) },
   )
   session.bridge = bridge
@@ -345,6 +395,22 @@ async function mount(session) {
   transport.send = (message, options) => {
     record(session, "out", message)
     return send(message, options)
+  }
+  // host-resource:// 요청 = bridge (서버 중계) 에 넘기지 않고 inspector 가 응답 (ChatGPT 가 가로채는 것과 같다)
+  let inbound
+  Object.defineProperty(transport, "onmessage", {
+    configurable: true,
+    get: () => (inbound ? intercept : undefined),
+    set: (handler) => {
+      inbound = handler
+    },
+  })
+  const intercept = (message, extra) => {
+    if (!isHostResourceRequest(message)) return inbound(message, extra)
+    const { response, notification, problem } = handleHostResource(session.file, message)
+    session.hostResource.push({ at: now(), method: message.method, ok: !response.error && !problem, ...(problem ? { problem } : {}) })
+    void transport.send(response).then(() => (notification ? transport.send(notification) : undefined))
+    render()
   }
   const listener = (event) => {
     if (event.source !== iframe.contentWindow) return
@@ -486,7 +552,17 @@ function hostContext(session) {
     timeZone: host.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
     containerDimensions: SIZES[host.size].dims(session),
     ...(host.styles === "none" ? {} : { styles: { variables: STYLE_SETS[host.theme] } }),
+    // OpenAI deep link (global entrypoint): app-relative URL
+    ...(host.deepLink ? { "openai/deepLink": { url: host.deepLink } } : {}),
   }
+}
+
+/** deep link 값 검사: "/" 로 시작 · fragment 없음 (OpenAI MCP extensions "Deep Links"). "" = 없음. 문제 = 문자열 */
+function deepLinkProblem(url) {
+  if (url === "") return undefined
+  if (!url.startsWith("/")) return "must start with /"
+  if (url.includes("#")) return "must not contain a fragment (#)"
+  return undefined
 }
 
 /** 화면의 CSP 위반 (sandbox 의 securitypolicyviolation listener 가 알림. 화면이 보낼 수도 있는 값이라 표시만) */
@@ -552,6 +628,15 @@ function render() {
       ? [h("span", { class: "chip", title: "Host-specific; the inspector renders on its sandbox origin instead" }, `domain ${JSON.stringify(session.resource.meta.domain)}: not applied`)]
       : []),
     ...(session.violations.length ? [h("button", { class: "chip bad", title: "Requests the view's CSP blocked", onclick: () => ((P.tab = "csp"), renderPane()) }, `CSP violations ${session.violations.length}`)] : []),
+    // file entrypoint: 연 파일 · 호스트가 처리한 자원 요청 (이 화면의 파일이 아닌 URI = fail)
+    ...(session.file
+      ? [
+          h("span", { class: "chip", title: `${session.file.uri} · ChatGPT Desktop only` }, `file ${session.file.name} · v${session.file.version}${session.file.subscribed ? " · subscribed" : ""}`),
+          ...(session.hostResource.some((r) => r.problem)
+            ? [h("button", { class: "chip bad", title: session.hostResource.filter((r) => r.problem).map((r) => r.problem).join("\n"), onclick: () => ((P.tab = "messages"), renderPane()) }, `Host resource fail ${session.hostResource.filter((r) => r.problem).length}`)]
+            : []),
+        ]
+      : []),
     h("span", { class: "grow" }),
     h("button", { onclick: () => void (P.sessions.length > 1 ? openViews(session.tool, session.view, P.sessions.map((s) => s.profile)) : openView(session.tool, session.view)), disabled: S.running !== null }, "Reopen"),
     h("button", { onclick: () => void closeAll(), disabled: !P.sessions.some((s) => s.open) }, "Close"),
@@ -696,6 +781,19 @@ function hostControls() {
     row("platform", select("platform", PLATFORMS)),
     row("locale", select("locale", LOCALES, (v) => v || `Browser (${navigator.language})`)),
     row("timeZone", select("timeZone", ZONES, (v) => v || `Browser (${Intl.DateTimeFormat().resolvedOptions().timeZone})`)),
+    row(
+      "openai/deepLink",
+      h("input", {
+        value: host.deepLink,
+        placeholder: "/parts?tag=bolt (app-relative URL, empty = none)",
+        onchange: (event) => {
+          const url = event.target.value.trim()
+          const problem = deepLinkProblem(url)
+          if (problem) return toast(`Deep link ${problem}`)
+          setHost({ deepLink: url })
+        },
+      }),
+    ),
     row(
       "MCP Apps",
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: host.declare, onchange: (event) => setHost({ declare: event.target.checked }) }), "Declare the extension on the call that opens the view"),

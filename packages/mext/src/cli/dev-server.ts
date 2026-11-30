@@ -22,6 +22,7 @@ import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath, type TypesConfig } from "../typegen.ts"
 import { requireRolldown } from "../build.ts"
+import { assertFeatureProject } from "../features.ts"
 import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
 import { sourceUiViews } from "../ui-bundle.ts"
 import { tapAudit } from "./dev-tap.ts"
@@ -82,7 +83,7 @@ async function main(): Promise<void> {
     },
   })
   const registry = withPrompts(
-    withResources(await loadRegistry(commandsDir), await loadResourceSet(resourcesDir)),
+    withResources(await loadRegistry(commandsDir, config), await loadResourceSet(resourcesDir)),
     await loadPromptSet(promptsDir),
   )
   const routes = await loadRoutes(routesDir)
@@ -92,6 +93,7 @@ async function main(): Promise<void> {
   // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 로드 오류
   const uiOptions = uiProjectOptions(cwd, commandsDir, config, registry)
   assertUiProject(registry, uiOptions)
+  assertFeatureProject(registry, config, (line) => void process.stderr.write(`mext dev: warning: ${line}\n`))
   // 화면 번들 (§9): 첫 요청에서 번들 · 보관 (자식 교체 = 무효). 입력 파일 = 감독 프로세스 감시 대상
   const views = await sourceUiViews(registry, {
     ...uiOptions,

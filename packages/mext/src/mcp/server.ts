@@ -25,7 +25,8 @@ import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
 import { describeCommand, manifestHash } from "../manifest.ts"
 import { resourceEntries } from "../resource.ts"
-import { OPENAI_UI_META_KEY, supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
+import { withoutUnmetFeatureMeta } from "../features.ts"
+import { supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
 import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
 import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
@@ -235,7 +236,8 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
         },
       )
     }
-    if (appsTools) filterAppsToolList(server, tools)
+    // 확장 기능 출력의 클라이언트 조건 (specs/extensions.md §4) 도 같은 목록 처리기
+    if (appsTools || tools.some((t) => t.featureMeta?.some((e) => e.requires !== undefined))) filterToolList(server, tools, appsTools)
     return server
   }
   return Object.assign(factory, { close: async () => tasks?.close() })
@@ -281,28 +283,38 @@ function skipTaskOutputValidation(server: McpServer): void {
 }
 
 /**
- * MCP Apps 미지원 클라이언트 (specs/apps.md §7) 의 tools/list: 도구 _meta.ui · 화면 전용 도구 · execute · split 에 더한 도구를 뺀다.
+ * 클라이언트 선언에 따른 tools/list (요청마다 판정):
+ * - MCP Apps 미지원 클라이언트 (specs/apps.md §7): 도구 _meta.ui · 화면 전용 도구 · execute · split 에 더한 도구를 뺀다
+ * - 확장 기능 출력 (specs/extensions.md §4): requires 를 채우지 못한 기능의 키만 뺀다
  * 등록은 그대로라 이름으로 부르면 실행한다. 판정 = 요청 _meta clientCapabilities (2026-07-28) · initialize capabilities (2025 stdio),
  * 둘 다 없음 (2025 HTTP) = 판정 불가 = 지원. SDK 의 tools/list 처리기 (보호 접근자) 를 감싼다 (공개 API 에 목록 필터 없음)
  */
-function filterAppsToolList(server: McpServer, tools: readonly DispatcherTool[]): void {
+function filterToolList(server: McpServer, tools: readonly DispatcherTool[], apps: boolean): void {
   type ListHandler = (request: unknown, ctx: ServerContext) => Promise<{ tools: { name: string; _meta?: Record<string, unknown> }[] }>
   const inner = server.server as unknown as { _getRequestHandler?: (method: string) => ListHandler | undefined }
   const original = inner._getRequestHandler?.("tools/list")
   if (typeof original !== "function") return
   const hidden = new Set(tools.filter((t) => t.appOnly || t.added).map((t) => t.name))
+  const conditional = new Map(tools.filter((t) => t.featureMeta?.some((e) => e.requires !== undefined)).map((t) => [t.name, t.featureMeta!]))
   server.server.setRequestHandler("tools/list", async (request, ctx) => {
     const result = await original(request, ctx)
-    if (supportsUi(clientCapabilities(ctx) ?? server.server.getClientCapabilities())) return result as never
+    const capabilities = clientCapabilities(ctx) ?? server.server.getClientCapabilities()
+    const ui = !apps || supportsUi(capabilities)
     return {
       ...result,
       tools: result.tools
-        .filter((t) => !hidden.has(t.name))
+        .filter((t) => ui || !hidden.has(t.name))
         .map((t) => {
-          if (t._meta?.ui === undefined && t._meta?.[OPENAI_UI_META_KEY] === undefined) return t
-          // openai/ui (entrypoints, §5.1) = 화면 없이 열 수 없는 선언이라 _meta.ui 와 함께 뺀다
-          const { ui: _ui, [OPENAI_UI_META_KEY]: _openai, ...meta } = t._meta
-          return { ...t, _meta: meta }
+          let meta = t._meta
+          if (meta === undefined) return t
+          if (!ui && meta.ui !== undefined) {
+            // openai/ui (entrypoints, §5.1) = 기능 requires (MCP Apps) 로 아래에서 뺀다
+            const { ui: _ui, ...rest } = meta
+            meta = rest
+          }
+          const features = conditional.get(t.name)
+          if (features) meta = withoutUnmetFeatureMeta(meta, features, capabilities)
+          return meta === t._meta ? t : { ...t, _meta: meta }
         }),
     } as never
   })

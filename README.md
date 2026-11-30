@@ -131,8 +131,15 @@ export default defineCommand({
 // 화면에서만 부르는 명령어. 보안 경계가 아니다: authorize · scopes 로 지킨다
 ui: { visibility: ["app"] }
 
-// 사용자가 호스트 UI (ChatGPT 사이드바 · 대화 탭) 에서 직접 여는 화면. 입력 {} 로 부를 수 있어야 한다
-ui: { entry: "./_views/list.html", entrypoints: ["global", "thread"] }
+// 사용자가 호스트 UI (ChatGPT 사이드바 · 대화 탭) 에서 직접 여는 화면. 입력 {} 로 부를 수 있어야 한다 (specs/extensions.md 기능 카탈로그)
+ui: "./_views/list.html",
+extensions: { "com.openai": { entrypoints: ["global", "thread"] } }
+
+// 파일 확장자 처리 (ChatGPT Desktop 전용). 입력 = FileInput { file: { name, resourceUri } }
+extensions: { "com.openai": { entrypoints: [{ type: "file", extensions: [".stl"] }] } }
+
+// ChatGPT 표시 방식 (UI 자원 _meta["openai/ui"]). inline · fullscreen
+extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" } } }
 ```
 
 ```text
@@ -141,8 +148,29 @@ ui: { entry: "./_views/list.html", entrypoints: ["global", "thread"] }
 자원        ui://<mcp.name>/<ID> (resources/list · read). scopes 없음 · expose 따름 · 캐시 ttlMs 300000
 협상        확장을 선언한 클라이언트에만 _meta.ui · 화면 도구. 2025 HTTP (판정 불가) = 선언한 것으로 본다
 실행        화면의 호출도 같은 invoke (expose · scopes · authorize · 승인 · 감사). 승인은 도메인 상태로 (specs/apps.md §8)
-entrypoints _meta.ui.entrypoints (MCP Apps draft) · _meta["openai/ui"].entrypoints (ChatGPT). 직접 연 호출도 authorize 그대로 (specs/apps.md §5.1)
+entrypoints _meta["openai/ui"].entrypoints (ChatGPT). MCP Apps draft 키 _meta.ui.entrypoints 는 사양이 되면 출력. 직접 연 호출도 authorize 그대로 (specs/apps.md §5.1)
+            ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고). file = resourceUri 자원 요청은 ChatGPT 가 처리 (서버 handler 없음)
 점검        mext inspect app [<ID>] = _meta.ui · UI 자원 read (mimeType · 크기) · csp 밖 외부 URL. 브라우저 없음. 오류 = exit 1, --strict = 경고도 1
+            mext inspect ui Host 탭 = openai/deepLink 주입 · file entrypoint 는 "Open a file" (로컬 파일 → FileInput, host-resource:// 요청은 inspector 가 응답)
+```
+
+ChatGPT · Codex plugin 묶음 (Agent Plugins 1.0 포터블 형식). 사양: [specs/extensions.md §5](specs/extensions.md).
+
+```ts
+// mext.config.ts
+plugin: {
+  name: "todo", version: "1.0.0",
+  mcp: { url: "https://todo.example.com/mcp" },                                   // → mcp.json
+  extensions: { "com.openai": { interface: { displayName: "Todo", logo: "./assets/logo.png" }, apps: { todo: { id: "asdk_app_…" } },
+                               onboardingSkill: "todo-setup" } },          // 설치 뒤 Setup = skills/todo-setup/SKILL.md
+}
+```
+
+```text
+mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · skills/ (프로젝트 skills/ 복사) · .app.json · 자산
+검사         Agent Plugins 스키마 사본 (INVALID_PLUGIN) · Agent Skills frontmatter (INVALID_SKILL) · Skill 본문의 없는 명령어 ID (경고)
+mext test --target openai   산출물 (메모리) · 서버 점검 · 모의 호스트 (entrypoint {} · file FileInput, 실서버 경로 · 감사) ·
+             codex (임시 CODEX_HOME, 없으면 skip) · 수동 체크리스트. exit 0 · 1 (fail) · 2 (사용법)
 ```
 
 ## 고객 CLI

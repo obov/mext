@@ -161,7 +161,6 @@ export {
   uiResourceEntries,
   uiResourceMeta,
   uiToolMeta,
-  uiToolMetaKeys,
   OPENAI_UI_META_KEY,
   UI_ENTRYPOINTS,
   uiViewFile,
@@ -169,6 +168,32 @@ export {
   withViews,
 } from "./ui.ts"
 export type { CommandUi, UiCsp, UiEntrypoint, UiPermission, UiProjectOptions, UiResourceEntry, UiViews, UiVisibility } from "./ui.ts"
+export { clientDeclares, defineFeature, isFeature, mergeFeatureMeta, resourceFeatureMeta, STANDARD_NAMESPACE, toolFeatureMeta } from "./features.ts"
+export type {
+  CommandExtensions,
+  ExtensionValues,
+  Feature,
+  FeatureAlias,
+  FeatureCheckContext,
+  FeatureCommandContext,
+  FeatureDefinition,
+  FeatureEmitRule,
+  FeatureMetaEntry,
+  FeatureScope,
+  FeatureStatus,
+  FeatureTool,
+  MockHostAction,
+  PluginEmit,
+} from "./features.ts"
+export { BUILTIN_FEATURES, featureCatalog, fileEntrypointWarnings, OPENAI_CATEGORIES, OPENAI_DISPLAY_MODES, sampleFileInput } from "./catalog.ts"
+export type { OpenAiEntrypoint } from "./catalog.ts"
+export { PLUGIN_NAME } from "./plugin.ts"
+export type { PluginConfig, PluginExtensions } from "./plugin.ts"
+export { collectSkills, parseFrontmatter, skillFrontmatterProblems, unknownCommandRefs } from "./skills.ts"
+export type { FrontmatterValue, SkillCollection, SkillEntry, SkillWarning } from "./skills.ts"
+export { mcpConfigProblems, pluginManifestProblems, pluginPathProblem } from "./targets/agent-plugins.ts"
+export { openAiTarget, TARGETS, TargetUsageError } from "./targets/openai.ts"
+export type { TargetBundle, TargetInput, TargetName, TargetWarning } from "./targets/openai.ts"
 export { bundleUi, bundleUiViews, htmlExternals, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
 export type { SourceUiViewsOptions, UiBundle, UiViewSet } from "./ui-bundle.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"

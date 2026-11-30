@@ -24,6 +24,20 @@ export default defineConfig({
   // UI 자원 URI = ui://todo/<명령어 ID>
   mcp: { name: "todo" },
 
+  // ChatGPT · Codex plugin 묶음 (mext build --target openai → .mext/targets/openai/, README L5). skills/ 는 그대로 복사
+  // mcp.url = 공개 주소 (L4 터널 · 배포 주소). 여기서는 mext dev 주소
+  plugin: {
+    name: "todo",
+    version: "0.1.0",
+    description: "Todo list with a view",
+    mcp: { url: "http://127.0.0.1:3310/mcp" },
+    extensions: {
+      "com.openai": {
+        interface: { displayName: "Todo", shortDescription: "My todos with a view", category: "Productivity", defaultPrompt: "Show my todos" },
+      },
+    },
+  },
+
   // 기본 = 이 PC 만 (loopback). 공개 터널 = TODO_ALLOWED_HOSTS (터널 호스트 이름) · TODO_ALLOWED_ORIGINS (README L4)
   server: {
     allowedHosts: ["loopback", ...list("TODO_ALLOWED_HOSTS")],

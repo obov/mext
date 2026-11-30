@@ -5,6 +5,8 @@ import type { AddressInfo } from "node:net"
 import { join, resolve } from "node:path"
 import { CallError } from "../client/typed.ts"
 import type { CommandInfo, CommandList, InputAnswer, InputRequestInfo } from "../client/types.ts"
+import type { RemoteTool } from "../remote/client.ts"
+import { OPENAI_UI_META_KEY } from "../ui.ts"
 import { VERSION } from "../version-constant.ts"
 import type { AgentClient } from "./agent.ts"
 import { isViewTool, readViewResource, resourceWarnings } from "./app.ts"
@@ -212,7 +214,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       const profile = inspector.profile(url.searchParams.get("as") ?? undefined).name
       try {
         const tools = (await inspector.apps(profile).tools()).filter(isViewTool)
-        json(res, 200, { profile, ok: true, views: tools.map((tool) => ({ tool: tool.name, ...(tool._meta!.ui as Record<string, unknown>) })) })
+        // fileExtensions = file entrypoint (specs/extensions.md §7: 패널의 파일 열기)
+        json(res, 200, { profile, ok: true, views: tools.map((tool) => ({ tool: tool.name, ...(tool._meta!.ui as Record<string, unknown>), ...fileExtensionsOf(tool) })) })
       } catch (error) {
         json(res, 200, { profile, ok: false, error: listErrorBody(error) })
       }
@@ -547,4 +550,13 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** _meta["openai/ui"].entrypoints 의 file 항목 확장자 (문자열만). 없음 = {} */
+function fileExtensionsOf(tool: RemoteTool): { fileExtensions?: string[] } {
+  const openai = tool._meta?.[OPENAI_UI_META_KEY]
+  const list = isRecord(openai) && Array.isArray(openai.entrypoints) ? openai.entrypoints : []
+  const file = list.find((e): e is Record<string, unknown> => isRecord(e) && e.type === "file")
+  const extensions = Array.isArray(file?.extensions) ? file.extensions.filter((e): e is string => typeof e === "string") : []
+  return extensions.length > 0 ? { fileExtensions: extensions } : {}
 }

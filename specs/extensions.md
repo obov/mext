@@ -1,0 +1,380 @@
+# extensions — 기능 카탈로그 · 클라이언트별 target
+
+명령어 파일과 `mext.config.ts` 에 클라이언트 (호스트) 확장 기능을 선언하면, mext 가 기능 카탈로그의 정의 (descriptor) 로
+MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시험을 만든다.
+작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features`) 두 곳. target 산출물은 전부 생성물이다.
+범위 = openai target (ChatGPT · Codex plugin). claude target 은 후속 (§9).
+
+```text
+commands/todos/list.ts   extensions: { "com.openai": { entrypoints: ["global"] } }
+mext.config.ts           plugin: { name, version, …, extensions: { "com.openai": { interface, apps } } } · features: [defineFeature(…)]
+        │
+        ├─ 카탈로그 (내장 + features) ─ declare 검사 ─► 빌드 오류 INVALID_EXTENSION
+        ├─ tools/list   도구 _meta["openai/ui"] = { entrypoints: [{ type: "global" }] }     (emit.<ns>.toolMeta, 클라이언트 선언 조건)
+        ├─ mext build --target openai ─► .mext/targets/openai/  plugin.json · mcp.json · skills/ · .app.json · assets
+        └─ mext test --target openai  ─► 산출물 검사 · 서버 점검 · 모의 호스트 (실서버 경로) · codex (선택) · 수동 체크리스트
+```
+
+## 1. 용어
+
+```text
+기능 (feature)     카탈로그 항목 하나. 선언 스키마 · 출력 규칙 · 모의 호스트 · 점검을 가진 descriptor (defineFeature, §3)
+namespace          선언 · 출력의 역도메인 이름. Agent Plugins 1.0 §8 extensions 와 같은 규칙 (예 com.openai). 표준 출력 = "mcp"
+status             vendor = 한 클라이언트 전용 · proposed = 표준 제안 진행 중 · standard = MCP 사양 · 공식 확장에 들어감
+target             클라이언트별 배포 묶음 생성기 (mext build --target <이름>). 지금 openai 하나
+선언 이름          standard 가 되기 전에는 벤더 문서의 이름 그대로 쓴다. mext 고유의 추상 이름을 만들지 않는다
+                   예: extensions["com.openai"].entrypoints (OpenAI 문서의 _meta["openai/ui"].entrypoints)
+```
+
+## 2. 선언
+
+### 2.1 명령어 파일
+
+```ts
+// commands/todos/list.ts
+export default defineCommand({
+  description: "Show my todo list",
+  input: z.object({}),
+  readOnly: true,
+  ui: "./_views/todos.html",
+  extensions: { "com.openai": { entrypoints: ["global", "thread"] } },
+  execute: (_input, ctx) => listOf(ctx.app.todos, ctx.principal.id),
+})
+```
+
+```text
+extensions        선택. { <namespace>: { <key>: <값> } }. namespace · key = scope command 기능 (§3)
+                  모르는 namespace · key = 빌드 오류 INVALID_EXTENSION (오타가 출력에서 조용히 빠지지 않게. 새 기능 = features, §3.2)
+                  값 = 기능의 declare 스키마로 검사, 실패 = INVALID_EXTENSION (경로 · 이유). 기능의 validate (명령어 맥락 검사) 도 같은 code
+                  빈 객체 (extensions · namespace) = 없음과 같다
+검사 시점          Registry 생성 (ui 와 같다: mext build · mext dev · mext serve · mext run 로드). defineCommand 는 형식 오류에 던지지 않는다
+정규형            declare 스키마 parse 결과 (JSON 값). namespace · key 순서 = 정렬
+manifest          commands[].extensions (정규형) · commands[].featureMeta (도구 _meta 출력, §4). 선택 필드, schemaVersion 1 유지
+manifestHash      영향 없음 (CLI 입력 · 안전성과 무관)
+고객 CLI          내장 manifest 에 싣지 않는다
+타입              CommandExtensions (선언 병합 가능한 interface). 내장 기능 = 값 타입, 그 외 namespace = Record<string, unknown>
+```
+
+별칭 — 기능이 다른 위치의 선언을 같은 값으로 받는다 (descriptor aliases).
+
+```text
+용도              standard 승격 후 표준 필드 (§3.4) · 이전 위치 (예 ui.entrypoints, specs/apps.md §5.1)
+경로              명령어 정의의 점 경로 (ui.<키> 만). 그 필드의 형식 검사는 원래 소유자 (ui = INVALID_UI)
+deprecated 별칭   빌드 경고 EXTENSION_ALIAS 1줄 "<id>: <별칭> is deprecated; use extensions[\"<ns>\"].<key>" (mext build · mext dev · mext serve 로드)
+충돌              별칭과 extensions 를 함께 = INVALID_EXTENSION
+```
+
+### 2.2 mext.config.ts `plugin`
+
+```ts
+export default defineConfig({
+  mcp: { name: "todo" },
+  plugin: {
+    name: "todo",                                                 // Agent Plugins name
+    version: "1.0.0",
+    description: "Todo list in ChatGPT",
+    author: { name: "Example" },
+    mcp: { url: "https://todo.example.com/mcp" },                 // → mcp.json (선택)
+    extensions: {
+      "com.openai": {
+        interface: { displayName: "Todo", shortDescription: "My todos", category: "Productivity", logo: "./assets/logo.png" },
+        apps: { todo: { id: "asdk_app_…" } },                     // → .app.json (등록된 MCP 서버 매핑)
+      },
+    },
+  },
+})
+```
+
+```text
+plugin            선택. target 산출물 plugin.json 의 원천. 없음 = mext build --target · mext test --target 사용법 오류 (plugin 필요)
+name              필수. Agent Plugins name 규칙: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ · 64자 이하 · -- · .. 없음
+version · description · homepage · repository · license
+                  선택. 문자열 (빈 문자열 = 오류)
+author            선택. { name?, email?, url? } 문자열
+keywords          선택. 문자열 배열
+extensions        선택. scope plugin 기능 (§3). 규칙은 §2.1 과 같다 (모르는 namespace · key · 스키마 실패 = 설정 오류)
+mcp               선택. { url } = 이 서버의 공개 MCP 엔드포인트. https (loopback 만 http) → mcp.json 서버 1개 (§5)
+                  없음 = mcp.json 없음 (ChatGPT 는 apps 의 등록 매핑으로 서버에 연결한다)
+금지 키           plugin.json 최상위가 아닌 OpenAI · Codex 키 (interface · apps · skills · mcpServers · hooks · onboardingSkill) = 설정 오류
+                  "plugin.<키> belongs under plugin.extensions[\"com.openai\"]" (.codex-plugin 형식에서 옮기는 실수)
+그 외 키          설정 오류 (닫힌 목록)
+검사 시점         loadConfig (모든 명령). 기능 스키마 검사 = 설정 오류 (TypeError, mext.config.ts: …)
+```
+
+### 2.3 mext.config.ts `features`
+
+```text
+features          선택. defineFeature 결과 배열 (§3.2). 내장 기능과 같은 id = 설정 오류. 중복 id = 설정 오류
+                  Registry 생성 · target 생성 · mext test 가 내장 + features 를 하나의 카탈로그로 쓴다
+mext start        features 를 읽지 않는다: 도구 _meta 출력은 빌드 때 manifest (featureMeta) 에 계산해 둔다 (§4)
+```
+
+## 3. 기능 카탈로그
+
+### 3.1 descriptor (`defineFeature`)
+
+```ts
+import { defineFeature } from "@obov/mext"
+
+export const entrypoints = defineFeature({
+  id: "com.openai/entrypoints",                 // "<namespace>/<key>" = 선언 위치 extensions[namespace][key]
+  scope: "command",                             // command = 명령어 파일 · plugin = mext.config.ts plugin.extensions
+  status: "proposed",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints",
+  declare: z.array(z.enum(["global", "thread"])).nonempty(),
+  validate: (value, { command }) => [],         // 명령어 맥락 검사 (ui.entry 필요 · 입력 {} 등). 문제 문자열
+  aliases: [{ path: "ui.entrypoints", deprecated: true }],
+  emit: {
+    "com.openai": {
+      toolMeta: (value) => ({ "openai/ui": { entrypoints: value.map((type) => ({ type })) } }),
+      requires: ["io.modelcontextprotocol/ui"],
+    },
+  },
+  checks: (tool) => [],                         // tools/list 도구 1개 점검 (mext test · mext inspect app). 경고 문자열
+  mockHost: (tool) => [{ kind: "call", label: "open global entrypoint", arguments: {} }],
+})
+```
+
+```text
+id                "<namespace>/<key>". namespace = 역도메인 (점 1개 이상, 소문자 · 숫자 · -) · key = 식별자. 빈 값 · 형식 오류 = TypeError
+scope             command · plugin
+status            vendor · proposed · standard
+source            근거 문서 URL (https). 표시 · 감사용
+declare           Zod 스키마 (선언 값 → 정규형). 출력은 JSON 값이어야 한다 (manifest 에 싣는다)
+validate          선택. (값, { command, id, ui }) → 문제 문자열[]. scope command 만. INVALID_EXTENSION
+aliases           선택. [{ path, deprecated? }] (§2.1 별칭). scope command 만
+emit              { <출력 namespace>: 규칙 }. 출력 namespace = 벤더 namespace (com.openai) 또는 "mcp" (표준)
+  toolMeta        scope command. (값) → 도구 _meta 에 병합할 객체 (§4)
+  resourceMeta    scope command. (값) → 그 명령어 UI 자원 (ui://) content item 의 _meta 에 병합할 객체 (§4). ui.entry 가 있는 명령어만
+  requires        toolMeta 를 받을 클라이언트 조건: 클라이언트가 선언해야 하는 extensions ID 목록 (§4). 없음 = 모든 클라이언트
+  plugin          scope plugin. (값, { root }) → { manifest?, files? }: plugin.json extensions[<출력 namespace>] 에 병합할 객체 ·
+                  plugin 루트 기준 파일 { "./<경로>": 내용 (문자열 · Uint8Array) } 또는 { copy: 프로젝트 경로 }
+  target          plugin 규칙이 쓰이는 target (기본 = 출력 namespace 에 대응하는 target: com.openai → openai)
+checks            선택. (도구, { client, resource? }) → 경고 문자열[]. 서버 출력 점검 (mext 서버가 아니어도 같은 규칙)
+                  resource = 도구 _meta.ui.resourceUri 를 read 한 content item (있을 때)
+mockHost          선택. (도구) → 모의 호스트 동작[] (§6). call = { kind, label, arguments } · hostContext = { kind, label, context }
+```
+
+### 3.2 프로젝트 기능 (`features`)
+
+내장 카탈로그에 없는 기능은 도입 프로젝트가 `defineFeature` 로 더한다 (`mext.config.ts` `features`). 규칙 · 출력 · 시험은 내장 기능과 같다.
+벤더가 새 기능을 내면 mext 업데이트를 기다리지 않고 쓸 수 있다. 내장으로 옮길 때 선언 (명령어 파일 · plugin) 은 바뀌지 않는다 (같은 id).
+
+### 3.3 내장 기능
+
+```text
+id                          scope     status     출력 (emit)                                              근거
+com.openai/entrypoints      command   proposed   com.openai: 도구 _meta["openai/ui"].entrypoints          openai/mcp-extensions "MCP App Entrypoints" ·
+                                                 (requires io.modelcontextprotocol/ui)                     MCP Apps PR #847 (Draft). 상세 = specs/apps.md §5.1
+                                                                                                           (global · thread · file)
+com.openai/displayModes     command   vendor     com.openai: UI 자원 content item _meta["openai/ui"]     openai/mcp-extensions "Display Modes"
+                                                 .availableDisplayModes · .preferredDisplayMode
+com.openai/onboardingSkill  plugin    vendor     com.openai: extensions["com.openai"].onboardingSkill      openai/mcp-extensions "Plugin Onboarding"
+                                                 = "./skills/<이름>/SKILL.md"
+com.openai/interface        plugin    vendor     com.openai: plugin.json extensions["com.openai"].interface  developers.openai.com plugins/build/plugins ·
+                                                 + 경로 필드 (logo 등) 파일 복사                            deploy/submission-errors "Listing and interface errors"
+com.openai/apps             plugin    vendor     com.openai: extensions["com.openai"].apps = "./.app.json"  plugins/build/plugins · submission-errors
+                                                 + .app.json { apps }                                      "MCP server reference errors"
+```
+
+com.openai/interface 선언 값.
+
+```text
+문자열            displayName · shortDescription · longDescription · developerName · category (아래 목록)
+https URL         websiteURL · supportURL · privacyPolicyURL · termsOfServiceURL
+색                brandColor · brandColorDark (#rrggbb)
+경로              composerIcon · composerIconDark · logo · logoDark. "./" 시작 · 프로젝트 루트 안 · 파일 존재 → plugin 루트의 같은 경로로 복사
+배열              capabilities (문자열[]) · defaultPrompt (문자열 또는 문자열[])
+category          Productivity · Creativity · Developer Tools · Business & Operations · Data & Analytics · Communication ·
+                  Education & Research · Security · Finance · Healthcare · Travel · Entertainment · Other
+그 외 키          INVALID (닫힌 목록. 새 키 = mext 업데이트 또는 features)
+길이 한도         검사하지 않는다 (업로드 · 디렉터리 제출 한도가 다르다: displayName 80 · 30). mext test 수동 체크리스트에 적는다
+```
+
+com.openai/apps 선언 값 = `.app.json` 의 apps 그대로: `{ <별칭>: { id, required?, optional? } }`.
+
+```text
+별칭              문자열 키 1개 이상
+id                비어 있지 않은 문자열. mext 는 접두를 바꾸지 않는다
+                  문서 차이: 검사기 = asdk_app_ · connector_ · templated_apps_ 접두, 로컬 시험 안내 = 브라우저 URL 의 plugin_asdk_app… 그대로.
+                  plugin_ 로 시작하는 id = 빌드 경고 (어느 쪽이 맞는지 원문 미확인, mext test 수동 체크리스트 항목)
+required · optional  선택 boolean
+```
+
+com.openai/displayModes 선언 값 = OpenAI 문서의 DisplayModes 그대로: `{ availableDisplayModes?, preferredDisplayMode? }`.
+화면이 초기화되기 전에 ChatGPT 가 표시 방식을 고르게 한다 (MCP Apps appCapabilities.availableDisplayModes 는 초기화 뒤에만 알 수 있다).
+
+```ts
+extensions: { "com.openai": { displayModes: { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" } } }
+```
+
+```text
+값                "inline" · "fullscreen" (ChatGPT 는 pip 를 지원하지 않는다. pip = INVALID_EXTENSION)
+availableDisplayModes   선택. 빈 배열 · 중복 = INVALID_EXTENSION
+preferredDisplayMode    선택. availableDisplayModes 가 있으면 그 안의 값 (아님 = INVALID_EXTENSION)
+빈 객체           INVALID_EXTENSION (둘 중 하나 이상)
+명령어 맥락       ui.entry 없음 = INVALID_EXTENSION (UI 자원이 없다)
+출력              resources/read 의 그 명령어 UI 자원 content item _meta["openai/ui"] = 선언 값 (적은 키만). 도구 _meta 에는 없다
+                  조건 없음 (UI 자원은 MCP Apps 호스트만 읽는다). _meta.ui (csp · permissions 등) 와 별개 키
+ChatGPT 동작      생략 = 모든 방식 지원으로 본다. inline · fullscreen 둘 다 = preferred 없으면 fullscreen. _meta["openai/ui"] 자체가 없음 = inline (이전 동작)
+                  entrypoint 로 열면 항상 fullscreen (선언과 무관)
+checks            UI 자원 content item 의 openai/ui: 모르는 값 · pip · preferred 가 available 밖 = 경고
+```
+
+com.openai/onboardingSkill 선언 값 = 묶음에 들어가는 Skill 이름 (프로젝트 `skills/<이름>/`).
+설치 뒤 사용자가 Setup 을 누르면 ChatGPT 가 그 Skill 을 새 대화 (설치 중이던 대화면 그 대화) 에서 실행한다.
+
+```ts
+plugin: { name: "todo", extensions: { "com.openai": { onboardingSkill: "todo-setup" } } }
+```
+
+```text
+선언              Agent Skills name 규칙 문자열 (§5.1). 경로가 아니다 (경로는 target 이 만든다)
+출력              plugin.json extensions["com.openai"].onboardingSkill = "./skills/<이름>/SKILL.md" (OpenAI 문서: plugin 루트 기준 상대 경로, 묶인 Skill)
+존재 검사         --target 묶음에 skills/<이름>/SKILL.md 가 없음 (폴더 없음 · SKILL.md 없음 · INVALID_SKILL) = INVALID_PLUGIN
+                  "plugin.json: extensions[\"com.openai\"].onboardingSkill points to ./skills/<이름>/SKILL.md, which is not in the bundle"
+서버              handler 없음 (Skill 실행은 호스트)
+```
+
+### 3.4 표준 승격
+
+proposed · vendor 기능이 MCP 사양 · 공식 확장에 들어가면 descriptor 만 바꾼다. 명령어 파일 · `mext.config.ts` 는 그대로 동작한다.
+
+```text
+1. emit 에 "mcp" 규칙 추가 (표준 출력 위치. 예 entrypoints = _meta.ui.entrypoints, requires = 표준 확장 ID). status standard
+2. 표준 선언 위치를 aliases 에 추가 (예 ui.entrypoints 를 deprecated 아닌 별칭으로). extensions["<벤더>"] 선언도 계속 받는다
+3. 벤더 emit 은 벤더 호스트가 표준 키를 읽는 것이 확인될 때까지 유지 (둘 다 출력)
+4. checks · mockHost 는 두 출력을 모두 본다
+```
+
+## 4. MCP 출력 (도구 `_meta`)
+
+```text
+계산              Registry 생성 시 scope command 기능마다 emit 규칙 전부 (출력 namespace 순) 의 toolMeta(정규형) → featureMeta
+                  [{ feature, namespace, meta, requires? }]. manifest commands[].featureMeta 에 그대로 (mext start · handler.js = 계산하지 않는다)
+대상              그 명령어의 자기 도구 (tools: "command" 의 명령어 도구 · execute · split 의 ui 명령어 도구, specs/apps.md §5)
+                  자기 도구가 없는 명령어 (dispatcher 로만 부르는 명령어) 에 toolMeta 기능 = INVALID_EXTENSION ("needs its own tool")
+병합              도구 _meta 의 최상위 키별로 한 단계 병합. 같은 최상위 키 안의 같은 하위 키를 두 출처가 쓰면 INVALID_EXTENSION
+                  mext 예약 키 dev.mext/* = 기능 출력 불가. _meta.ui 안 resourceUri · visibility = 기능 출력 불가 (표준 승격 출력은 그 외 하위 키)
+조건 (requires)   tools/list 요청마다 클라이언트 선언으로 판정 (clientInfo 이름으로 판정하지 않는다):
+                  2026-07-28 = 요청 _meta 의 clientCapabilities.extensions · 2025 stdio = initialize capabilities.extensions
+                  io.modelcontextprotocol/ui = specs/apps.md §7 의 판정 (mimeTypes) · 그 외 ID = extensions[<ID>] 가 객체
+                  판정 불가 (2025 HTTP, 요청에 선언 없음) = 출력 (specs/apps.md §7 판정 불가 처리와 같다)
+                  조건 불충족 = 그 기능의 키만 뺀다 (도구 · 다른 _meta 는 그대로). tools/call 은 조건과 무관하게 같다
+없는 명령어       extensions 없는 명령어 · 프로젝트 = tools/list · manifest 가 지금과 바이트 단위로 같다
+UI 자원 출력      resourceMeta 규칙 = featureMeta 항목 { …, on: "uiResource" }. resources/read 의 그 명령어 UI 자원 content item _meta 에 같은 병합 규칙
+                  (최상위 키별 한 단계. _meta.ui 안 키 = 기능 출력 불가, 화면 csp · permissions 소유). requires 판정 없음. 도구 _meta 에는 넣지 않는다
+                  자기 도구 검사 (INVALID_EXTENSION "needs its own tool") 대상 아님 (UI 자원은 dispatcher 모드에도 있다)
+```
+
+## 5. openai target (`mext build --target openai`)
+
+```text
+명령              mext build --target openai = mext build (§10 그대로) + .mext/targets/openai/ (plugin 루트)
+                  모르는 target = 사용법 오류 (지금 openai 만). plugin 설정 없음 = 사용법 오류
+산출물            .mext/targets/openai/
+                  ├── plugin.json      $schema · name · version · description · author · homepage · repository · license · keywords ·
+                  │                    extensions (com.openai = plugin 기능 emit 병합). 적은 키만, 이 순서
+                  ├── mcp.json         plugin.mcp 가 있을 때: { $schema (Agent Plugins mcp 1.0.0), mcpServers: { <mcp.name ?? plugin.name>:
+                  │                    { type: "streamable-http", url } } }
+                  ├── skills/<이름>/   프로젝트 skills/<이름>/ 폴더 복사 (§5.1 검사 통과 후, 하위 파일 그대로. mext.md §7)
+                  ├── .app.json        com.openai/apps 선언 시
+                  └── assets …         com.openai/interface 경로 필드의 파일
+포터블만          .codex-plugin/plugin.json · .mcp.json (점 접두) 은 만들지 않는다. extensions["com.openai"] 가 있으면 .codex-plugin 은 무시된다 (OpenAI 문서)
+skills            target 공통 계층 (§5.1). extensions["com.openai"] 에 넣지 않는다 (Agent Plugins = 루트 skills/ 를 찾는다)
+출력 형식         JSON = 2칸 들여쓰기 + 끝 줄바꿈. 같은 입력 = 바이트 단위로 같은 산출물 (시각 · 절대 경로 없음)
+build 출력        한 줄 "Plugin (openai): .mext/targets/openai/ (<name>@<version>, <n> skills[, mcp.json][, .app.json])"
+```
+
+검사 (T1). 산출물을 쓰기 전에 하고, 위반 = 빌드 오류 `INVALID_PLUGIN` (설정 실수 · 생성기 버그를 모두 막는다).
+
+```text
+plugin.json       Agent Plugins 1.0 plugin.schema.json: 최상위 키 = $schema name version description author homepage repository license keywords extensions (닫힌 목록)
+                  $schema = https://agent-plugins.org/schemas/1.0.0/plugin.schema.json · name 패턴 · author 키 (name · email · url) · 타입 · extensions 값 = 객체
+mcp.json          Agent Plugins 1.0 mcp.schema.json: { $schema, mcpServers } · 서버 = streamable-http { type, url, headers? } (닫힌 키)
+금지 키           plugin.json 최상위의 interface · apps · skills · mcpServers · hooks (.codex-plugin 형식) = 오류 (위 닫힌 목록 검사와 별도 메시지)
+경로              plugin 루트 기준 상대 경로 = "./" 시작 · 루트 안 (Agent Plugins §4.1). emit 파일 · extensions 안 경로 값
+스키마 원본       mext 가 사본 규칙을 코드로 가진다 (실행 중 내려받지 않는다. Agent Plugins §5.2 와 같은 원칙)
+```
+
+### 5.1 Skill 묶기 · 검사 (target 공통)
+
+프로젝트 `skills/` (mext.md §7) 를 묶음에 복사하고 Agent Skills 명세 (https://agentskills.io/specification) 로 검사한다.
+target 과 무관한 모듈 (openai 외 target 이 그대로 쓴다). Skill 을 만들거나 고치지 않는다 (mext.md §9 비목표 "Skill 자동 생성" 유지).
+
+```text
+대상              skills/<폴더>/SKILL.md 가 있는 폴더. SKILL.md 없는 폴더 = 경고 (복사하지 않는다). skills/ 없음 = 출력 없음
+복사              폴더 하위 전부 그대로 (바이트 동일). 심볼릭 링크 · 루트 밖으로 해석되는 경로 = 오류
+frontmatter       파일 첫 줄 --- 부터 다음 --- 까지. 없음 = 오류
+                  읽기 = YAML 부분 집합: key: 값 (평문 · 따옴표 문자열) · metadata 아래 한 단계 들여쓴 key: 값. 그 외 구문 = 오류 (읽지 못함)
+name              필수. 1 ~ 64자 · a-z 0-9 - 만 · 양끝 - 없음 · -- 없음 · 폴더 이름과 같다
+description       필수. 1 ~ 1024자 (공백만 = 없음)
+compatibility     선택. 1 ~ 500자
+metadata          선택. 문자열 → 문자열 맵
+license · allowed-tools   선택. 문자열
+그 외 키          경고 (명세 밖 필드)
+위반              오류 = 빌드 오류 INVALID_SKILL (폴더 · 필드 · 이유) · mext test 단계 1 fail
+명령어 참조       본문의 인라인 코드 `a.b` (점 구분 kebab-case) 중 첫 세그먼트가 Registry 네임스페이스인데 명령어 · 별칭이 아님 = 경고 SKILL_COMMAND_REF
+                  (명령어 이름이 바뀐 뒤 남은 Skill 지침을 찾는다. 판정만, 고치지 않는다)
+```
+
+## 6. `mext test --target openai`
+
+```text
+명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex]
+대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
+                  plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
+단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다)
+                  2. 서버 점검: MCP Apps 를 선언한 클라이언트 (ChatGPT 와 같은 선언) 로 tools/list → 도구마다 출력이 있는 기능의 checks
+                     (_meta.ui.resourceUri 가 있으면 그 UI 자원을 read 해 resource 로 넘긴다)
+                  3. 모의 호스트: 기능 mockHost 동작. call = 그 프로필로 tools/call (MCP Apps 선언, 실서버 경로: expose · scopes · authorize ·
+                     needsApproval · 감사 그대로) → 결과 ok · 오류 code (reason). 화면이 있으면 UI 자원 read (mimeType)
+                     대상이 이 프로젝트의 mext dev 면 감사 이벤트를 trace ID 로 잇는다 (inspector.md §6)
+                     hostContext = 호스트가 화면에 줄 값 표시 (예 openai/deepLink). 화면 실행은 하지 않는다 (mext inspect ui 의 Host 탭)
+                     file entrypoint = FileInput { file: { name: "sample<첫 확장자>", resourceUri: "host-resource://mext-test/sample<확장자>" } } 로 call
+                     (호스트가 가로채는 resourceUri 는 서버에 read 하지 않는다)
+                  4. codex (선택): PATH 에 codex 가 있으면 임시 CODEX_HOME · 임시 marketplace (.agents/plugins/marketplace.json + plugins/<name>)
+                     로 codex plugin marketplace add <root> · list 를 실행해 인식 여부 확인. 사용자 codex 설정을 바꾸지 않는다.
+                     없음 · --no-codex = skip 표시
+                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 · 제출 길이 한도 · apps id 형식 ·
+                     onboarding Setup 실행 · 표시 방식). file entrypoint = ChatGPT Desktop 전용 (Web · iOS · Android 미지원) 표기
+결과              단계마다 pass · fail · skip · 항목 줄. exit 0 = fail 없음 · 1 = fail 있음 · 2 = 사용법 오류
+                  모의 호스트 호출의 거부 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) = fail 아님, 결과 그대로 표시 (서버가 정한 경계)
+                  checks 경고 = warn (exit 0)
+--json            { target, url, profile, ok, steps: [{ name, status, items: [...] }] }
+```
+
+## 7. 경계
+
+```text
+앱 내부 런타임    hostContext["openai/deepLink"] 처리 · 화면 안 라우팅 = 도입 프로젝트 화면 코드. mext = 타입 (OpenAiDeepLink) · inspector 시험만
+                  mext inspect ui Host 탭 = deep link (app-relative URL) 입력 → hostContext["openai/deepLink"] { url } 주입 · 바꾸면 host-context-changed
+file entrypoint   서버 handler 추가 없음. FileInput.resourceUri = 호스트 불투명 URI (파일 경로 아님). 그 URI 의 resources/read · subscribe ·
+                  openai/resources/write 는 ChatGPT 가 가로채 처리한다 (서버에 오지 않는다). mext 서버에 오면 = 일반 자원 없음 오류 그대로
+                  화면발 tools/call 의 _meta["openai/resource"].path (열린 파일 절대 경로, 호스트가 붙임) = 요청 _meta 그대로. 읽는 API = 후속 (§9)
+mext inspect ui   file entrypoint 모의 열기 (Host 탭): 로컬 파일 선택 → FileInput (resourceUri = host-resource://mext-inspect/<n>) 로 같은 호출 경로
+  (file)          (POST /api/call) + ui/notifications/tool-input 같은 인자. hostCapabilities.experimental["openai/resource"] = {} 광고
+                  화면의 그 URI resources/read = inspector 가 응답 (text · blob = _meta["openai/resource"].representation 요청, 없으면 UTF-8 이면 text ·
+                  아니면 blob, content item _meta["openai/resource"] = { etag, writable: true }) · resources/subscribe · unsubscribe = 응답 {} ·
+                  openai/resources/write = 메모리 사본 갱신 (디스크에 쓰지 않는다, ifMatch 불일치 = conflict) + notifications/resources/updated
+                  host-resource:// URI 요청이 실서버로 새면 (중계) = 메시지 기록에 fail 표시. path _meta 주입 없음 (브라우저는 절대 경로를 모른다)
+서버 handler      structured settings 등 서버가 처리해야 하는 OpenAI 확장 = 후속 (§9)
+배포              publish · 제출 · marketplace 등록 = 하지 않는다 (산출물 · 시험까지)
+```
+
+## 8. 기존 도입 프로젝트 호환
+
+```text
+extensions · plugin · features 없음   tools/list · manifest · .mext/ · 설정 검사 = 지금과 같다
+mext build (target 없음)              plugin 설정이 있어도 .mext/targets/ 를 만들지 않는다
+새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
+```
+
+## 9. 후속
+
+```text
+claude target          Agent Plugins 포터블 묶음 + Claude 전용 extensions. 카탈로그 · plugin 설정 · T1 검사를 그대로 쓴다
+structured settings    OpenAI 확장 중 서버 handler 가 필요한 것 (structured settings · extended forms). 사용자 판단 대기 (다음 단계)
+file path _meta        file entrypoint 화면발 호출의 _meta["openai/resource"].path 를 handler 가 읽는 API
+hooks                  com.openai plugin 기능. hooks 플러그인은 공개 디렉터리 대상 아님 (OpenAI 문서)
+```

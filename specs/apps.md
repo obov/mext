@@ -76,7 +76,6 @@ export default defineCommand({
   //   permissions: ["clipboardWrite"],
   //   prefersBorder: true,
   //   domain: "…",                                  // 호스트별 형식 그대로 전달
-  //   entrypoints: ["global"],                       // 사용자가 호스트 UI 에서 직접 여는 화면 (§5.1). 입력 {} 로 부를 수 있어야 한다
   // },
   async execute({ quarter }, ctx) { return ctx.app.sales.byRegion(quarter) },
 })
@@ -103,12 +102,12 @@ csp                선택. 사양 csp 그대로 (connectDomains · resourceDomai
 permissions        선택. camera · microphone · geolocation · clipboardWrite 의 배열 → 자원 _meta.ui.permissions { <이름>: {} }
 prefersBorder      선택. boolean. 없음 = 호스트가 정한다
 domain             선택. 문자열 그대로 (형식은 호스트마다 다르다. mext 는 검사하지 않는다)
-entrypoints        선택. "global" · "thread" 의 배열 (§5.1). 빈 배열 · 중복 · 다른 값 = 빌드 오류. 없음 = 지금 동작
-                   명령어 입력 스키마가 {} 를 받지 못함 (필수 입력) = 빌드 오류
+entrypoints        deprecated 별칭 (§5.1). extensions["com.openai"].entrypoints 와 같은 값 ("global" · "thread" 만, file = extensions 로만). 형식 오류 = INVALID_UI, 빌드 경고 EXTENSION_ALIAS
 csp · permissions · prefersBorder · domain · entrypoints
                    entry 가 있을 때만. entry 없이 쓰면 빌드 오류
 검사 오류 code     INVALID_UI (빌드 오류 · mext dev 로드 오류)
-manifest           commands[].ui = { uri?, entry?, file?, visibility?, csp?, permissions?, prefersBorder?, domain?, entrypoints? } (선택 필드, schemaVersion 1 유지)
+manifest           commands[].ui = { uri?, entry?, file?, visibility?, csp?, permissions?, prefersBorder?, domain? } (선택 필드, schemaVersion 1 유지)
+                   ui.entrypoints 별칭 = commands[].extensions["com.openai"].entrypoints 로 옮겨 싣는다 (specs/extensions.md §2.1)
                    uri · entry (선언 그대로) · file (.mext/ui/ 경로) = entry 가 있을 때만
 검사 시점          형식 = Registry 생성 (mext build · mext dev · mext serve 로드). entry 파일 · 예약 접두 · dispatcher 이름 = 프로젝트 검사 (같은 시점)
                    defineCommand 는 형식 오류에 TypeError 를 던지지 않는다 (빌드 오류로 다른 issue 와 함께 모은다)
@@ -176,8 +175,9 @@ dispatcher        MCP 의 dispatcher 도구 설명 · help (목록 · 대상) �
 ### 5.1 entrypoints (사용자가 직접 여는 화면)
 
 화면은 보통 모델이 도구를 불러야 나타난다. entrypoints 를 선언한 명령어는 사용자가 호스트 UI (사이드바 · 대화의 탭) 에서 직접 연다.
+기능 카탈로그 항목 com.openai/entrypoints (specs/extensions.md §3.3, status proposed). 선언 이름 = OpenAI 문서 그대로.
 근거 = OpenAI MCP extensions (openai/mcp-extensions docs/spec.md "MCP App Entrypoints", `_meta["openai/ui"].entrypoints`, ChatGPT 지원) ·
-MCP Apps draft (ext-apps PR #847, Draft, `_meta.ui.entrypoints`. 같은 객체 목록, 서버는 두 키를 함께 선언할 수 있다).
+MCP Apps draft (ext-apps PR #847, Draft. OpenAI 설계를 가져온 제안, `_meta.ui.entrypoints`).
 
 ```ts
 // commands/todos/list.ts
@@ -185,25 +185,56 @@ export default defineCommand({
   description: "Show my todo list",
   input: z.object({}),                                 // entrypoint = 입력 {} 로 열린다
   readOnly: true,
-  ui: { entry: "./_views/todos.html", entrypoints: ["global"] },
+  ui: "./_views/todos.html",
+  extensions: { "com.openai": { entrypoints: ["global"] } },
   execute: (_input, ctx) => listOf(ctx.app.todos, ctx.principal.id),
 })
 ```
 
+```ts
+// commands/cad/open.ts — 파일 확장자 처리 (ChatGPT Desktop 전용)
+export default defineCommand({
+  description: "Open a CAD file",
+  input: z.object({ file: z.object({ name: z.string(), resourceUri: z.string() }) }),   // FileInput
+  readOnly: true,
+  ui: "./_views/viewer.html",
+  extensions: { "com.openai": { entrypoints: [{ type: "file", extensions: [".stl", ".step"] }] } },
+  execute: ({ file }) => ({ name: file.name }),
+})
+```
+
 ```text
+선언              extensions["com.openai"].entrypoints = "global" · "thread" · { type: "file", extensions: [".<확장자>", …] } 의 배열.
+                  종류마다 1개 (최대 3개, OpenAI 문서 "up to three entrypoints"). 빈 배열 · 같은 종류 두 번 · 다른 값 = 빌드 오류 INVALID_EXTENSION
+                  ui.entry 없음 = 빌드 오류 (열 화면이 없다)
+                  ui.entrypoints = deprecated 별칭 (같은 값, 형식 오류 = INVALID_UI). 빌드 경고 EXTENSION_ALIAS. 둘 다 = INVALID_EXTENSION
 종류              global = 호스트 전역 탐색 (사이드바) 에서 전체 화면으로 연다. thread = 대화 안의 탭으로 연다 (대화마다 다른 인스턴스)
-                  file (파일 확장자 처리) = 범위 밖 (두 문서의 파일 전달 방식이 다르다. MCP File Uploads 확장 안정화 후)
-도구 _meta        _meta.ui.entrypoints = [{ type }] (draft 키) · _meta["openai/ui"] = { entrypoints: [{ type }] } (OpenAI 키). 선언 순서 그대로
-                  entrypoints 없는 명령어 = 두 키 모두 없다 (지금과 바이트 단위로 같다)
-입력              호스트는 {} 로 부른다 (두 문서 모두 서버가 {} 를 받아야 한다). 명령어 입력 스키마가 {} 를 검증 통과하지 못함 = 빌드 오류 INVALID_UI
+                  file = 파일 확장자 처리. 대화에 나온 그 확장자 파일을 기본 뷰어 대신 이 화면으로 연다. ChatGPT Desktop 전용 (Web · iOS · Android 미지원)
+                  근거 = OpenAI 문서 "File Extension Entrypoint" 만 (MCP Apps draft 에 없다)
+file 선언         extensions = 비어 있지 않은 배열. 값마다 HTML accept 의 확장자 형식: "." 시작 · 공백 · 쉼표 · / · \ 없음 (예 ".stl").
+                  대소문자만 다른 중복 포함 중복 = INVALID_EXTENSION (accept 비교는 대소문자 무시). 값은 적은 그대로 출력
+도구 _meta        _meta["openai/ui"] = { entrypoints: [{ type } · { type: "file", extensions }] } (OpenAI 키). 선언 순서 그대로. 조건 = 클라이언트가 MCP Apps 지원 (§7 판정)
+                  _meta.ui.entrypoints (draft 키) = 출력하지 않는다 (사양 아님 · 읽는 호스트 미확인)
+                  entrypoints 없는 명령어 = openai/ui 없다
+표준 승격         PR #847 이 사양에 들어가면 descriptor emit 에 "mcp" 규칙 (_meta.ui.entrypoints) 을 더하고 ui.entrypoints 를
+                  deprecated 아닌 별칭으로 바꾼다 (specs/extensions.md §3.4). 명령어 파일 수정 없음. OpenAI 키는 ChatGPT 가 표준 키를 읽을 때까지 유지
+입력              global · thread = 호스트는 {} 로 부른다 (두 문서 모두 서버가 {} 를 받아야 한다). 명령어 입력 스키마가 {} 를 검증 통과하지 못함 = 빌드 오류
                   판정 = 등록 시 입력 Zod 스키마 safeParse({}) (기본값 · optional 만 있는 입력 = 통과)
+                  file = 호스트는 FileInput { file: { name, resourceUri } } 로 부르고 화면에도 같은 인자를 ui/notifications/tool-input 으로 준다
+                  판정 = safeParse({ file: { name: "example<첫 확장자>", resourceUri: "host-resource://example" } }) 통과 + 결과에 file.name ·
+                  file.resourceUri 가 그대로 남음. 실패 · file 을 버리는 입력 (z.object({}) 등) = 빌드 오류 INVALID_EXTENSION
+                  (경고가 아닌 이유: 호스트가 늘 이 모양으로 부르므로 불일치 = 열 때마다 INVALID_ARGUMENT, {} 규칙과 같은 판단)
+                  file 과 global · thread 를 함께 = 두 판정 모두 (file 을 optional 로)
+file 자원         FileInput.resourceUri = 호스트 불투명 URI (파일 경로 아님). 그 URI 의 resources/read · subscribe · openai/resources/write 는
+                  ChatGPT 가 가로채 처리한다 → 서버 handler 추가 없음 (specs/extensions.md §7). 화면 코드가 호스트에 직접 요청한다
 호출              entrypoint 로 연 호출도 tools/call 하나 = invoke (expose · scopes · authorize · 승인 · 감사 그대로). 서버는 entrypoint 호출을 구분하지 못한다
                   OpenAI 문서: entrypoint 로 열 때 visibility 는 무시된다 (모델 · 화면 경로를 거치지 않는다). draft 는 정하지 않았다
                   → visibility 는 여기서도 보안 경계가 아니다 (§6). 사용자가 직접 연 호출에도 authorize 가 그대로 적용된다
 권장              변경 없는 명령어 (readOnly). draft = 여는 호출은 아무것도 바꾸지 않는 것이 좋다 (SHOULD NOT change)
                   visibility 에 model 유지. draft = 모델을 통해 여는 호스트는 model 없는 도구를 열 수 없다
-mext inspect app  _meta.ui.entrypoints · _meta["openai/ui"].entrypoints 형식 (객체 배열 · type 문자열), 모르는 type, 두 키 불일치,
-                  resourceUri 없음, inputSchema 필수 입력, readOnlyHint 아님 · visibility 에 model 없음 = 경고 (§10.7)
+mext inspect app  _meta["openai/ui"].entrypoints · _meta.ui.entrypoints (draft 키. 다른 서버 점검용으로 읽기 유지, 행에 "(draft key)") 형식
+                  (객체 배열 · type 문자열), 모르는 type, 두 키 불일치, resourceUri 없음, inputSchema 필수 입력 (global · thread), readOnlyHint 아님 ·
+                  visibility 에 model 없음 · file 의 extensions 형식 · inputSchema 에 file { name, resourceUri } 없음 = 경고 (§10.7)
 ```
 
 ## 6. visibility 와 expose
@@ -240,7 +271,7 @@ app 표면          없다. 화면의 호출은 서버에 모델의 호출과 �
 
 ```text
 미지원 처리       화면 전용 도구가 모델 목록에 섞이지 않게 뺀다 (visibility 를 모르는 클라이언트는 그대로 모델에게 보인다)
-                  도구 _meta["openai/ui"] (entrypoints, §5.1) 도 _meta.ui 와 함께 뺀다: 화면 (resourceUri) 없이 열 수 없는 선언이라 MCP Apps 의 일부로 본다.
+                  도구 _meta["openai/ui"] (entrypoints, §5.1) 도 _meta.ui 와 함께 뺀다: 기능 requires = io.modelcontextprotocol/ui (specs/extensions.md §4).
                   ChatGPT 는 io.modelcontextprotocol/ui 확장을 선언하므로 (§11 실측) 지원 판정 = 두 키를 받는다
                   execute · split 에 더한 ui 명령어 도구 (§5) 도 목록에서 뺀다 (화면 없이는 dispatcher 와 겹치는 도구). 이름으로 부르면 실행
                   판정 시점 = tools/list 요청마다 (2025 stdio = initialize 이후 연결 동안 같다)

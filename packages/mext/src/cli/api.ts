@@ -78,7 +78,7 @@ interface Project {
 /** bumped = bump 다시 실행: 앞선 bump 가 만든 current 폴더 (설정 변경 전) 는 문제로 보지 않는다 */
 async function loadProject(cwd: string, bumped = false): Promise<Project> {
   const config = await loadConfig(cwd)
-  const registry = await loadRegistry(resolveCommandsDir(cwd, config))
+  const registry = await loadRegistry(resolveCommandsDir(cwd, config), config)
   const api = resolveApi(config.api)
   const snapshots = resolve(cwd, api?.versionsDir ?? "versions", SNAPSHOT_DIR)
   if (!api) return { cwd, config, registry, api, snapshots, routes: [], versionFiles: [], issues: [] }

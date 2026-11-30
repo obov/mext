@@ -1,6 +1,7 @@
 import { statSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
+import type { FeatureMetaEntry } from "./features.ts"
 import { filterRegistry, type RegisteredCommand, type Registry } from "./registry.ts"
 import { resourceEntries } from "./resource.ts"
 
@@ -23,7 +24,7 @@ export type UiVisibility = (typeof UI_VISIBILITY)[number]
 export const UI_ENTRYPOINTS = ["global", "thread"] as const
 export type UiEntrypoint = (typeof UI_ENTRYPOINTS)[number]
 
-/** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints, specs/apps.md §5.1) */
+/** OpenAI MCP extensions 의 도구 _meta 키 (entrypoints 출력 = 기능 com.openai/entrypoints, specs/apps.md §5.1) */
 export const OPENAI_UI_META_KEY = "openai/ui"
 
 export const UI_PERMISSIONS = ["camera", "microphone", "geolocation", "clipboardWrite"] as const
@@ -47,27 +48,35 @@ export interface CommandUi {
   prefersBorder?: boolean
   /** 호스트별 형식 그대로 */
   domain?: string
-  /** 사용자가 직접 여는 화면 (specs/apps.md §5.1). 입력 {} 로 부를 수 있어야 한다 */
+  /**
+   * @deprecated extensions: { "com.openai": { entrypoints } } (specs/apps.md §5.1). 같은 값 · 같은 출력 + 빌드 경고 EXTENSION_ALIAS.
+   * 정규형 (RegisteredCommand.ui) 에는 남지 않는다 (extensions 로 옮긴다)
+   */
   entrypoints?: readonly UiEntrypoint[]
 }
 
 const UI_KEYS = ["entry", "visibility", "csp", "permissions", "prefersBorder", "domain", "entrypoints"] as const
-/** entry 가 있어야 쓸 수 있는 키 (자원 _meta.ui · 화면을 여는 entrypoints) */
-const RESOURCE_KEYS = ["csp", "permissions", "prefersBorder", "domain", "entrypoints"] as const
+/** 자원 _meta.ui 키 (entry 가 있어야 쓸 수 있다) */
+const RESOURCE_KEYS = ["csp", "permissions", "prefersBorder", "domain"] as const
+/** entry 가 있어야 쓸 수 있는 키 = 자원 키 + 화면을 여는 entrypoints */
+const ENTRY_KEYS = [...RESOURCE_KEYS, "entrypoints"] as const
 
 /** scheme://host[:port]. host = 이름 · IPv4. resourceDomains 만 *. 서브도메인 와일드카드 */
 const ORIGIN = /^(https?|wss?):\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?$/
 const WILDCARD_ORIGIN = /^(https?|wss?):\/\/\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[0-9]{1,5})?$/
 
-/** ui 형식 문제 (빈 배열 = 없음). Registry 생성이 INVALID_UI 로 모은다 */
-export function uiProblems(value: unknown): string[] {
+/**
+ * ui 형식 문제 (빈 배열 = 없음). Registry 생성이 INVALID_UI 로 모은다.
+ * aliasKeys = 기능 별칭 키 (ui.<키>, specs/extensions.md §2.1). 형식은 그 기능이 검사한다
+ */
+export function uiProblems(value: unknown, aliasKeys: readonly string[] = []): string[] {
   if (typeof value === "string") return entryProblems(value)
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return ['ui must be an entry path ("./view.html") or an object ({ entry, visibility, csp, permissions, prefersBorder, domain, entrypoints })']
   }
   const u = value as Record<string, unknown>
   const problems: string[] = []
-  const unknown = Object.keys(u).filter((k) => !(UI_KEYS as readonly string[]).includes(k))
+  const unknown = Object.keys(u).filter((k) => !(UI_KEYS as readonly string[]).includes(k) && !aliasKeys.includes(k))
   if (unknown.length > 0) problems.push(`unknown ui key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
   if (u.entry === undefined && u.visibility === undefined) problems.push("ui needs entry or visibility")
   if (u.entry !== undefined) problems.push(...entryProblems(u.entry))
@@ -98,7 +107,7 @@ export function uiProblems(value: unknown): string[] {
     }
   }
   if (u.entry === undefined) {
-    const without = RESOURCE_KEYS.filter((k) => u[k] !== undefined)
+    const without = ENTRY_KEYS.filter((k) => u[k] !== undefined)
     if (without.length > 0) problems.push(`ui.${without.join(" · ui.")} need${without.length === 1 ? "s" : ""} ui.entry (they describe the view resource)`)
   }
   return problems
@@ -136,7 +145,7 @@ export function cspProblems(csp: unknown): string[] {
   return problems
 }
 
-/** 형식 검사를 통과한 ui 의 정규형 (얼린 사본, 키 순서 고정) */
+/** 형식 검사를 통과한 ui 의 정규형 (얼린 사본, 키 순서 고정). entrypoints (별칭) = 기능 선언으로 옮겨 남기지 않는다 */
 export function normalizeUi(value: string | CommandUi): Readonly<CommandUi> {
   if (typeof value === "string") return Object.freeze({ entry: value })
   const csp = value.csp
@@ -151,7 +160,6 @@ export function normalizeUi(value: string | CommandUi): Readonly<CommandUi> {
     ...(value.permissions !== undefined ? { permissions: Object.freeze([...value.permissions]) } : {}),
     ...(value.prefersBorder !== undefined ? { prefersBorder: value.prefersBorder } : {}),
     ...(value.domain !== undefined ? { domain: value.domain } : {}),
-    ...(value.entrypoints !== undefined ? { entrypoints: Object.freeze([...value.entrypoints]) } : {}),
   })
 }
 
@@ -215,6 +223,8 @@ export interface UiResourceEntry {
   description: string
   /** _meta.ui (csp · permissions · prefersBorder · domain 중 적은 것). 없음 = _meta 없음 */
   meta?: Record<string, unknown>
+  /** 기능 출력 (on uiResource, specs/extensions.md §4). read 응답 content item 에만 병합 (목록 항목에는 없다) */
+  featureMeta?: readonly FeatureMetaEntry[]
 }
 
 /** 자원 _meta.ui 값 (적은 것만, 키 순서 고정). permissions = 사양 모양 { <이름>: {} }. 없음 = undefined */
@@ -231,7 +241,14 @@ export function uiResourceEntries(registry: Registry, serverName: string | undef
     .filter((c) => c.ui!.entry !== undefined)
     .map((c) => {
       const meta = uiResourceMeta(c.ui!)
-      return { uri: uiUri(serverName, c.id), id: c.id, description: c.command.description, ...(meta ? { meta } : {}) }
+      const featureMeta = (c.featureMeta ?? []).filter((e) => e.on === "uiResource")
+      return {
+        uri: uiUri(serverName, c.id),
+        id: c.id,
+        description: c.command.description,
+        ...(meta ? { meta } : {}),
+        ...(featureMeta.length > 0 ? { featureMeta } : {}),
+      }
     })
     .sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0))
 }
@@ -245,28 +262,12 @@ export function uiCommands(registry: Registry): RegisteredCommand[] {
   return [...registry.commands.values()].filter((c) => c.ui !== undefined)
 }
 
-/** 도구 _meta.ui (specs/apps.md §5): resourceUri = entry 가 있을 때, visibility = 적었을 때, entrypoints = 적었을 때 (§5.1) */
+/** 도구 _meta.ui (specs/apps.md §5): resourceUri = entry 가 있을 때, visibility = 적었을 때. 기능 출력은 mergeFeatureMeta 가 더한다 */
 export function uiToolMeta(ui: Readonly<CommandUi>, serverName: string | undefined, id: string): Record<string, unknown> {
   return {
     ...(ui.entry !== undefined ? { resourceUri: uiUri(serverName, id) } : {}),
     ...(ui.visibility !== undefined ? { visibility: [...ui.visibility] } : {}),
-    ...(ui.entrypoints !== undefined ? { entrypoints: entrypointObjects(ui.entrypoints) } : {}),
   }
-}
-
-/**
- * 도구 _meta 의 ui 키들 (specs/apps.md §5 · §5.1): ui = _meta.ui, openai/ui = { entrypoints } (entrypoints 를 적었을 때만).
- * 두 entrypoints = 같은 값 (선언 순서)
- */
-export function uiToolMetaKeys(ui: Readonly<CommandUi>, serverName: string | undefined, id: string): Record<string, unknown> {
-  return {
-    ui: uiToolMeta(ui, serverName, id),
-    ...(ui.entrypoints !== undefined ? { [OPENAI_UI_META_KEY]: { entrypoints: entrypointObjects(ui.entrypoints) } } : {}),
-  }
-}
-
-function entrypointObjects(entrypoints: readonly UiEntrypoint[]): { type: UiEntrypoint }[] {
-  return entrypoints.map((type) => ({ type }))
 }
 
 /** 화면 전용 명령어를 뺀 보기 (MCP help · dispatcher 설명, specs/apps.md §5). 없으면 registry 그대로 */

@@ -49,6 +49,11 @@ export const SUBCOMMANDS: CliSubcommand[] = [
     summary: "Inspect a server: commands, calls as caller profiles, scenarios (mext inspect --help)",
     run: async (argv, io) => (await import("./inspect.ts")).inspectCommand(argv, io),
   },
+  {
+    name: "test",
+    summary: "Test a client plugin bundle against a server: artifacts, checks, mock host, codex (mext test --target openai)",
+    run: async (argv, io) => (await import("./test.ts")).testCommand(argv, io),
+  },
 ]
 
 /**

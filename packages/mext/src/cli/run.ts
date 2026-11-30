@@ -63,7 +63,7 @@ export function projectSource(cwd: string): LocalRunSource {
       const instrumentation = await loadProjectInstrumentation(cwd)
       const config = await loadConfig(cwd)
       setFormatter(await loadCliErrorFormatter(cwd, config))
-      const registry = await loadRegistry(resolveCommandsDir(cwd, config))
+      const registry = await loadRegistry(resolveCommandsDir(cwd, config), config)
       assertCliConvertible(registry)
       return { instrumentation, config, registry }
     },

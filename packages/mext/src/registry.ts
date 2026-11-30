@@ -4,6 +4,8 @@ import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment, parentNamespace, RESERVED_ROOT_SEGMENTS } from "./ids.ts"
 import type { PromptSet } from "./prompt.ts"
 import type { ResourceSet } from "./resource.ts"
+import { featureCatalog } from "./catalog.ts"
+import { commandFeatures, type CommandFeatures, type ExtensionValues, type Feature, type FeatureMetaEntry } from "./features.ts"
 import { normalizeUi, uiProblems, type CommandUi, type UiViews } from "./ui.ts"
 
 export type JsonSchema = Record<string, unknown>
@@ -25,6 +27,8 @@ export interface RegistryNamespaceInput {
 export interface RegistryInput {
   commands: readonly RegistryCommandInput[]
   namespaces?: readonly RegistryNamespaceInput[]
+  /** 프로젝트 기능 (mext.config.ts features, specs/extensions.md §2.3). 내장 기능과 함께 카탈로그 */
+  features?: readonly Feature[]
 }
 
 export interface RegisteredCommand {
@@ -46,6 +50,12 @@ export interface RegisteredCommand {
   outputSchema: JsonSchema | undefined
   /** MCP Apps 화면 (specs/apps.md §3). 형식 검사를 통과한 정규형. 없음 = ui 없는 명령어 */
   ui?: Readonly<CommandUi>
+  /** 확장 기능 선언 정규형 (specs/extensions.md §2.1). 없음 = 선언 없음 */
+  extensions?: ExtensionValues
+  /** 기능의 도구 _meta 출력 (specs/extensions.md §4). 없음 = 출력 없음 */
+  featureMeta?: readonly FeatureMetaEntry[]
+  /** 쓰인 deprecated 별칭 [경로, 기능 id] (EXTENSION_ALIAS 경고). 소스 Registry 만 */
+  deprecatedAliases?: readonly [string, string][]
 }
 
 export interface NamespaceInfo {
@@ -89,6 +99,9 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
   const issues: BuildIssue[] = []
   const accepted: RegistryCommandInput[] = []
   const seen = new Map<string, RegistryCommandInput>()
+  const catalog = featureCatalog(input.features)
+  const featuresOf = new Map<string, CommandFeatures>()
+  const aliasKeys = [...catalog.values()].flatMap((f) => (f.aliases ?? []).map((a) => a.path.slice("ui.".length)))
 
   for (const entry of input.commands) {
     const where = { id: entry.id, file: entry.file }
@@ -112,13 +125,20 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
       continue
     }
     if (entry.command.ui !== undefined) {
-      const problems = uiProblems(entry.command.ui)
-      if (problems.length === 0) problems.push(...entrypointInputProblems(entry.command))
+      const problems = uiProblems(entry.command.ui, aliasKeys)
       if (problems.length > 0) {
         for (const message of problems) issues.push({ code: "INVALID_UI", message, ...where })
         continue
       }
     }
+    // 확장 기능 (specs/extensions.md §2.1 · §4): 선언 검사 · 별칭 · validate · 도구 _meta 출력
+    const ui = entry.command.ui !== undefined ? normalizeUi(entry.command.ui) : undefined
+    const { problems, features } = commandFeatures({ id: entry.id, command: entry.command, ...(ui ? { ui } : {}) }, catalog)
+    if (problems.length > 0) {
+      for (const message of problems) issues.push({ code: "INVALID_EXTENSION", message, ...where })
+      continue
+    }
+    featuresOf.set(entry.id, features)
     seen.set(entry.id, entry)
     accepted.push(entry)
   }
@@ -180,6 +200,7 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
       inputSchema,
       outputSchema,
       ...(entry.command.ui !== undefined ? { ui: normalizeUi(entry.command.ui) } : {}),
+      ...featuresOf.get(entry.id),
     })
   }
 
@@ -199,6 +220,9 @@ export interface LazyCommandInput {
   outputSchema?: JsonSchema
   /** MCP Apps 화면 (manifest commands[].ui 에서) */
   ui?: Readonly<CommandUi>
+  /** 확장 기능 선언 · 도구 _meta 출력 (manifest commands[].extensions · featureMeta, 빌드 때 계산) */
+  extensions?: ExtensionValues
+  featureMeta?: readonly FeatureMetaEntry[]
   /** 실행 시 1회 호출 (결과 캐시, 실패는 다음 호출에서 재시도) */
   load: () => Promise<Command>
 }
@@ -224,6 +248,8 @@ export function createLazyRegistry(input: {
       inputSchema: entry.inputSchema,
       outputSchema: entry.outputSchema,
       ...(entry.ui !== undefined ? { ui: entry.ui } : {}),
+      ...(entry.extensions !== undefined ? { extensions: entry.extensions } : {}),
+      ...(entry.featureMeta !== undefined ? { featureMeta: entry.featureMeta } : {}),
       load: () =>
         (pending ??= load().catch((error: unknown) => {
           pending = undefined
@@ -295,14 +321,4 @@ function compareIds(a: string, b: string): number {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/** entrypoints (specs/apps.md §5.1) 명령어 = 호스트가 입력 {} 로 부른다. 입력 스키마가 {} 를 받지 못하면 문제 1개 */
-function entrypointInputProblems(command: Command): string[] {
-  const ui = command.ui
-  if (typeof ui !== "object" || ui.entrypoints === undefined) return []
-  const parsed = command.input.safeParse({})
-  if (parsed.success) return []
-  const required = parsed.error.issues.map((i) => i.path.join(".")).filter(Boolean)
-  return [`ui.entrypoints: hosts open the view with input {}, but the input requires ${required.length > 0 ? required.join(", ") : "a value"} (make it optional or give it a default)`]
 }
