@@ -16,6 +16,7 @@ export type {
   TaskOptions,
   UrlRequest,
 } from "./command.ts"
+export type { Icon } from "./icons.ts"
 export { audio, image, isContent, isContentResult, resourceLink, splitResult, withContent } from "./content.ts"
 export type {
   AudioContent,

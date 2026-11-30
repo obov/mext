@@ -7,6 +7,8 @@ import type { ResourceSet } from "./resource.ts"
 import { featureCatalog } from "./catalog.ts"
 import { commandFeatures, type CommandFeatures, type ExtensionValues, type Feature, type FeatureMetaEntry } from "./features.ts"
 import { normalizeUi, uiProblems, type CommandUi, type UiViews } from "./ui.ts"
+import { inlineIcons, type Icon } from "./icons.ts"
+import { dirname, join } from "node:path"
 
 export type JsonSchema = Record<string, unknown>
 
@@ -29,6 +31,8 @@ export interface RegistryInput {
   namespaces?: readonly RegistryNamespaceInput[]
   /** 프로젝트 기능 (mext.config.ts features, specs/extensions.md §2.3). 내장 기능과 함께 카탈로그 */
   features?: readonly Feature[]
+  /** commands/ 절대 경로. 명령어 icons 의 상대 경로 기준 (file 의 폴더). 없음 = 상대 경로 icons = INVALID_ICON */
+  root?: string
 }
 
 export interface RegisteredCommand {
@@ -56,6 +60,8 @@ export interface RegisteredCommand {
   featureMeta?: readonly FeatureMetaEntry[]
   /** 쓰인 deprecated 별칭 [경로, 기능 id] (EXTENSION_ALIAS 경고). 소스 Registry 만 */
   deprecatedAliases?: readonly [string, string][]
+  /** 도구 icons (상대 경로 = 인라인 data: URI, spec §4 아이콘). 없음 = 선언 없음 */
+  icons?: readonly Icon[]
 }
 
 export interface NamespaceInfo {
@@ -101,6 +107,7 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
   const seen = new Map<string, RegistryCommandInput>()
   const catalog = featureCatalog(input.features)
   const featuresOf = new Map<string, CommandFeatures>()
+  const iconsOf = new Map<string, readonly Icon[]>()
   const aliasKeys = [...catalog.values()].flatMap((f) => (f.aliases ?? []).map((a) => a.path.slice("ui.".length)))
 
   for (const entry of input.commands) {
@@ -137,6 +144,16 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
     if (problems.length > 0) {
       for (const message of problems) issues.push({ code: "INVALID_EXTENSION", message, ...where })
       continue
+    }
+    // 아이콘 (spec §4): 상대 경로 = 명령어 파일 폴더 기준으로 읽어 인라인
+    if (entry.command.icons !== undefined) {
+      const base = input.root !== undefined && entry.file !== undefined ? dirname(join(input.root, entry.file)) : undefined
+      const inlined = inlineIcons(entry.command.icons, base, "icons")
+      if (inlined.problems.length > 0) {
+        for (const message of inlined.problems) issues.push({ code: "INVALID_ICON", message, ...where })
+        continue
+      }
+      iconsOf.set(entry.id, Object.freeze(inlined.icons))
     }
     featuresOf.set(entry.id, features)
     seen.set(entry.id, entry)
@@ -201,6 +218,7 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
       outputSchema,
       ...(entry.command.ui !== undefined ? { ui: normalizeUi(entry.command.ui) } : {}),
       ...featuresOf.get(entry.id),
+      ...(iconsOf.has(entry.id) ? { icons: iconsOf.get(entry.id)! } : {}),
     })
   }
 
@@ -223,6 +241,8 @@ export interface LazyCommandInput {
   /** 확장 기능 선언 · 도구 _meta 출력 (manifest commands[].extensions · featureMeta, 빌드 때 계산) */
   extensions?: ExtensionValues
   featureMeta?: readonly FeatureMetaEntry[]
+  /** 도구 icons (manifest commands[].icons, 인라인 값) */
+  icons?: readonly Icon[]
   /** 실행 시 1회 호출 (결과 캐시, 실패는 다음 호출에서 재시도) */
   load: () => Promise<Command>
 }
@@ -250,6 +270,7 @@ export function createLazyRegistry(input: {
       ...(entry.ui !== undefined ? { ui: entry.ui } : {}),
       ...(entry.extensions !== undefined ? { extensions: entry.extensions } : {}),
       ...(entry.featureMeta !== undefined ? { featureMeta: entry.featureMeta } : {}),
+      ...(entry.icons !== undefined ? { icons: entry.icons } : {}),
       load: () =>
         (pending ??= load().catch((error: unknown) => {
           pending = undefined

@@ -20,6 +20,7 @@ import {
   type RequestStateSigner,
 } from "./mrtr.ts"
 import type { CreateTaskResult } from "./tasks.ts"
+import type { Icon } from "../icons.ts"
 
 /**
  * MCP 어댑터의 transport 무관 부분: dispatcher 도구 정의 · tools/call 실행 · help · 오류 → 결과 변환.
@@ -65,6 +66,10 @@ export interface DispatcherTool {
   added?: true
   /** 확장 기능의 _meta 출력 (specs/extensions.md §4). requires 를 채우지 못한 클라이언트의 tools/list 에서 그 키만 뺀다 */
   featureMeta?: readonly FeatureMetaEntry[]
+  /** command 노출: 도구 title (명령어 title, 없으면 ID = annotations.title 과 같은 값). dispatcher = annotations.title */
+  title?: string
+  /** command 노출: 도구 icons (명령어 icons, 인라인 값. spec §4 아이콘) */
+  icons?: readonly Icon[]
 }
 
 export interface DispatcherToolOptions {
@@ -153,20 +158,24 @@ function commandTool(entry: RegisteredCommand, options: DispatcherToolOptions): 
   const { id, description: _d, inputSchema: _i, outputSchema: _o, file: _f, ...meta } = describeCommand(entry)
   const c = entry.command
   const toolMeta = toolFeatureMeta(entry.featureMeta)
+  // 사람이 읽는 이름 (spec §4 title). 없음 = ID. ChatGPT entrypoint 제목 = title → annotations.title → name
+  const title = c.title ?? id
   const tool: DispatcherTool = {
     name: id,
+    title,
     // deprecated = 설명 앞에 "Deprecated: use <replacement>." (specs/http.md §6.2)
     description: withDeprecation(c.description, c.deprecated),
     inputSchema: entry.inputSchema,
     annotations: c.readOnly
-      ? { title: id, readOnlyHint: true, destructiveHint: false }
-      : { title: id, readOnlyHint: false, destructiveHint: c.destructive },
+      ? { title, readOnlyHint: true, destructiveHint: false }
+      : { title, readOnlyHint: false, destructiveHint: c.destructive },
     readOnly: false,
     command: id,
     // 확장 기능 출력 = 최상위 키별 병합 (specs/extensions.md §4)
     _meta: mergeFeatureMeta({ [COMMAND_META_KEY]: meta, ...(entry.ui !== undefined ? { ui: uiToolMeta(entry.ui, options.serverName, id) } : {}) }, toolMeta),
   }
   if (toolMeta !== undefined) tool.featureMeta = toolMeta
+  if (entry.icons !== undefined) tool.icons = entry.icons
   if (entry.outputSchema !== undefined) tool.outputSchema = entry.outputSchema
   if (isAppOnly(entry.ui)) tool.appOnly = true
   return tool

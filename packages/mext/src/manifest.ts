@@ -10,12 +10,15 @@ import type { ManifestResource } from "./resource.ts"
 import type { RouteAuth, RouteMethod } from "./route.ts"
 import { loadRegistry } from "./scan.ts"
 import type { CommandUi } from "./ui.ts"
+import type { Icon } from "./icons.ts"
 
 export const MANIFEST_SCHEMA_VERSION = 1
 
 export interface ManifestCommand {
   id: string
   description: string
+  /** 사람이 읽는 이름 (defineCommand title). 없음 = 명령어 ID. manifestHash 에 넣지 않는다 */
+  title?: string
   /** 별칭 전체 ID */
   aliases: string[]
   /** commands/ 기준 상대 경로 (posix) */
@@ -60,6 +63,7 @@ export function describeCommand(entry: RegisteredCommand): ManifestCommand {
   const out: ManifestCommand = {
     id: entry.id,
     description: c.description,
+    ...(c.title !== undefined ? { title: c.title } : {}),
     aliases: [...entry.aliases],
     readOnly: c.readOnly,
     destructive: c.destructive,
@@ -115,6 +119,8 @@ export interface BuildManifestCommand extends ManifestCommand {
   extensions?: ExtensionValues
   /** 기능의 도구 _meta 출력 (specs/extensions.md §4). mext start 는 features 를 읽지 않고 이 값을 쓴다 */
   featureMeta?: FeatureMetaEntry[]
+  /** 도구 icons (상대 경로 = 인라인 data: URI, spec §4 아이콘). help · 고객 CLI 내장 manifest 에는 싣지 않는다 */
+  icons?: Icon[]
 }
 
 /** .mext/manifest.json 의 commands[].ui. entry 가 있으면 uri (UI 자원) · entry (명령어 파일 기준 원래 경로) · file (번들 HTML) */
@@ -173,6 +179,8 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   versions?: BuildManifestVersionFile[]
   /** 배포 식별 (루트 메타, specs/http.md §9). meta 설정이 있을 때만. buildId 계산에 넣지 않는다 */
   release?: ManifestRelease
+  /** mext.config.ts mcp.icons (인라인 값, spec §6). mext start 는 번들 설정의 상대 경로 대신 이 값을 쓴다 */
+  mcpIcons?: Icon[]
 }
 
 /** .mext/manifest.json 의 변환 파일. 모듈은 그 버전 · 명령어를 처음 부를 때 import */

@@ -143,8 +143,6 @@ aliases                선택. 별칭
 
 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
 
-미구현: title · icons (명령어) · mcp.icons (서버)
-
 아이콘 (명령어 icons · mext.config.ts mcp.icons 공통)
 
 ```ts

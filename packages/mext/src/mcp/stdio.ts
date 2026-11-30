@@ -24,6 +24,8 @@ export interface McpStdioOptions {
   instructions?: string
   /** 서버 capabilities 에 병합 (experimental) */
   capabilities?: McpCapabilities
+  /** serverInfo.icons (인라인 값) */
+  icons?: McpCoreOptions["icons"]
   /**
    * 연결 하나에 1회 (2025 = notifications/initialized 후, 2026-07-28 = 연결 직후).
    * conn.notify = 요청과 무관한 서버 발신 알림. 반환 함수 = 연결 종료 시 cleanup. 예외 = onerror
@@ -85,6 +87,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.name ? { name: options.name } : {}),
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.icons ? { icons: options.icons } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),

@@ -142,7 +142,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   if (options.target !== undefined) assertTarget(options.target, config.plugin)
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
-  const { registry, issues: registryIssues } = collectRegistry({ ...scanned, ...(config.features ? { features: config.features } : {}) })
+  const { registry, issues: registryIssues } = collectRegistry({ ...scanned, root: commandsDir, ...(config.features ? { features: config.features } : {}) })
   const routesDir = resolveRoutesDir(cwd, config)
   const routes = await collectRoutes(routesDir)
   const resourcesDir = resolveResourcesDir(cwd, config)
@@ -322,6 +322,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
           : {}),
         ...(registered?.extensions !== undefined ? { extensions: structuredClone(registered.extensions) } : {}),
         ...(registered?.featureMeta !== undefined ? { featureMeta: structuredClone([...registered.featureMeta]) } : {}),
+        ...(registered?.icons !== undefined ? { icons: structuredClone([...registered.icons]) } : {}),
       }
     }),
     ...(resourceList.length > 0
@@ -353,6 +354,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(api ? { api: manifestApi(api) } : {}),
     // 루트 메타 (specs/http.md §9). buildId 계산 뒤 (같은 코드 = 같은 buildId)
     ...(config.meta === "public" || config.meta === "auth" ? { release: buildRelease(cwd, options.env ?? process.env) } : {}),
+    // mcp.icons = loadConfig 가 인라인한 값 (spec §4 아이콘). mext start 는 번들 설정의 상대 경로 대신 이 값
+    ...(config.mcp?.icons !== undefined ? { mcpIcons: structuredClone([...config.mcp.icons]) } : {}),
     ...(versionScan && versionScan.entries.length > 0
       ? {
           versions: versionScan.entries.map((f) => ({

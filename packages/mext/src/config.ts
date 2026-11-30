@@ -10,6 +10,7 @@ import { pluginConfigProblem, type PluginConfig } from "./plugin.ts"
 import type { MextApp } from "./command.ts"
 import { apiConfigProblem, metaProblem, type ApiConfig, type MetaAccess } from "./http/config.ts"
 import { isSegment } from "./ids.ts"
+import { iconsProblem, inlineIcons, type Icon } from "./icons.ts"
 import type { TypesConfig } from "./typegen.ts"
 import type { Transport } from "./instrumentation.ts"
 import { allowedHostProblem, type AllowedHosts, type AllowedOrigins } from "./mcp/host.ts"
@@ -123,6 +124,8 @@ export interface McpConfig {
   name?: string
   /** initialize · server/discover 결과 instructions */
   instructions?: string
+  /** serverInfo.icons (MCP Icon, spec §4 아이콘). 상대 경로 = 프로젝트 루트 기준, loadConfig 가 data: URI 로 인라인 */
+  icons?: readonly Icon[]
   /** 서버 capabilities 에 병합. experimental 만 (예: { experimental: { "claude/channel": {} } }) */
   capabilities?: McpCapabilities
   /**
@@ -190,7 +193,7 @@ const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClos
 export const SECRET_MIN_BYTES = 32
 /** secret 환경변수 */
 export const SECRET_ENV = "MEXT_SECRET"
-const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "onConnect", "stdioEra"]
+const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "icons", "onConnect", "stdioEra"]
 const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest", "errors", "local"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
 export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
@@ -207,7 +210,12 @@ export async function loadConfig(cwd: string = process.cwd()): Promise<MextConfi
   const file = join(resolve(cwd), CONFIG_FILE)
   if (!existsSync(file)) return {}
   const mod = (await import(pathToFileURL(file).href)) as { default?: unknown }
-  return validateConfig(mod.default)
+  const config = validateConfig(mod.default)
+  if (config.mcp?.icons === undefined) return config
+  // mcp.icons 상대 경로 = 프로젝트 루트 기준 인라인 (spec §4 아이콘). 파일 없음 · 상한 = 설정 오류
+  const { icons, problems } = inlineIcons(config.mcp.icons, resolve(cwd), "mcp.icons")
+  if (problems.length > 0) throw new TypeError(`${CONFIG_FILE}: ${problems[0]}`)
+  return { ...config, mcp: { ...config.mcp, icons } }
 }
 
 /** commands/ 절대 경로 */
@@ -259,13 +267,14 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
 export function mcpDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
-): { name?: string; instructions?: string; capabilities?: McpCapabilities; requestStateKey?: string; state?: MextState; audit?: AuditConfig; approval?: ApprovalConfig } {
+): { name?: string; instructions?: string; capabilities?: McpCapabilities; icons?: readonly Icon[]; requestStateKey?: string; state?: MextState; audit?: AuditConfig; approval?: ApprovalConfig } {
   const mcp = config.mcp
   const secret = resolveSecret(config, env)
   return {
     ...(mcp?.name !== undefined ? { name: mcp.name } : {}),
     ...(mcp?.instructions !== undefined ? { instructions: mcp.instructions } : {}),
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
+    ...(mcp?.icons !== undefined ? { icons: mcp.icons } : {}),
     ...(secret !== undefined ? { requestStateKey: secret } : {}),
     ...(config.state !== undefined ? { state: config.state } : {}),
     ...(config.audit !== undefined ? { audit: config.audit } : {}),
@@ -459,6 +468,10 @@ function validateMcp(value: unknown, fail: (message: string) => never): void {
   if (unknown.length > 0) fail(`unknown mcp key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
   if (mcp.name !== undefined && (typeof mcp.name !== "string" || mcp.name.trim() === "")) fail("mcp.name must be a non-empty string")
   if (mcp.instructions !== undefined && typeof mcp.instructions !== "string") fail("mcp.instructions must be a string")
+  if (mcp.icons !== undefined) {
+    const problem = iconsProblem(mcp.icons, "mcp.icons")
+    if (problem !== undefined) fail(problem)
+  }
   if (mcp.onConnect !== undefined && typeof mcp.onConnect !== "function") fail("mcp.onConnect must be a function")
   if (mcp.stdioEra !== undefined && mcp.stdioEra !== "auto" && mcp.stdioEra !== "legacy") fail('mcp.stdioEra must be "auto" or "legacy"')
   if (mcp.capabilities !== undefined) {

@@ -223,10 +223,12 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
   const instrumentation = await loadInstrumentation(
     manifest.instrumentation === undefined ? undefined : new URL(manifest.instrumentation, base),
   )
-  const config =
+  const bundled =
     manifest.config === undefined
       ? {}
       : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
+  // mcp.icons = 빌드 때 인라인한 값 (번들 설정의 상대 경로는 .mext/ 에서 읽을 수 없다)
+  const config: MextConfig = manifest.mcpIcons !== undefined ? { ...bundled, mcp: { ...bundled.mcp, icons: manifest.mcpIcons } } : bundled
   const registry = registryFromManifest(manifest, base, options)
   const apiDocuments = manifest.api ? readOpenApiDocuments(manifest, base) : undefined
   const apiVersionFiles = versionFilesFromManifest(manifest, base, options)
@@ -311,6 +313,7 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       ...(c.ui !== undefined ? { ui: uiFromManifest(c.ui)! } : {}),
       ...(c.extensions !== undefined ? { extensions: c.extensions } : {}),
       ...(c.featureMeta !== undefined ? { featureMeta: c.featureMeta } : {}),
+      ...(c.icons !== undefined ? { icons: Object.freeze(c.icons) } : {}),
       async load() {
         const href = new URL(c.module, base).href
         const mod = (await importModule(href)) as { default?: unknown } | undefined
@@ -395,6 +398,7 @@ function metadataCommand(c: BuildManifestCommand): Command {
   return Object.freeze({
     [COMMAND]: true as const,
     description: c.description,
+    ...(c.title !== undefined ? { title: c.title } : {}),
     get input(): never {
       return notLoaded()
     },

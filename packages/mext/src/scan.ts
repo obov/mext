@@ -145,7 +145,7 @@ async function importCommands(
 
 /** 개발 모드 런타임 스캔: commands/ → Registry. features = mext.config.ts features (specs/extensions.md §2.3) */
 export async function loadRegistry(dir: string, options: { features?: readonly Feature[] | undefined } = {}): Promise<Registry> {
-  return createRegistry({ ...(await scanCommands(dir)), ...(options.features ? { features: options.features } : {}) })
+  return createRegistry({ ...(await scanCommands(dir)), root: dir, ...(options.features ? { features: options.features } : {}) })
 }
 
 function isDirectory(path: string): boolean {

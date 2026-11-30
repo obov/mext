@@ -74,6 +74,8 @@ export interface McpHttpOptions {
   instructions?: string
   /** 서버 capabilities 에 병합 (experimental) */
   capabilities?: McpCoreOptions["capabilities"]
+  /** serverInfo.icons (인라인 값) */
+  icons?: McpCoreOptions["icons"]
   /** 응답에 영향 없는 오류 보고 (auth 예외 · SDK 내부 오류) */
   onerror?: (error: Error) => void
   /** MRTR requestState 서명 키. McpCoreOptions.requestStateKey */
@@ -184,6 +186,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.name ? { name: options.name } : {}),
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.icons ? { icons: options.icons } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
