@@ -88,8 +88,15 @@ describe("examples/11-todo-app (mext dev)", () => {
       ["pass", "todos.list", "success"],
       ["info", "todos.list", undefined],
       ["pass", "todos.list", "success"],
+      ["pass", "settings.read", undefined],
+      ["pass", "settings.update", undefined],
     ])
     assert.match(mock[0]!.message, /open a sample\.txt file \(file entrypoint, FileInput; ChatGPT Desktop only\)/)
+    // settings 왕복 (mext.config.ts settings): 첫 property hideCompleted 를 바꾸고 되돌린다
+    assert.deepEqual(mock.slice(4).map((i) => i.message), [
+      "com.openai/settings: read {}: 2 settings, 1 group",
+      "com.openai/settings: update { set: { hideCompleted: true } }: saved and read back, restored",
+    ])
     assert.match(mock[2]!.message, /hostContext \{"openai\/deepLink":\{"url":"\/"\}\}/)
     assert.deepEqual(stepOf(report, "codex").items, [{ status: "info", message: "--no-codex" }])
     const manual = stepOf(report, "manual").items.map((i) => i.message)
@@ -99,6 +106,8 @@ describe("examples/11-todo-app (mext dev)", () => {
     // entrypoint 표시 = 실서버 값 (title · 인라인 svg 타일형 아이콘, theme 없음)
     assert.ok(manual.includes('todos.list: the sidebar · thread tab menu show "Todos" with image/svg+xml any'), manual.join("\n"))
     assert.ok(manual.includes('todos.import: the open-with menu shows "Import todos" with image/svg+xml any'))
+    assert.ok(manual.includes("ChatGPT: plugin details page shows 2 settings (List); changing one persists after reopening"), manual.join("\n"))
+    assert.ok(manual.includes("todos.list: the settings button opens the view in a modal"), manual.join("\n"))
     // 단계 2: title · icons 판정 통과 (fail · warn 없음, 타일형 = theme · 대비 info 없음)
     assert.deepEqual(stepOf(report, "server").items.filter((i) => i.status === "fail" || i.status === "warn"), [])
     assert.deepEqual(stepOf(report, "server").items.filter((i) => i.message.startsWith("com.openai/entrypoints")), [])

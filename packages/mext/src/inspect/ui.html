@@ -838,10 +838,13 @@ function renderSettings(panel) {
       const p = properties[i.property]
       if (!p) return h("div", { class: "note" }, `${i.property}: not in schema.properties`)
       const isChanged = changed.includes(i.property)
+      const title = [h("strong", {}, p.title || i.property), isChanged ? h("span", { class: "muted" }, " (changed)") : null]
       return h(
         "div",
         { class: "setting" },
-        h("label", {}, control(i.property, p), " ", h("strong", {}, p.title || i.property), isChanged ? h("span", { class: "muted" }, " (changed)") : null),
+        p.type === "boolean"
+          ? h("label", {}, control(i.property, p), " ", ...title)
+          : h("label", {}, ...title, h("br"), control(i.property, p)),
         p.description ? h("div", { class: "muted" }, p.description) : null,
       )
     }
