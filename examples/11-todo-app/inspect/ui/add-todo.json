@@ -1,0 +1,24 @@
+{
+  "name": "화면에서 할 일을 추가 · 체크 · 정리한다",
+  "description": "todos.list 화면 (MCP Apps) 을 열고 입력 · 클릭 · 화면발 호출 · 목록 글자 · 스크린샷을 확인한다. mext inspect run --ui 로 실행",
+  "as": "host",
+  "steps": [
+    {
+      "ui": "todos.list",
+      "confirmed": true,
+      "expect": { "ok": true },
+      "actions": [
+        { "fill": "input[name=text]", "text": "Buy milk" },
+        { "click": "#add button[type=submit]" },
+        { "expect": { "calls": [{ "tool": "todos.add", "ok": true }] } },
+        { "expect": { "selector": "#items li", "text": "Buy milk" } },
+        { "click": "#items li:last-child input[type=checkbox]" },
+        { "expect": { "calls": [{ "tool": "todos.toggle", "ok": true }] } },
+        { "screenshot": "checked" },
+        { "click": "#clear" },
+        { "expect": { "calls": [{ "tool": "todos.clear-done", "ok": true }] } },
+        { "screenshot": "cleared" }
+      ]
+    }
+  ]
+}

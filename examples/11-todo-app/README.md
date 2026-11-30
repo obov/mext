@@ -17,6 +17,7 @@ data.ts                        메모리 저장소. 주체 (principal.id) 별 �
 mext.config.ts                 데모 토큰 auth · allowedHosts · allowedOrigins · 승인 방식 · 감사 sink (NDJSON)
 request-log.ts                 요청 기록 프록시 (clientInfo · capabilities · _meta, NDJSON)
 inspect/profiles.json          mext inspect 프로필 (host · viewer · other · anonymous)
+inspect/ui/add-todo.json       화면 시나리오 (ui 단계: 추가 · 체크 · 정리 · 스크린샷). mext inspect run --ui 로만 실행
 ```
 
 모든 결과 = 목록 전체 `{ items, total, done }` (+ `added` · `toggled` · `removed` · `cleared`). 화면은 어느 명령어 결과든 같은 함수로 그린다.
@@ -92,6 +93,7 @@ npm run request-log            # TODO_PROXY_PORT · TODO_TARGET 로 바꾼다
 ```text
 L1  mext inspect app          브라우저 없음. 화면 명령어 · UI 자원 · visibility 점검       자동 (tests/inspect-app.test.ts)
 L2  mext inspect ui           mext inspector 웹 UI 에서 화면 렌더 · 프로필 · CSP · 화면발 호출   수동 (브라우저)
+L2-S 화면 시나리오             inspect/ui/add-todo.json (ui 단계) 를 Playwright 드라이버로 다시 실행          자동 (tests/ui-playwright.test.ts, Chrome 없으면 skip)
 L3  공식 MCP Inspector CLI    --app-info (mext dev · mext start, stdio)                    자동 (CI verify.yml apps job)
 L4  ChatGPT                   공개 HTTPS 터널 + 실제 호스트                                  준비 메모만 (아래)
 ```
@@ -145,6 +147,25 @@ visibility 위반 거부   재현 못 함. 명령 5개 모두 visibility 에 app
 ```
 
 거부 후 체크박스가 체크된 채 남던 문제 = L2 에서 발견, 화면이 마지막 목록으로 되돌리도록 수정 (수정 후 브라우저 재확인은 하지 않음).
+
+### L2-S 화면 시나리오 (결과: 통과, 2026-12-01 로컬 Chrome)
+
+L2 의 손 확인 중 다시 돌릴 흐름을 시나리오 파일로 (specs/apps.md §10.9). 열기 · 추가 · 체크 · 정리 (확인 = 시나리오의 `confirmed`) · 스크린샷.
+
+```bash
+npm run dev
+export TODO_HOST_TOKEN=demo-host-token
+npm run inspect -- run --ui ../../packages/mext-ui-playwright/src/index.ts inspect/ui/add-todo.json
+```
+
+```text
+화면에서 할 일을 추가 · 체크 · 정리한다 (inspect/ui/add-todo.json)
+  ✓ 1. todos.list view as host (as host, 2023ms)
+      screenshots: .mext/inspect/screenshots/add-todo/checked.png, .mext/inspect/screenshots/add-todo/cleared.png
+```
+
+`inspect/scenarios/` 가 아니라 `inspect/ui/` 에 둔다: `--ui` 없는 `mext inspect run` (기본 폴더) 이 ui 단계 때문에 사용법 오류가 되지 않게.
+`confirmed` 를 빼면 "Clear checked" 의 확인 요청을 자동 모드가 거절한다 (todos.clear-done = INPUT_DECLINED, 화면에 오류 표시).
 
 eval CSP 위반 (F1) 처리:
 
