@@ -11,7 +11,8 @@ import { supportsUi, UI_EXTENSION, type CommandUi } from "./ui.ts"
  */
 
 export type FeatureStatus = "vendor" | "proposed" | "standard"
-export type FeatureScope = "command" | "plugin"
+/** command = 명령어 파일 · plugin = mext.config.ts plugin.extensions · server = mcp.extensions (specs/extensions.md §2.4) */
+export type FeatureScope = "command" | "plugin" | "server"
 
 /** 표준 출력 namespace (specs/extensions.md §3.4) */
 export const STANDARD_NAMESPACE = "mcp"
@@ -74,6 +75,8 @@ export interface FeatureEmitRule<V> {
   plugin?(value: V, context: { cwd: string }): PluginEmit
   /** plugin 규칙이 쓰이는 target. 기본 = 출력 namespace 의 target (com.openai → openai) */
   target?: string
+  /** scope server. 서버 capabilities.extensions 에 병합할 { <capability 키>: 객체 } (2025 initialize = experimental 에도) */
+  capability?(value: V): Record<string, Record<string, unknown>>
 }
 
 export interface FeatureAlias {
@@ -125,14 +128,14 @@ export function defineFeature<V>(definition: FeatureDefinition<V>): Feature<V> {
   const namespace = d.id!.slice(0, slash)
   const key = d.id!.slice(slash + 1)
   if (slash < 0 || !NAMESPACE.test(namespace) || !KEY.test(key)) fail(`id "${d.id}" must be "<reverse-domain namespace>/<key>" (e.g. "com.openai/entrypoints")`)
-  if (d.scope !== "command" && d.scope !== "plugin") fail(`${d.id}: scope must be "command" or "plugin"`)
+  if (d.scope !== "command" && d.scope !== "plugin" && d.scope !== "server") fail(`${d.id}: scope must be "command", "plugin" or "server"`)
   if (d.status !== "vendor" && d.status !== "proposed" && d.status !== "standard") fail(`${d.id}: status must be "vendor", "proposed" or "standard"`)
   if (d.source !== undefined && (typeof d.source !== "string" || !d.source.startsWith("https://"))) fail(`${d.id}: source must be an https URL`)
   if (typeof (d.declare as { safeParse?: unknown } | undefined)?.safeParse !== "function") fail(`${d.id}: declare must be a Zod schema`)
   for (const name of ["validate", "checks", "mockHost"] as const) {
     if (d[name] !== undefined && typeof d[name] !== "function") fail(`${d.id}: ${name} must be a function`)
   }
-  if (d.scope === "plugin" && (d.validate !== undefined || d.aliases !== undefined)) fail(`${d.id}: validate · aliases are for scope "command"`)
+  if (d.scope !== "command" && (d.validate !== undefined || d.aliases !== undefined)) fail(`${d.id}: validate · aliases are for scope "command"`)
   for (const alias of d.aliases ?? []) {
     if (typeof alias?.path !== "string" || !/^ui\.[A-Za-z][A-Za-z0-9]*$/.test(alias.path)) fail(`${d.id}: alias path must be "ui.<key>"`)
   }
@@ -143,6 +146,7 @@ export function defineFeature<V>(definition: FeatureDefinition<V>): Feature<V> {
     if (rule.toolMeta !== undefined && (typeof rule.toolMeta !== "function" || d.scope !== "command")) fail(`${d.id}: emit["${ns}"].toolMeta must be a function (scope "command")`)
     if (rule.resourceMeta !== undefined && (typeof rule.resourceMeta !== "function" || d.scope !== "command")) fail(`${d.id}: emit["${ns}"].resourceMeta must be a function (scope "command")`)
     if (rule.plugin !== undefined && (typeof rule.plugin !== "function" || d.scope !== "plugin")) fail(`${d.id}: emit["${ns}"].plugin must be a function (scope "plugin")`)
+    if (rule.capability !== undefined && (typeof rule.capability !== "function" || d.scope !== "server")) fail(`${d.id}: emit["${ns}"].capability must be a function (scope "server")`)
     if (rule.requires !== undefined && (!Array.isArray(rule.requires) || !rule.requires.every((r) => typeof r === "string" && r !== ""))) {
       fail(`${d.id}: emit["${ns}"].requires must be an array of extension IDs`)
     }
@@ -190,7 +194,7 @@ export function declarationProblems(
         continue
       }
       if (feature.scope !== scope) {
-        problems.push(`${at} is a ${feature.scope} feature (${feature.scope === "plugin" ? "mext.config.ts plugin.extensions" : "defineCommand extensions"})`)
+        problems.push(`${at} is a ${feature.scope} feature (${SCOPE_PLACES[feature.scope]})`)
         continue
       }
       const parsed = parseDeclaration(feature, block[key], at)
@@ -199,6 +203,40 @@ export function declarationProblems(
     }
   }
   return { problems, values }
+}
+
+/** scope 별 선언 위치 (scope 불일치 메시지) */
+const SCOPE_PLACES: Readonly<Record<FeatureScope, string>> = {
+  command: "defineCommand extensions",
+  plugin: "mext.config.ts plugin.extensions",
+  server: "mext.config.ts mcp.extensions",
+}
+
+/**
+ * scope server 선언 (mcp.extensions, specs/extensions.md §2.4) → 정규형 · capability 병합.
+ * 문제 = 설정 오류 메시지 (loadConfig 가 먼저 검사한다. mext start 의 묶인 config 도 같은 계산)
+ */
+export function serverFeatures(
+  raw: unknown,
+  catalog: ReadonlyMap<string, Feature>,
+): { problems: string[]; values: ExtensionValues; capabilities: Record<string, Record<string, unknown>> } {
+  const { problems, values } = declarationProblems(raw, "server", catalog, "mcp.extensions")
+  const capabilities: Record<string, Record<string, unknown>> = {}
+  const owner = new Map<string, string>()
+  for (const [ns, block] of Object.entries(values)) {
+    for (const [key, value] of Object.entries(block)) {
+      const feature = catalog.get(`${ns}/${key}`)!
+      for (const out of Object.keys(feature.emit).sort()) {
+        for (const [cap, body] of Object.entries(feature.emit[out]!.capability?.(value) ?? {})) {
+          const prev = owner.get(cap)
+          if (prev !== undefined && prev !== feature.id) problems.push(`${feature.id}: capability "${cap}" is also written by ${prev}`)
+          owner.set(cap, feature.id)
+          capabilities[cap] = structuredClone(body)
+        }
+      }
+    }
+  }
+  return { problems, values, capabilities }
 }
 
 function parseDeclaration(feature: Feature, value: unknown, at: string): { problems: string[]; value?: unknown } {

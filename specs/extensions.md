@@ -138,8 +138,6 @@ mcp.extensions    선택. scope server 기능 (§3). 규칙은 §2.1 과 같다 
 transport         http · stdio · mext start · server.js · handler.js 가 같은 선언을 쓴다 (mext start = 빌드에 묶인 config, 시작 때 정규형 계산)
 ```
 
-미구현: mcp.extensions · scope server (위 전체)
-
 ## 3. 기능 카탈로그
 
 ### 3.1 descriptor (`defineFeature`)
@@ -189,7 +187,7 @@ mockHost          선택. (도구, { server? }) → 모의 호스트 동작[] (�
                   settings = { kind, label, readTool, updateTool } (§6 settings 왕복)
 ```
 
-미구현: capability · checks 의 server · mockHost 의 server · settings 동작
+미구현: checks 의 server · mockHost 의 server · settings 동작
 
 ### 3.2 프로젝트 기능 (`features`)
 
@@ -362,11 +360,9 @@ update 도구       inputSchema = { set: { properties (property 규칙, title ·
 도구 목록         두 도구 = 모든 주체 · 모든 클라이언트의 tools/list (expose · MCP Apps 판정 대상 아님). 순서 = 명령어 도구 뒤 read · update
                   명령어가 아니다: help · manifest · 고객 CLI · HTTP API · 감사 · instrumentation 에 없다
 ctx.settings()    명령어 handler 에서 그 주체의 현재 값 (기본값 포함 전부, Promise). store 예외 = reject
-                  MCP 도구 호출 (http · stdio · mext start · handler.js) · HTTP API · mext run = 같은 저장값
-                  고객 CLI 원격 = 서버 실행이라 같다. 로컬 bin · 선언 없음 = {}
+                  MCP 도구 호출 (http · stdio · mext start · handler.js) · HTTP API = 서버 state 의 저장값. 고객 CLI 원격 = 서버 실행이라 같다
+                  mext run · 로컬 bin = 그 프로세스 config.state 의 저장값 (memoryState = 기본값). 선언 없음 = {}
 ```
-
-미구현: com.openai/settings (위 전체)
 
 ### 3.4 표준 승격
 

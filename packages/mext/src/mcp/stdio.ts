@@ -24,6 +24,8 @@ export interface McpStdioOptions {
   instructions?: string
   /** 서버 capabilities 에 병합 (experimental) */
   capabilities?: McpCapabilities
+  /** mcp.extensions 의 서버 출력 (specs/extensions.md §2.4). McpCoreOptions.extensions */
+  extensions?: McpCoreOptions["extensions"]
   /** serverInfo.icons (인라인 값) */
   icons?: McpCoreOptions["icons"]
   /**
@@ -87,6 +89,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.name ? { name: options.name } : {}),
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.extensions ? { extensions: options.extensions } : {}),
     ...(options.icons ? { icons: options.icons } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),

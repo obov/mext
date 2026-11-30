@@ -10,6 +10,7 @@ import { observeCommand, reportCommandError, type Instrumentation, type Transpor
 import { findCommand } from "./lookup.ts"
 import { hasScope, type Principal } from "./principal.ts"
 import { loadCommand, resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
+import type { SettingsValues } from "./settings.ts"
 
 /** 어댑터가 주입하는 ctx.ask 구현. command = 정식 ID */
 export type AskHandler = (request: AskHandlerRequest) => Promise<unknown>
@@ -45,6 +46,8 @@ export interface InvokeOptions {
   traceContext?: Record<string, unknown>
   /** ctx.resourceUpdated (§12.5). 기본 = no-op */
   resourceUpdated?: (uri: string) => Promise<void>
+  /** ctx.settings (specs/extensions.md §3.3 com.openai/settings). 기본 = {} */
+  settings?: () => Promise<SettingsValues>
   /**
    * tasks 확장 (§12.6). 입력 검증 · 권한 · 승인 (§4) 통과 후 execute 직전에 호출.
    * 반환 = 분리 실행: invoke 는 handle 로 바로 resolve, execute 는 반환된 signal · ask · progress 로 계속 실행 후 settle.
@@ -397,7 +400,13 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions):
     ask: ask as Ask,
     app: options.app ?? ({} as MextApp),
     resourceUpdated: options.resourceUpdated ?? noResourceUpdates,
+    settings: options.settings ?? noSettings,
   }
+}
+
+/** settings 선언 · 저장소가 없는 실행 */
+async function noSettings(): Promise<SettingsValues> {
+  return {}
 }
 
 /** state 없는 실행 (로컬 CLI · stateless 서버). uri 형식 오류만 TypeError */
