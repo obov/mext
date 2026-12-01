@@ -12,6 +12,8 @@ import {
   createRegistry,
   defineCommand,
   loadRegistry,
+  mcpServerExtensions,
+  memoryState,
   requireRolldown,
   runCli,
   startMcpHttpServer,
@@ -39,6 +41,7 @@ import {
   type Inspector,
   type StepResult,
   type UiServer,
+  type ViewOrigin,
 } from "@obov/mext/inspect"
 import { scriptedAgent } from "./fixtures/inspect/agents/scripted.ts"
 import { state } from "./fixtures/inspect/state.ts"
@@ -506,6 +509,80 @@ describe("웹 UI: 취소 · 감사 출처 없음", () => {
   })
 })
 
+describe("Settings 탭 (specs/extensions.md §6)", () => {
+  test("/api/settings = capability · read 기록 · layout 도구 표시, POST = update 기록 (via settings) · 도구 버튼, 없는 대상 = null", async () => {
+    const registry = createRegistry({
+      commands: [
+        { id: "prefs.show", command: defineCommand({ description: "Show", title: "Show settings", input: z.object({}), readOnly: true, execute: (_input, ctx) => ctx.settings() }) },
+      ],
+    })
+    const extensions = mcpServerExtensions({
+      mcp: {
+        extensions: {
+          "com.openai": {
+            settings: {
+              schema: { properties: { grid: { type: "boolean", title: "Show grid" }, units: { type: "string", title: "Units", enum: ["mm", "in"] } } },
+              values: { grid: false, units: "mm" },
+              layout: [{ kind: "group", title: "Display", items: [{ kind: "property", property: "grid" }, { kind: "tool", tool: "prefs.show" }] }],
+            },
+          },
+        },
+      },
+    })!
+    const auth = (): Principal => ({ id: "u", kind: "token", scopes: [] })
+    const mext = await startMcpHttpServer({ registry, tools: "command", auth, state: memoryState(), extensions, server: { port: 0 } })
+    const plain = await startMcpHttpServer({ registry, tools: "command", server: { port: 0 } })
+    const profiles = parseProfiles({ profiles: { anonymous: {} } }, "inline")
+    const inspector = createInspector({ url: mext.url, profiles, env: {} })
+    const ui = await startUiServer({ inspector, target: { url: mext.url, source: "flag" }, cwd: tmp("mext-inspect-ui-"), port: 0 })
+    const bare = createInspector({ url: plain.url, profiles, env: {} })
+    const bareUi = await startUiServer({ inspector: bare, target: { url: plain.url, source: "flag" }, cwd: tmp("mext-inspect-ui-"), port: 0 })
+    const headers = (server: UiServer) => ({ "X-Mext-Inspect": server.token, "Content-Type": "application/json" })
+    const get = async (server: UiServer, path: string): Promise<any> => (await fetch(new URL(path, server.url), { headers: headers(server) })).json()
+    const post = async (path: string, body: unknown): Promise<{ status: number; body: any }> => {
+      const response = await fetch(new URL(path, ui.url), { method: "POST", headers: headers(ui), body: JSON.stringify(body) })
+      return { status: response.status, body: await response.json() }
+    }
+    try {
+      const view = await get(ui, "/api/settings?as=anonymous")
+      assert.deepEqual(view.capability, { readTool: "settings.read", updateTool: "settings.update" })
+      assert.equal(view.read.ok, true)
+      assert.deepEqual(view.read.value.values, { grid: false, units: "mm" })
+      assert.deepEqual(view.read.via, { kind: "settings", tool: "settings.read" })
+      assert.deepEqual(view.tools, [{ name: "prefs.show", title: "Show settings", app: false, listed: true }])
+
+      const saved = await post("/api/settings", { as: "anonymous", set: { grid: true } })
+      assert.equal(saved.status, 200)
+      assert.deepEqual([saved.body.record.ok, saved.body.record.command, saved.body.record.value], [true, "settings.update", { values: { grid: true, units: "mm" } }])
+      assert.deepEqual(saved.body.record.via, { kind: "settings", tool: "settings.update" })
+      const rejected = await post("/api/settings", { as: "anonymous", set: { units: "cm" } })
+      assert.deepEqual([rejected.body.record.ok, rejected.body.record.error.code], [false, "INVALID_ARGUMENT"])
+      assert.equal((await post("/api/settings", { as: "anonymous", set: 1 })).status, 400)
+
+      const tool = await post("/api/settings/tool", { as: "anonymous", tool: "prefs.show" })
+      assert.deepEqual([tool.body.record.ok, tool.body.record.value], [true, { grid: true, units: "mm" }])
+      const history = inspector.history().map((r) => [r.command, r.via?.kind])
+      assert.deepEqual(history, [
+        ["settings.read", "settings"],
+        ["settings.update", "settings"],
+        ["settings.update", "settings"],
+        ["prefs.show", "settings"],
+      ])
+
+      assert.deepEqual(await get(bareUi, "/api/settings?as=anonymous"), { capability: null })
+      const page = await (await fetch(ui.url)).text()
+      assert.ok(page.includes("function renderSettings") && page.includes("/api/settings"))
+    } finally {
+      await ui.close()
+      await bareUi.close()
+      inspector.close()
+      bare.close()
+      await mext.close()
+      await plain.close()
+    }
+  })
+})
+
 describe("감사 출처: 실제 mext dev (감사 tap)", () => {
   test("대상 = 이 프로젝트의 mext dev → 자동 연결, 호출의 감사 이벤트가 Inspector 에 온다. 그 외 대상 = 사용 불가 + 이유", async () => {
     const dir = tmp("mext-inspect-dev-")
@@ -907,7 +984,7 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
       // dispatcher 경유 = 도구 (execute) visibility 기준. 기록 = 인자의 command · args, 요청 = 서버의 노출 방식 (execute)
       const viaExecute = await relay({ tool: "execute", arguments: { command: "sales.refresh", args: {} }, parent: parent.id })
       assert.deepEqual([viaExecute.record.ok, viaExecute.record.command, viaExecute.record.input], [true, "sales.refresh", {}])
-      assert.match(viaExecute.record.via?.note ?? "", /^Called through execute/)
+      assert.match((viaExecute.record.via as ViewOrigin | undefined)?.note ?? "", /^Called through execute/)
       assert.equal((viaExecute.record.exchanges.find((x) => x.rpc === "tools/call")!.request.body as any).params.name, "execute")
 
       // 서버의 거부 (authorize) = 서버의 isError CallToolResult 그대로
@@ -920,7 +997,7 @@ describe("Apps 패널 (specs/apps.md §10.1 ~ §10.4)", () => {
       // 거부한 호출은 서버에 닿지 않았다. 기록 = 호출 기록 (via view)
       assert.ok(!inspector.auditEvents().slice(auditBefore).some((e) => e.command === "sales.secret"))
       const history = inspector.history()
-      for (const r of [denied.record, ok.record, lock.record]) assert.deepEqual(history.find((h) => h.id === r.id)?.via?.parent, parent.id)
+      for (const r of [denied.record, ok.record, lock.record]) assert.deepEqual((history.find((h) => h.id === r.id)?.via as ViewOrigin | undefined)?.parent, parent.id)
 
       assert.equal((await (await post("/api/apps/call", {})).json()).message, "tool must be a tool name")
       assert.equal((await (await post("/api/apps/call", { tool: "sales.refresh", parent: "x" })).json()).message, "parent must be a call record id")

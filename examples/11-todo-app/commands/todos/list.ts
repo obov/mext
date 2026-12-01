@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { defineCommand } from "@obov/mext"
-import { listOf } from "../../data.ts"
+import { listFor } from "../../data.ts"
 
 export default defineCommand({
   description: "Show my todo list. Hosts with MCP Apps show it as an interactive view (check, remove, add)",
@@ -20,5 +20,6 @@ export default defineCommand({
       displayModes: { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" },
     },
   },
-  execute: (_input, ctx) => listOf(ctx.app.todos, ctx.principal.id),
+  // hideCompleted · order = ChatGPT plugin 설정 (mext.config.ts settings)
+  execute: (_input, ctx) => listFor(ctx),
 })

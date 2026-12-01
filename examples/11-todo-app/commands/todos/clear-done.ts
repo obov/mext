@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { defineCommand } from "@obov/mext"
-import { clearDone, listOf } from "../../data.ts"
+import { clearDone, listFor } from "../../data.ts"
 
 export default defineCommand({
   description: "Delete all checked todos from my list (asks for approval)",
@@ -15,8 +15,8 @@ export default defineCommand({
     target: () => ({ type: "todo-list" }),
     summary: (_input, result) => `Cleared ${(result as { cleared?: number } | undefined)?.cleared ?? 0} checked todos`,
   },
-  execute(_input, ctx) {
+  async execute(_input, ctx) {
     const cleared = clearDone(ctx.app.todos, ctx.principal.id)
-    return { ...listOf(ctx.app.todos, ctx.principal.id), cleared }
+    return { ...(await listFor(ctx)), cleared }
   },
 })

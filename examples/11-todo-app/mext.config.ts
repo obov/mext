@@ -1,4 +1,4 @@
-import { ANONYMOUS, defineConfig, localPrincipal, unauthenticated, type Principal } from "@obov/mext"
+import { ANONYMOUS, defineConfig, localPrincipal, memoryState, unauthenticated, type Principal } from "@obov/mext"
 import { createStore } from "./data.ts"
 import { DEMO_TOKENS } from "./demo-tokens.ts"
 import { logFile, ndjson } from "./log.ts"
@@ -24,8 +24,40 @@ const appId = process.env.TODO_APP_ID
 export default defineConfig({
   app: () => ({ todos }),
 
+  // settings 저장 (주체별, 프로세스 메모리 = 재시작에 사라진다). 여러 인스턴스 = 공유 store (Redis 등)
+  state: memoryState(),
+
   // UI 자원 URI = ui://todo/<명령어 ID>. icons = serverInfo.icons (앱 아이콘. entrypoint 는 도구 icons 가 우선)
-  mcp: { name: "todo", icons: [{ src: "./assets/todo.svg", sizes: ["any"] }] },
+  mcp: {
+    name: "todo",
+    icons: [{ src: "./assets/todo.svg", sizes: ["any"] }],
+    // ChatGPT plugin 상세 화면의 설정 (specs/extensions.md §3.3 com.openai/settings). mext 가 settings.read · settings.update 도구와
+    // capability 를 만든다. 명령어는 ctx.settings() 로 읽는다 (data.ts arrange). tool 항목 = 버튼 (MCP App 도구 = 화면을 modal 로)
+    extensions: {
+      "com.openai": {
+        settings: {
+          schema: {
+            properties: {
+              hideCompleted: { type: "boolean", title: "Hide completed todos" },
+              order: { type: "string", title: "Order", description: "open-first = unchecked items on top", enum: ["added", "open-first"] },
+            },
+          },
+          values: { hideCompleted: false, order: "added" },
+          layout: [
+            {
+              kind: "group",
+              title: "List",
+              items: [
+                { kind: "property", property: "hideCompleted" },
+                { kind: "property", property: "order" },
+                { kind: "tool", tool: "todos.list" },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  },
 
   // ChatGPT · Codex plugin 묶음 (mext build --target openai → .mext/targets/openai/, README L5). skills/ 는 그대로 복사
   // mcp.url = 공개 주소 (L4 터널 · 배포 주소). 여기서는 mext dev 주소. 묶음 종류가 하나만 고른다:

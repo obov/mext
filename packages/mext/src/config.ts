@@ -5,7 +5,8 @@ import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import { featureCatalog } from "./catalog.ts"
-import type { Feature } from "./features.ts"
+import { serverFeatures, type Feature } from "./features.ts"
+import type { SettingsDeclaration, SettingsInput } from "./settings.ts"
 import { pluginConfigProblem, type PluginConfig } from "./plugin.ts"
 import type { MextApp } from "./command.ts"
 import { apiConfigProblem, metaProblem, type ApiConfig, type MetaAccess } from "./http/config.ts"
@@ -128,6 +129,8 @@ export interface McpConfig {
   icons?: readonly Icon[]
   /** 서버 capabilities 에 병합. experimental 만 (예: { experimental: { "claude/channel": {} } }) */
   capabilities?: McpCapabilities
+  /** 서버가 처리하는 기능 (scope server, specs/extensions.md §2.4). 예 { "com.openai": { settings } } */
+  extensions?: McpExtensions
   /**
    * stdio 전용. 연결 하나에 1회 (2025 = notifications/initialized 후, 2026-07-28 = 연결 직후).
    * 반환 함수 = 연결 종료 시 cleanup. HTTP 는 stateless 라 호출하지 않는다
@@ -142,6 +145,18 @@ export interface McpConfig {
 
 export interface McpCapabilities {
   experimental?: Record<string, object>
+}
+
+/** mcp.extensions: namespace → key → 값 (scope server 기능). 내장 기능 = 값 타입 */
+export interface McpExtensions {
+  "com.openai"?: { settings?: SettingsInput; [key: string]: unknown }
+  [namespace: string]: Record<string, unknown> | undefined
+}
+
+/** mcp.extensions 정규형의 서버 출력 (mcpDeclarations → 서버). capabilities = capabilities.extensions 에 병합 */
+export interface McpServerExtensions {
+  capabilities: Record<string, Record<string, unknown>>
+  settings?: SettingsDeclaration
 }
 
 /** stdio 연결. notify = 요청과 무관한 서버 발신 알림 */
@@ -193,7 +208,7 @@ const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClos
 export const SECRET_MIN_BYTES = 32
 /** secret 환경변수 */
 export const SECRET_ENV = "MEXT_SECRET"
-const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "icons", "onConnect", "stdioEra"]
+const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "extensions", "icons", "onConnect", "stdioEra"]
 const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest", "errors", "local"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
 export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
@@ -267,10 +282,22 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
 export function mcpDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
-): { name?: string; instructions?: string; capabilities?: McpCapabilities; icons?: readonly Icon[]; requestStateKey?: string; state?: MextState; audit?: AuditConfig; approval?: ApprovalConfig } {
+): {
+  name?: string
+  instructions?: string
+  capabilities?: McpCapabilities
+  extensions?: McpServerExtensions
+  icons?: readonly Icon[]
+  requestStateKey?: string
+  state?: MextState
+  audit?: AuditConfig
+  approval?: ApprovalConfig
+} {
   const mcp = config.mcp
   const secret = resolveSecret(config, env)
+  const extensions = mcpServerExtensions(config)
   return {
+    ...(extensions !== undefined ? { extensions } : {}),
     ...(mcp?.name !== undefined ? { name: mcp.name } : {}),
     ...(mcp?.instructions !== undefined ? { instructions: mcp.instructions } : {}),
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
@@ -280,6 +307,19 @@ export function mcpDeclarations(
     ...(config.audit !== undefined ? { audit: config.audit } : {}),
     ...(config.approval !== undefined ? { approval: config.approval } : {}),
   }
+}
+
+/**
+ * mcp.extensions → 서버 출력 (specs/extensions.md §2.4). 없음 = undefined.
+ * 문제 = TypeError (loadConfig 가 먼저 검사한다. mext start 의 묶인 config 는 여기서)
+ */
+export function mcpServerExtensions(config: MextConfig): McpServerExtensions | undefined {
+  if (config.mcp?.extensions === undefined) return undefined
+  const { problems, values, capabilities } = serverFeatures(config.mcp.extensions, featureCatalog(config.features ?? []))
+  if (problems.length > 0) throw new TypeError(`${CONFIG_FILE}: ${problems.join("; ")}`)
+  const settings = values["com.openai"]?.settings as SettingsDeclaration | undefined
+  if (Object.keys(capabilities).length === 0 && settings === undefined) return undefined
+  return { capabilities, ...(settings !== undefined ? { settings } : {}) }
 }
 
 /** HTTP 처리기의 server 옵션 (host · port 제외): allowedOrigins · allowedHosts · maxBodyBytes */
@@ -457,6 +497,16 @@ function validateConfig(value: unknown): MextConfig {
   if (c.plugin !== undefined) {
     const problem = pluginConfigProblem(c.plugin, catalog)
     if (problem !== undefined) fail(problem)
+  }
+  const mcpExtensions = (c.mcp as { extensions?: unknown } | undefined)?.extensions
+  if (mcpExtensions !== undefined) {
+    const { problems, values, capabilities } = serverFeatures(mcpExtensions, catalog)
+    if (problems.length > 0) fail(problems.join("; "))
+    // settings = 서버 저장 (specs/extensions.md §3.3). 재시작에 사라지는 조용한 기본 저장을 두지 않는다
+    if (values["com.openai"]?.settings !== undefined && c.state === undefined) fail("com.openai/settings needs state (state: memoryState() for one process)")
+    const experimental = (c.mcp as McpConfig).capabilities?.experimental ?? {}
+    const clash = Object.keys(capabilities).filter((k) => k in experimental)
+    if (clash.length > 0) fail(`mcp.capabilities.experimental["${clash[0]}"] is also written by mcp.extensions`)
   }
   return c as MextConfig
 }

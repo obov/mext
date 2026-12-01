@@ -110,6 +110,34 @@ features          선택. defineFeature 결과 배열 (§3.2). 내장 기능과 
 mext start        features 를 읽지 않는다: 도구 _meta 출력은 빌드 때 manifest (featureMeta) 에 계산해 둔다 (§4)
 ```
 
+### 2.4 mext.config.ts `mcp.extensions`
+
+서버가 처리하는 기능 (scope server). capabilities 광고 · 서버 도구를 만든다 (plugin 묶음과 무관: 등록 앱 · 로컬 묶음 · 직접 연결 모두).
+
+```ts
+export default defineConfig({
+  state: memoryState(),
+  mcp: {
+    name: "todo",
+    extensions: {
+      "com.openai": {
+        settings: {
+          schema: { type: "object", properties: { hideCompleted: { type: "boolean", title: "Hide completed todos" } } },
+          values: { hideCompleted: false },                                   // 기본값
+          layout: [{ kind: "group", title: "List", items: [{ kind: "property", property: "hideCompleted" }] }],
+        },
+      },
+    },
+  },
+})
+```
+
+```text
+mcp.extensions    선택. scope server 기능 (§3). 규칙은 §2.1 과 같다 (모르는 namespace · key · scope 불일치 · 스키마 실패 = 설정 오류)
+검사 시점         loadConfig (TypeError, mext.config.ts: …). 도구 이름과 엮인 검사 = 서버 생성 (mext dev · serve · start · stdio 시작 실패)
+transport         http · stdio · mext start · server.js · handler.js 가 같은 선언을 쓴다 (mext start = 빌드에 묶인 config, 시작 때 정규형 계산)
+```
+
 ## 3. 기능 카탈로그
 
 ### 3.1 descriptor (`defineFeature`)
@@ -119,7 +147,7 @@ import { defineFeature } from "@obov/mext"
 
 export const entrypoints = defineFeature({
   id: "com.openai/entrypoints",                 // "<namespace>/<key>" = 선언 위치 extensions[namespace][key]
-  scope: "command",                             // command = 명령어 파일 · plugin = mext.config.ts plugin.extensions
+  scope: "command",                             // command = 명령어 파일 · plugin = mext.config.ts plugin.extensions · server = mcp.extensions
   status: "proposed",
   source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints",
   declare: z.array(z.enum(["global", "thread"])).nonempty(),
@@ -138,7 +166,7 @@ export const entrypoints = defineFeature({
 
 ```text
 id                "<namespace>/<key>". namespace = 역도메인 (점 1개 이상, 소문자 · 숫자 · -) · key = 식별자. 빈 값 · 형식 오류 = TypeError
-scope             command · plugin
+scope             command · plugin · server
 status            vendor · proposed · standard
 source            근거 문서 URL (https). 표시 · 감사용
 declare           Zod 스키마 (선언 값 → 정규형). 출력은 JSON 값이어야 한다 (manifest 에 싣는다)
@@ -151,9 +179,12 @@ emit              { <출력 namespace>: 규칙 }. 출력 namespace = 벤더 name
   plugin          scope plugin. (값, { root }) → { manifest?, files? }: plugin.json extensions[<출력 namespace>] 에 병합할 객체 ·
                   plugin 루트 기준 파일 { "./<경로>": 내용 (문자열 · Uint8Array) } 또는 { copy: 프로젝트 경로 }
   target          plugin 규칙이 쓰이는 target (기본 = 출력 namespace 에 대응하는 target: com.openai → openai)
-checks            선택. (도구, { client, resource? }) → 경고 문자열[]. 서버 출력 점검 (mext 서버가 아니어도 같은 규칙)
-                  resource = 도구 _meta.ui.resourceUri 를 read 한 content item (있을 때)
-mockHost          선택. (도구) → 모의 호스트 동작[] (§6). call = { kind, label, arguments } · hostContext = { kind, label, context }
+  capability      scope server. (값) → { <capability 키>: 객체 }: 서버 capabilities.extensions 에 병합. 2025 initialize = experimental 에도 같은 값
+                  (OpenAI 원문 예시 위치). mcp.capabilities.experimental 과 같은 키 = 설정 오류. 서버 도구가 필요한 기능 = 내장만 (§3.3 com.openai/settings)
+checks            선택. (도구, { client, resource?, server? }) → 경고 문자열[]. 서버 출력 점검 (mext 서버가 아니어도 같은 규칙)
+                  resource = 도구 _meta.ui.resourceUri 를 read 한 content item (있을 때) · server = server/discover capabilities
+mockHost          선택. (도구, { server? }) → 모의 호스트 동작[] (§6). call = { kind, label, arguments } · hostContext = { kind, label, context } ·
+                  settings = { kind, label, readTool, updateTool } (§6 settings 왕복)
 ```
 
 ### 3.2 프로젝트 기능 (`features`)
@@ -176,6 +207,8 @@ com.openai/interface        plugin    vendor     com.openai: plugin.json extensi
                                                  + 경로 필드 (logo 등) 파일 복사                            deploy/submission-errors "Listing and interface errors"
 com.openai/apps             plugin    vendor     com.openai: extensions["com.openai"].apps = "./.app.json"  plugins/build/plugins · submission-errors
                                                  + .app.json { apps }                                      "MCP server reference errors"
+com.openai/settings         server    vendor     com.openai: capabilities.extensions["openai/settings"]    openai/mcp-extensions "Structured Settings"
+                                                 { readTool, updateTool } + 두 도구 (서버 처리)
 ```
 
 entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
@@ -272,6 +305,61 @@ plugin: { name: "todo", extensions: { "com.openai": { onboardingSkill: "todo-set
 존재 검사         --target 묶음에 skills/<이름>/SKILL.md 가 없음 (폴더 없음 · SKILL.md 없음 · INVALID_SKILL) = INVALID_PLUGIN
                   "plugin.json: extensions[\"com.openai\"].onboardingSkill points to ./skills/<이름>/SKILL.md, which is not in the bundle"
 서버              handler 없음 (Skill 실행은 호스트)
+```
+
+com.openai/settings 선언 값 = OpenAI SettingsReadResult 의 schema · values · layout 그대로 + 도구 이름 (mcp.extensions, §2.4).
+ChatGPT 가 plugin 상세 화면에 원시 컨트롤로 그리고, 바뀐 값만 update 도구로 보낸다. 저장은 서버 몫 (원문 "MCP Servers are responsible for persisting settings").
+
+```ts
+settings: {
+  schema: {
+    type: "object",
+    properties: {
+      hideCompleted: { type: "boolean", title: "Hide completed todos" },
+      order: { type: "string", title: "Order", enum: ["added", "open-first"] },
+    },
+  },
+  values: { hideCompleted: false, order: "added" },
+  layout: [{ kind: "group", title: "List", items: [{ kind: "property", property: "hideCompleted" }, { kind: "property", property: "order" }, { kind: "tool", tool: "todos.list" }] }],
+  // readTool: "settings.read", updateTool: "settings.update"  (기본)
+}
+```
+
+```text
+schema            { type?: "object", properties, required? }. properties 1개 이상. required = properties 의 키 (원문: 그래도 values 는 전부 필요)
+property 키       ^[A-Za-z][A-Za-z0-9_]*$
+property 값       { type, title, description? } + 타입별 키. 원문 원시 타입만:
+                  boolean · string (enum? · minLength? · maxLength? · pattern?) · number · integer (minimum? · maximum? · multipleOf?)
+                  그 외 type · 키 = 설정 오류. enum = 비어 있지 않음 · 중복 없음. minLength · maxLength = 0 이상 정수 · min ≤ max.
+                  pattern = JS RegExp (u 플래그) 로 컴파일. minimum ≤ maximum. multipleOf > 0
+values            기본값. properties 전부 (없음 = 설정 오류 "values.<키> is missing"), 각 값 = 그 property 규칙 통과 (타입 · enum · 범위 · pattern),
+                  모르는 키 = 설정 오류
+layout            선택. SettingsGroup[] 그대로: { kind: "group", title, items: [{ kind: "property", property } | { kind: "tool", tool, description? }] }
+                  property = schema 의 키 · 한 번만 (중복 = 설정 오류). 빠진 property = 호스트가 "Other settings" 그룹 (mext 는 채우지 않는다)
+                  tool.title (원문 deprecated, 호스트 무시) = 받지 않는다 (표시 = 참조 도구의 title → annotations.title → name)
+                  tool = 같은 서버 도구 이름. 검사 = 서버 생성: 노출 방식 (tools) 의 도구 목록에 없음 · 입력이 {} 를 받지 못함 ·
+                  settings 도구 자신 = 시작 실패 ("com.openai/settings: layout tool <이름> …")
+readTool · updateTool  선택. 도구 이름 (기본 settings.read · settings.update). 비어 있지 않음 · 서로 다름. 다른 도구 이름과 같음 = 시작 실패
+state             mext.config.ts state 필수. 없음 = 설정 오류 "com.openai/settings needs state (state: memoryState() for one process)"
+저장              state.store 키 mext:settings:<principal.id> = 기본값과 다른 값만 JSON { <키>: 값 }. ttl = 400일 (update 마다 새로)
+                  읽을 때 선언에 없는 키 · 지금 규칙에 맞지 않는 값 = 버린다 (그 키 = 기본값). 형식이 깨진 저장값 = 전부 기본값
+                  store 예외 = 도구 오류 EXECUTION_ERROR (값을 바꾸지 않는다)
+주체              principal 단위 (ChatGPT 사용자 = 서버 auth 가 정한 principal.id). ANONYMOUS (kind anonymous) = read = 기본값, update = UNAUTHENTICATED
+capability        initialize · server/discover capabilities.extensions["openai/settings"] = { readTool, updateTool }.
+                  2025 initialize = experimental["openai/settings"] 에도 같은 값 (원문 2025-11-25 예시 위치). 선언 없음 = capability · 도구 없음
+read 도구         inputSchema { type: "object", additionalProperties: false } · annotations { title: "Settings", readOnlyHint: true }
+                  outputSchema = 원문 예시 그대로 ({ schema: object, values: object, layout: array } · required schema · values)
+                  결과 structuredContent = { schema, values (현재 값 전부), layout? } · content = 같은 값 JSON text 1개
+                  arguments 에 키가 있음 = INVALID_ARGUMENT
+update 도구       inputSchema = { set: { properties (property 규칙, title · description 포함), minProperties 1, additionalProperties false } } (required set)
+                  annotations { title: "Update settings", readOnlyHint: false, destructiveHint: false, idempotentHint: true } · outputSchema { values } (원문)
+                  set 검사 = values 규칙 + 빈 set · 모르는 키 = INVALID_ARGUMENT (구조화 오류, 아무것도 저장하지 않는다)
+                  성공 = 저장 후 structuredContent { values (전부) } · content = JSON text
+도구 목록         두 도구 = 모든 주체 · 모든 클라이언트의 tools/list (expose · MCP Apps 판정 대상 아님). 순서 = 명령어 도구 뒤 read · update
+                  명령어가 아니다: help · manifest · 고객 CLI · HTTP API · 감사 · instrumentation 에 없다
+ctx.settings()    명령어 handler 에서 그 주체의 현재 값 (기본값 포함 전부, Promise). store 예외 = reject
+                  MCP 도구 호출 (http · stdio · mext start · handler.js) · HTTP API = 서버 state 의 저장값. 고객 CLI 원격 = 서버 실행이라 같다
+                  mext run · 로컬 bin = 그 프로세스 config.state 의 저장값 (memoryState = 기본값). 선언 없음 = {}
 ```
 
 ### 3.4 표준 승격
@@ -390,7 +478,7 @@ license · allowed-tools   선택. 문자열
 ## 6. `mext test --target openai`
 
 ```text
-명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex]
+명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
 대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
                   plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
 단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다)
@@ -412,6 +500,53 @@ license · allowed-tools   선택. 문자열
                   모의 호스트 호출의 거부 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) = fail 아님, 결과 그대로 표시 (서버가 정한 경계)
                   checks 경고 = warn (exit 0)
 --json            { target, url, profile, ok, steps: [{ name, status, items: [...] }] }
+--baseline <file> 기준 결과와 비교 (회귀 시험). file = 같은 명령의 --json 출력 그대로. 갱신 = 다시 --json > file
+                  비교 = target · profile · steps (name · status · items 의 status · tool · message · code · audit), 순서 포함
+                  제외 = url · ok · traceId · baseline (실행마다 바뀌는 값). message 안의 대상 url = "<url>" 로 바꿔 비교 (기준 파일 = 그 파일의 url)
+                  차이 = fail, 나아진 것 포함 (warn → pass · 항목 추가도 차이). 차이 있음 = ok false · exit 1
+                  기준 파일 없음 · JSON 아님 · 모양 아님 (target 문자열 · steps 배열 아님) = 사용법 오류 exit 2, 시험을 시작하지 않는다
+                  차이 단위 = target · profile (<필드>: <기준> → <현재>) · 단계 상태 (<단계>: <기준> → <현재>, 단계 없음 = none) ·
+                  항목 (단계별 순서 비교, - 기준에만 · + 현재에만)
+                  사람용 = 끝에 "Baseline: <file>" 절 (차이 줄 · 없으면 "no differences"), Result 줄에 차이 개수
+                  --json 에 baseline = { file, ok, differences: [{ kind: "field", field, baseline, current } | { kind: "status", step, baseline, current } |
+                  { kind: "removed" | "added", step, item }] } (baseline · current 없음 = null, item = 비교한 값)
+                  환경에 따라 바뀌는 항목 (codex 유무 · 감사 연결) 도 비교한다: 기준 = 같은 환경에서 저장 (CI = --no-codex 권장)
+```
+
+settings (com.openai/settings). 판정 = 실서버 출력 (mext 서버가 아니어도 같은 규칙). server/discover capabilities 의
+extensions["openai/settings"] (없으면 experimental["openai/settings"]) 가 있을 때만.
+
+```text
+2. 서버 점검      readTool · updateTool 이 비어 있지 않은 문자열 · tools/list 에 있음 (아님 = fail)
+                  read 도구: inputSchema required 있음 · annotations.readOnlyHint 가 true 아님 · outputSchema 없음 · required 에 schema · values 없음 = warn
+                  update 도구: inputSchema properties.set 없음 · required 에 set 없음 = warn
+3. 모의 호스트    settings 동작 1개 (read · update 왕복, 호스트가 부르는 모양 그대로):
+                  read {} → structuredContent 검사: schema.properties 원시 타입 (원문 규칙) · values 가 property 전부 · 각 값이 규칙 통과 ·
+                  layout property = schema 키 · layout tool = tools/list 에 있고 inputSchema required 없음. 위반 = fail
+                  왕복 = 첫 property 를 다른 유효 값으로 update { set: { <키>: 새 값 } } → 응답 values 에 반영 · read 다시 → 반영 ·
+                  원래 값으로 update (복원). 새 값: boolean = 반대 · enum = 다른 값 · number · integer = 범위 안 다른 값 · 그 외 = 같은 값
+                  반영 안 됨 = fail. 거부 (UNAUTHENTICATED 등) = info. 복원 실패 = warn ("settings left changed: <키>")
+5. 수동 체크리스트  "ChatGPT: plugin details page shows <n> settings (<그룹 제목들>); changing one persists after reopening"
+                  layout tool 마다 "<도구>: the settings button opens <the view in a modal | a spinner then a tooltip>" (MCP App 도구 = modal)
+```
+
+mext inspect ui Settings 탭 = ChatGPT plugin 상세 화면의 모의 (specs/inspector.md §5 웹 UI 에 더한다). 대상이 settings capability 를 광고할 때만.
+
+```text
+GET  /api/settings?as=      { capability: { readTool, updateTool } | null, read?: CallRecord, tools?: [{ name, title, app, listed }] }
+                            read = readTool {} 호출 기록 (value = structuredContent). tools = read 결과 layout 의 tool 항목 표시
+                            (title → annotations.title → name · app = _meta.ui.resourceUri 있음 · listed = tools/list 에 있음)
+POST /api/settings          { as, set } → { record: CallRecord } (updateTool { set } 호출). set = 바뀐 값만 (페이지가 계산). set 객체 아님 = 400
+POST /api/settings/tool     { as, tool } → { record: CallRecord } (그 도구 {} 호출, 도구 이름 그대로)
+화면          layout 그룹 순서대로 그룹 제목 + 컨트롤, layout 에 없는 property = 끝의 "Other settings" 그룹
+              boolean = 체크박스 · enum = 선택 · string = 입력란 · number · integer = 숫자 입력 (minimum · maximum · multipleOf = step)
+              title · description 표시. 바뀐 컨트롤 표시 + Save (바뀐 값만 보냄) · Reset (마지막 read 값)
+              Save 결과 values 로 컨트롤을 다시 채운다. 오류 = code · message 표시 (입력 값 유지)
+              tool 항목 = 버튼 (tools 의 title) + ChatGPT 동작 안내 (MCP App 도구 = modal 로 화면, 그 외 = spinner 뒤 tooltip).
+              누르면 POST /api/settings/tool → 결과 값 · 오류를 버튼 아래 표시. 화면 렌더 = Apps 패널 (같은 도구를 거기서 연다)
+프로필        페이지의 호출 프로필로 부른다. 프로필을 바꾸면 다시 read (주체별 값)
+호출 기록      read · update · tool 호출 = 호출 기록에 남는다 (CallRecord.via = { kind "settings", tool })
+없는 대상      Settings 탭 없음 · /api/settings = { capability: null }
 ```
 
 ## 7. 경계
@@ -428,7 +563,7 @@ mext inspect ui   file entrypoint 모의 열기 (Host 탭): 로컬 파일 선택
                   아니면 blob, content item _meta["openai/resource"] = { etag, writable: true }) · resources/subscribe · unsubscribe = 응답 {} ·
                   openai/resources/write = 메모리 사본 갱신 (디스크에 쓰지 않는다, ifMatch 불일치 = conflict) + notifications/resources/updated
                   host-resource:// URI 요청이 실서버로 새면 (중계) = 메시지 기록에 fail 표시. path _meta 주입 없음 (브라우저는 절대 경로를 모른다)
-서버 handler      structured settings 등 서버가 처리해야 하는 OpenAI 확장 = 후속 (§9)
+서버 handler      structured settings = com.openai/settings (§3.3, mext 가 도구 · 저장 처리). extended forms 등 그 외 = 후속 (§9)
 배포              publish · 제출 · marketplace 등록 = 하지 않는다 (산출물 · 시험까지)
 ```
 
@@ -436,6 +571,7 @@ mext inspect ui   file entrypoint 모의 열기 (Host 탭): 로컬 파일 선택
 
 ```text
 extensions · plugin · features 없음   tools/list · manifest · .mext/ · 설정 검사 = 지금과 같다
+mcp.extensions 없음                   capabilities · tools/list = 지금과 같다 (settings 도구 · capability 없음)
 mext build (target 없음)              plugin 설정이 있어도 .mext/targets/ 를 만들지 않는다
 새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
 ```
@@ -444,7 +580,9 @@ mext build (target 없음)              plugin 설정이 있어도 .mext/targets
 
 ```text
 claude target          Agent Plugins 포터블 묶음 + Claude 전용 extensions. 카탈로그 · plugin 설정 · T1 검사를 그대로 쓴다
-structured settings    OpenAI 확장 중 서버 handler 가 필요한 것 (structured settings · extended forms). 사용자 판단 대기 (다음 단계)
+extended forms         OpenAI 확장 중 서버 handler 가 필요한 나머지. 쓰임새가 생기면
+settings 감사          settings update 의 감사 이벤트 (지금 = 명령어가 아니라 감사 · instrumentation 없음). settings 를 명령어로 만들지 여부와 함께
+settings 저장 위치     state.store 외 저장소 (도입 프로젝트 DB) 주입. 지금 = state 재사용 (ttl 400일)
 file path _meta        file entrypoint 화면발 호출의 _meta["openai/resource"].path 를 handler 가 읽는 API
 hooks                  com.openai plugin 기능. hooks 플러그인은 공개 디렉터리 대상 아님 (OpenAI 문서)
 포털 제출 묶음         공개 디렉터리 포털 (With MCP = 원격 서버 + 인증 설정, Skills only ZIP = apps 금지). mcp.json 인증 표기 (§5) 를

@@ -1,10 +1,19 @@
-# 검증 (재사용): ci.yml (PR · 작업 브랜치 push) · release.yml (main push, release-please 전) 이 같은 job 을 부른다.
+# 검증 (재사용): ci.yml (PR) · release.yml (main push, release-please 전) 이 같은 job 을 부른다.
 # Node 최소 (22.18) · 24 · 최신 안정 major (26) = npm ci → build → check. Bun = test:bun. smoke = gnam verify · npm pack 설치 smoke · publish --dry-run
 # Actions 사용량: job 마다 timeout-minutes (실측 job 전체 5~6분, 멈춘 실행이 시간을 다 쓰지 않게 15). 캐시 없음 (setup-node cache 미사용 · setup-bun no-cache)
+# full = false (PR): Node 22.18 (check + test:bun, 같은 job) · package smoke 2개. full = true (main · 릴리스 전): 전체 6개
+#   근거: 2026-11-30 main 실행 job 분 (올림) = node 22.18 6 · 24 3 · 26 4 · bun 2 · inspector 1 · smoke 1 = 17분.
+#   PR = node 22.18 (+ bun 테스트 약 1분) 7 · smoke 1 = 약 8분 (약 50% 절감). 최소 지원 Node (22.18) 를 PR 에서 본다: 새 문법 · API 사용을 잡는 쪽.
+#   Node 24 · 26 · inspector 는 병합 뒤 main 검증 (release-please 전) 에서 잡는다. 실패하면 Release PR 이 만들어지지 않는다
 name: verify
 
 on:
   workflow_call:
+    inputs:
+      full:
+        description: "Node 24 · 26 · Bun job · MCP Inspector 까지 (main · 릴리스 전)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         # 최신 = 안정 major 를 직접 적는다 ("latest" 는 setup-node 가 v27.0.0-alpha 를 받았다). 새 major 안정판이 나오면 올린다
-        node: ["22.18.0", "24", "26"]
+        node: ${{ fromJSON(inputs.full && '["22.18.0", "24", "26"]' || '["22.18.0"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,9 +42,13 @@ jobs:
       # 예제 테스트의 로컬 bin (.mext/bin.js) 이 node_modules/@obov/mext/dist 를 import 한다. 새 checkout 에는 dist 가 없다
       - run: npm run build
       - run: npm run check
+      # PR (full 아님) = Bun job 대신 같은 job 에서 (설치 · 빌드 재사용)
+      - if: ${{ !inputs.full }}
+        run: npm run test:bun
 
   bun:
     name: bun
+    if: ${{ inputs.full }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -54,6 +67,7 @@ jobs:
   # MCP Apps (specs/apps.md §10.8): 공식 MCP Inspector CLI 로 examples/10-apps 의 화면 도구를 확인. mext dev · mext start (stdio)
   apps:
     name: mcp apps (inspector)
+    if: ${{ inputs.full }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -116,7 +130,16 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npx gnam verify
+      # gnam verify = 이번 변경분만: PR = base..head · main push = before..sha (새 브랜치 · 없는 before = 전체, gnam pushRange).
+      # 이미 병합된 history 는 그 PR 에서 검사했다. 전체 history 검사는 규칙 밖 제목으로 병합된 커밋 (e4f7a1e, #44) 이 이후 모든 실행을 막는다
+      - name: gnam verify (changes)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BASE" ]; then npx gnam verify --range "$BASE..$HEAD"
+          else npx gnam verify --push "$BEFORE" "$GITHUB_SHA"; fi
       - run: node scripts/smoke-pack.mjs .
       # 이미 배포된 버전 (main 의 다음 Release PR 전) = npm 11 의 publish --dry-run 이 거부하므로 pack --dry-run
       - name: npm publish --dry-run

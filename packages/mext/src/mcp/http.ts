@@ -14,6 +14,7 @@ import { allowedByFunction, hostAllowed, LOOPBACK_ENTRY, LOOPBACK_HOSTNAMES, typ
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
 import { createMcpServerFactory, principalAuthInfo, type McpCoreOptions } from "./server.ts"
+import { createSettingsRuntime, type SettingsRuntime, type SettingsValues } from "../settings.ts"
 import type { MextState } from "../state.ts"
 import { bridgeResourceUpdates, narrowListenRequest, resourceUpdatedFn, trackBody } from "./subscriptions.ts"
 import { hasTaskCommands, requestsTask } from "./tasks.ts"
@@ -74,6 +75,8 @@ export interface McpHttpOptions {
   instructions?: string
   /** 서버 capabilities 에 병합 (experimental) */
   capabilities?: McpCoreOptions["capabilities"]
+  /** mcp.extensions 의 서버 출력 (specs/extensions.md §2.4). McpCoreOptions.extensions */
+  extensions?: McpCoreOptions["extensions"]
   /** serverInfo.icons (인라인 값) */
   icons?: McpCoreOptions["icons"]
   /** 응답에 영향 없는 오류 보고 (auth 예외 · SDK 내부 오류) */
@@ -186,6 +189,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.name ? { name: options.name } : {}),
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.extensions ? { extensions: options.extensions } : {}),
     ...(options.icons ? { icons: options.icons } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     ...(options.progressInterval !== undefined ? { progressInterval: options.progressInterval } : {}),
@@ -487,7 +491,15 @@ function httpApiHandler(
     ...(options.audit ? { audit: options.audit } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
+    // ctx.settings = MCP 도구 호출과 같은 저장값 (specs/extensions.md §3.3). state 없음은 서버 factory 가 먼저 거부한다
+    ...(options.extensions?.settings && options.state
+      ? { settings: settingsReader(createSettingsRuntime(options.extensions.settings, options.state)) }
+      : {}),
   })
+}
+
+function settingsReader(runtime: SettingsRuntime): (principal: Principal) => Promise<SettingsValues> {
+  return (principal) => runtime.read(principal)
 }
 
 /** 루트 메타 · /health (specs/http.md §9). auth = api.auth > 최상위 auth. routes/index.ts · routes/health.ts 가 있으면 그 경로는 사용자 route */

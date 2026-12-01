@@ -6,6 +6,7 @@ import { join, resolve } from "node:path"
 import { CallError } from "../client/typed.ts"
 import type { CommandInfo, CommandList, InputAnswer, InputRequestInfo } from "../client/types.ts"
 import type { RemoteTool } from "../remote/client.ts"
+import { advertisedSettings } from "../settings.ts"
 import { OPENAI_UI_META_KEY } from "../ui.ts"
 import { VERSION } from "../version-constant.ts"
 import type { AgentClient } from "./agent.ts"
@@ -346,6 +347,28 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       pending.resolve(answer as InputAnswer)
       json(res, 200, { ok: true })
     },
+    // Settings 탭 (specs/extensions.md §6): ChatGPT plugin 상세 화면 모의. capability 없음 = null
+    "GET /api/settings": async (_req, res, url) => {
+      const profile = inspector.profile(url.searchParams.get("as") ?? undefined).name
+      const capability = await settingsCapability(profile)
+      if (!capability) return json(res, 200, { capability: null })
+      const read = await inspector.settingsCall(capability.readTool, {}, { profile })
+      json(res, 200, { capability, read, tools: await layoutTools(profile, read.value) })
+    },
+    "POST /api/settings": async (req, res) => {
+      const body = await readJson(req)
+      if (!isRecord(body.set)) throw new HttpError(400, "set must be an object of the changed values")
+      const profile = inspector.profile(typeof body.as === "string" ? body.as : undefined).name
+      const capability = await settingsCapability(profile)
+      if (!capability) throw new HttpError(404, "The target does not advertise openai/settings.")
+      json(res, 200, { record: await inspector.settingsCall(capability.updateTool, { set: body.set }, { profile }) })
+    },
+    "POST /api/settings/tool": async (req, res) => {
+      const body = await readJson(req)
+      if (typeof body.tool !== "string" || body.tool === "") throw new HttpError(400, "tool must be a tool name")
+      const profile = inspector.profile(typeof body.as === "string" ? body.as : undefined).name
+      json(res, 200, { record: await inspector.settingsCall(body.tool, {}, { profile }) })
+    },
     "GET /api/history": (_req, res) => json(res, 200, inspector.history()),
     "DELETE /api/history": (_req, res) => {
       inspector.clearHistory()
@@ -429,6 +452,28 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         streams.delete(res)
       })
     },
+  }
+
+  /** 광고된 settings 도구 이름 (extensions, 없으면 experimental). 없음 · 이름이 문자열 아님 = undefined */
+  const settingsCapability = async (profile: string): Promise<{ readTool: string; updateTool: string } | undefined> => {
+    const advertised = advertisedSettings(await inspector.apps(profile).capabilities().catch(() => undefined))
+    if (typeof advertised?.readTool !== "string" || typeof advertised.updateTool !== "string") return undefined
+    return { readTool: advertised.readTool, updateTool: advertised.updateTool }
+  }
+  /** read 결과 layout 의 tool 항목 표시 (ChatGPT 이름 순서 title → annotations.title → name · MCP App 도구 여부) */
+  const layoutTools = async (profile: string, read: unknown): Promise<{ name: string; title: string; app: boolean; listed: boolean }[]> => {
+    const layout = isRecord(read) && Array.isArray(read.layout) ? read.layout : []
+    const names = layout.flatMap((g) => (isRecord(g) && Array.isArray(g.items) ? g.items : [])).flatMap((i) => (isRecord(i) && i.kind === "tool" && typeof i.tool === "string" ? [i.tool] : []))
+    if (names.length === 0) return []
+    const tools = await inspector
+      .apps(profile)
+      .tools()
+      .catch(() => [] as RemoteTool[])
+    return names.map((name) => {
+      const tool = tools.find((t) => t.name === name)
+      const title = typeof tool?.title === "string" ? tool.title : typeof tool?.annotations?.title === "string" ? tool.annotations.title : name
+      return { name, title, app: isRecord(tool?._meta?.ui) && tool._meta.ui.resourceUri !== undefined, listed: tool !== undefined }
+    })
   }
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {

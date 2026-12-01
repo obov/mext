@@ -22,6 +22,7 @@ mext build --target openai
                  onboardingSkill = Skill 이름 → extensions["com.openai"].onboardingSkill (묶음에 없음 = INVALID_PLUGIN)
 mext test --target openai
                  산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) · 수동 체크리스트
+                 --baseline <file> = 저장한 --json 결과와 비교 (url · trace ID 제외), 차이 (개선 포함) = exit 1
 title · icons    defineCommand title (도구 title · annotations.title, 없음 = 명령어 ID) · icons (도구 icons), mext.config.ts mcp.icons (serverInfo.icons).
                  MCP Icon 형식. 상대 경로 = data: URI 인라인 (64KB 상한, 없음 · 초과 = 빌드 오류 INVALID_ICON)
 entrypoint 표시  entrypoints 를 선언한 명령어 = title · icons 필수 (ChatGPT 사이드바 · 탭 · 파일 메뉴의 이름 · 아이콘).
@@ -35,6 +36,9 @@ plugin 로고      interface logo · logoDark · composerIcon · composerIconDar
                  openai-local.marketplace.json, 설치 명령 안내). 기본 묶음의 .app.json + mcp.json = 경고 (연결 2개)
 com.openai/apps  id 의 plugin_ 접두 (ChatGPT 브라우저 URL 형태) = 떼고 경고. 형식 (asdk_app_ · connector_ · templated_apps_) 밖 = 경고 (upload = 오류)
 mcp.json         서버 = type · url 만 (OpenAI 문서의 extensions["com.openai"].auth 를 Codex 0.171 이 거부. specs/extensions.md §5)
+structured settings
+                 mext.config.ts mcp.extensions["com.openai"].settings (원문 schema · values · layout) → capability openai/settings ·
+                 settings.read · settings.update 도구 · state 저장 (주체 단위) · ctx.settings(). 기능 scope server (defineFeature emit capability)
 mext inspect     ui Host 탭 = openai/deepLink · file entrypoint 모의 열기 (host-resource:// read · subscribe · openai/resources/write 를 inspector 가 처리).
                  app = UI 자원 _meta["openai/ui"] 행 · 표시 방식 점검
 화면 시나리오    시나리오 ui 단계 (화면 열기 · click · fill · press · expect (요소 글자 · 수 · 화면발 호출) · screenshot, specs/apps.md §10.9).

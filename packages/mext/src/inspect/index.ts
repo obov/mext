@@ -42,6 +42,7 @@ export type {
   ViewCallOptions,
   ViewCallResult,
   ViewOrigin,
+  SettingsOrigin,
 } from "./inspector.ts"
 export {
   DEFAULT_PROFILE,

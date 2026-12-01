@@ -175,6 +175,7 @@ mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · 
 검사         Agent Plugins 스키마 사본 (INVALID_PLUGIN) · Agent Skills frontmatter (INVALID_SKILL) · Skill 본문의 없는 명령어 ID (경고)
 mext test --target openai   산출물 (메모리) · 서버 점검 · 모의 호스트 (entrypoint {} · file FileInput, 실서버 경로 · 감사) ·
              codex (임시 CODEX_HOME, 없으면 skip) · 수동 체크리스트. exit 0 · 1 (fail) · 2 (사용법)
+  --baseline <file>  저장한 --json 결과와 비교 (url · trace ID 제외). 차이 = 나아진 것 포함 exit 1 (회귀 시험)
 ```
 
 ## 고객 CLI
