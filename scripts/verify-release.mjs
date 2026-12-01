@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // push 전 로컬 사전 검사 (npm run verify:release). 커밋된 HEAD 를 임시 폴더에 새로 clone 해 CI 와 같은 순서로 검사한다:
-//   npm ci → npm run build → npx gnam verify → npm run check (Node 22) → npm run test:bun (Bun) → 패키지 smoke (scripts/smoke-pack.mjs)
+//   npm ci → npm run build → npx gnam verify (origin/main..HEAD) → npm run check (Node 22) → npm run test:bun (Bun) → 패키지 smoke (scripts/smoke-pack.mjs)
 // Node 22 = 지금 node 가 22 면 그대로, 아니면 $NVM_DIR/versions/node/v22.* (가장 높은 버전), 없으면 npx -p node@22 (내려받기)
 // 커밋하지 않은 변경은 검사 대상이 아니다 (경고만)
 import { execFileSync, spawnSync } from "node:child_process"
@@ -14,6 +14,9 @@ const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8" }).
 const root = git(["rev-parse", "--show-toplevel"], process.cwd())
 const head = git(["rev-parse", "HEAD"], root)
 if (git(["status", "--porcelain"], root) !== "") process.stderr.write("verify:release: 커밋하지 않은 변경은 검사하지 않는다 (HEAD 만)\n")
+/** gnam verify 범위 = origin/main 과 갈라진 뒤 (CI 의 PR 범위와 같다). origin/main 없음 = 전체 history */
+const base = spawnSync("git", ["merge-base", "HEAD", "origin/main"], { cwd: root, encoding: "utf8" })
+const gnamRange = base.status === 0 && base.stdout.trim() !== "" ? ` --range ${base.stdout.trim()}..HEAD` : ""
 
 const step = (name, cmd, args, options = {}) => {
   process.stderr.write(`\n== ${name}: ${cmd} ${args.join(" ")}\n`)
@@ -56,7 +59,7 @@ try {
   inNode22("node 22 버전", "node --version")
   inNode22("npm ci", "npm ci --no-audit --no-fund")
   inNode22("build", "npm run build")
-  inNode22("gnam verify", "npx gnam verify")
+  inNode22("gnam verify", `npx gnam verify${gnamRange}`)
   inNode22("check (Node 22)", "npm run check")
   step("test:bun (Bun)", "npm", ["run", "test:bun"], { cwd: clone })
   inNode22("pack smoke (Node 22)", "node scripts/smoke-pack.mjs .")
