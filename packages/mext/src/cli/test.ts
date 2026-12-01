@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
-import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { delimiter, dirname, join } from "node:path"
+import { delimiter, dirname, join, resolve } from "node:path"
 import type { AuditEvent } from "../audit.ts"
 import { declaredEntrypoints, entrypointLabelFindings, iconLabel, serverIconFindings, type LabelFinding, type LabelTool } from "../entrypoint-labels.ts"
 import type { Icon } from "../icons.ts"
@@ -55,6 +55,22 @@ export interface TestReport {
   profile?: string
   ok: boolean
   steps: TestStep[]
+  /** --baseline 비교 결과 (차이 있음 = ok false) */
+  baseline?: BaselineResult
+}
+
+/** 비교하는 항목 값 (traceId 제외, message 안의 대상 url = <url>) */
+export type BaselineItem = Pick<TestItem, "status" | "message" | "tool" | "code" | "audit">
+
+export type BaselineDifference =
+  | { kind: "field"; field: "target" | "profile"; baseline: string | null; current: string | null }
+  | { kind: "status"; step: string; baseline: string | null; current: string | null }
+  | { kind: "removed" | "added"; step: string; item: BaselineItem }
+
+export interface BaselineResult {
+  file: string
+  ok: boolean
+  differences: BaselineDifference[]
 }
 
 /** 서버가 정한 경계 (거부) = fail 아님 (specs/extensions.md §6) */
@@ -73,6 +89,7 @@ interface Flags {
   url?: string
   as?: string
   profiles?: string
+  baseline?: string
   json: boolean
   codex: boolean
 }
@@ -90,7 +107,10 @@ export async function testCommand(argv: readonly string[], io: CliIo): Promise<n
     return EXIT.usage
   }
   try {
-    const report = await runTest(flags, io)
+    // 기준 파일 오류 = 시험 전에 사용법 오류
+    const baseline = flags.baseline !== undefined ? readBaseline(io.cwd, flags.baseline) : undefined
+    const tested = await runTest(flags, io)
+    const report = baseline !== undefined ? withBaseline(tested, baseline, flags.baseline!) : tested
     io.stdout.write(flags.json ? formatJson(report) : formatReport(report))
     return report.ok ? EXIT.ok : EXIT.error
   } catch (error) {
@@ -111,9 +131,9 @@ function parseFlags(argv: readonly string[]): Flags {
     if (tok === "--help" || tok === "-h") throw new HelpRequested()
     if (tok === "--json") flags.json = true
     else if (tok === "--no-codex") flags.codex = false
-    else if (/^--(target|url|as|profiles)(=|$)/.test(tok)) {
+    else if (/^--(target|url|as|profiles|baseline)(=|$)/.test(tok)) {
       const eq = tok.indexOf("=")
-      const name = tok.slice(2, eq < 0 ? undefined : eq) as "target" | "url" | "as" | "profiles"
+      const name = tok.slice(2, eq < 0 ? undefined : eq) as "target" | "url" | "as" | "profiles" | "baseline"
       const value = eq < 0 ? argv[++i] : tok.slice(eq + 1)
       if (value === undefined || value === "" || (eq < 0 && value.startsWith("--"))) throw new UsageError(`--${name} requires a value`)
       if (flags[name] !== undefined) throw new UsageError(`--${name} given twice`)
@@ -520,6 +540,86 @@ function settingsManual(read: Record<string, unknown>, tools: readonly RemoteToo
 /** 수동 체크리스트의 entrypoint 위치 이름 */
 const ENTRYPOINT_PLACES: Readonly<Record<string, string>> = { global: "sidebar", thread: "thread tab menu", file: "open-with menu" }
 
+/* 기준 비교 (--baseline) */
+
+/** 기준 파일 = mext test --json 출력. 읽기 실패 · JSON 아님 · 모양 아님 = 사용법 오류 */
+function readBaseline(cwd: string, file: string): TestReport {
+  let text: string
+  try {
+    text = readFileSync(resolve(cwd, file), "utf8")
+  } catch {
+    throw new UsageError(`--baseline ${file}: cannot read the file`)
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    throw new UsageError(`--baseline ${file}: not JSON`)
+  }
+  const isItem = (i: unknown) => isRecord(i) && typeof i.status === "string" && typeof i.message === "string"
+  const isStep = (s: unknown) => isRecord(s) && typeof s.name === "string" && typeof s.status === "string" && Array.isArray(s.items) && s.items.every(isItem)
+  if (!isRecord(value) || typeof value.target !== "string" || !Array.isArray(value.steps) || !value.steps.every(isStep)) {
+    throw new UsageError(`--baseline ${file}: not a "${TEST_PROG} --json" report (target · steps)`)
+  }
+  return value as unknown as TestReport
+}
+
+/** 차이 있음 = ok false */
+function withBaseline(report: TestReport, baseline: TestReport, file: string): TestReport {
+  const differences = compareReports(baseline, report)
+  return { ...report, ok: report.ok && differences.length === 0, baseline: { file, ok: differences.length === 0, differences } }
+}
+
+/** 기준 ↔ 현재. 차이 = 나아진 것 포함 모두 (specs/extensions.md §6) */
+export function compareReports(baseline: TestReport, current: TestReport): BaselineDifference[] {
+  const differences: BaselineDifference[] = []
+  for (const field of ["target", "profile"] as const) {
+    if ((baseline[field] ?? null) !== (current[field] ?? null)) differences.push({ kind: "field", field, baseline: baseline[field] ?? null, current: current[field] ?? null })
+  }
+  const names = [...new Set([...baseline.steps.map((s) => s.name), ...current.steps.map((s) => s.name)])]
+  for (const name of names) {
+    const before = baseline.steps.find((s) => s.name === name)
+    const after = current.steps.find((s) => s.name === name)
+    if ((before?.status ?? null) !== (after?.status ?? null)) differences.push({ kind: "status", step: name, baseline: before?.status ?? null, current: after?.status ?? null })
+    const a = (before?.items ?? []).map((i) => baselineItem(i, baseline.url))
+    const b = (after?.items ?? []).map((i) => baselineItem(i, current.url))
+    for (const change of diffItems(a, b)) differences.push({ ...change, step: name })
+  }
+  return differences
+}
+
+function baselineItem(item: TestItem, url: string | undefined): BaselineItem {
+  const message = url ? item.message.split(url).join("<url>") : item.message
+  return {
+    status: item.status,
+    ...(item.tool !== undefined ? { tool: item.tool } : {}),
+    message,
+    ...(item.code !== undefined ? { code: item.code } : {}),
+    ...(item.audit !== undefined ? { audit: item.audit } : {}),
+  }
+}
+
+/** 순서 있는 비교: 최장 공통 부분열 밖 = removed (기준에만) · added (현재에만) */
+function diffItems(a: readonly BaselineItem[], b: readonly BaselineItem[]): { kind: "removed" | "added"; item: BaselineItem }[] {
+  const ka = a.map((i) => JSON.stringify(i))
+  const kb = b.map((i) => JSON.stringify(i))
+  const lcs = Array.from({ length: ka.length + 1 }, () => Array.from({ length: kb.length + 1 }, () => 0))
+  for (let i = ka.length - 1; i >= 0; i--) {
+    for (let j = kb.length - 1; j >= 0; j--) lcs[i]![j] = ka[i] === kb[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!)
+  }
+  const out: { kind: "removed" | "added"; item: BaselineItem }[] = []
+  let i = 0
+  let j = 0
+  while (i < ka.length || j < kb.length) {
+    if (i < ka.length && j < kb.length && ka[i] === kb[j]) {
+      i++
+      j++
+    } else if (j < kb.length && (i === ka.length || lcs[i]![j + 1]! >= lcs[i + 1]![j]!)) out.push({ kind: "added", item: b[j++]! })
+    else out.push({ kind: "removed", item: a[i++]! })
+  }
+  return out
+}
+
 /* 출력 */
 
 function skipped(name: TestStep["name"], reason: string): TestStep {
@@ -546,8 +646,22 @@ export function formatReport(report: TestReport): string {
     lines.push("", `${STEP_TITLES[step.name]}  ${step.status}`)
     lines.push(...table(step.items.map((i) => [i.status, i.tool !== undefined ? `${i.tool}: ${i.message}` : i.message])).map((l) => `  ${l}`))
   }
+  if (report.baseline) {
+    const { file, differences } = report.baseline
+    lines.push("", `Baseline: ${file}`)
+    if (differences.length === 0) lines.push("  no differences")
+    const rows = differences.map((d): string[] =>
+      d.kind === "field"
+        ? ["", d.field, `${d.baseline ?? "none"} → ${d.current ?? "none"}`]
+        : d.kind === "status"
+          ? ["", d.step, `${d.baseline ?? "none"} → ${d.current ?? "none"}`]
+          : [d.kind === "removed" ? "-" : "+", d.step, `${d.item.status}  ${d.item.tool !== undefined ? `${d.item.tool}: ` : ""}${d.item.message}`],
+    )
+    lines.push(...table(rows).map((l) => `  ${l}`))
+  }
   const count = (status: ItemStatus) => report.steps.reduce((n, s) => n + (s.name === "manual" ? 0 : s.items.filter((i) => i.status === status).length), 0)
-  lines.push("", `Result: ${count("fail")} fail, ${count("warn")} warn${report.ok ? "" : " (exit 1)"}`)
+  const baseline = report.baseline ? `, ${report.baseline.differences.length} baseline difference${report.baseline.differences.length === 1 ? "" : "s"}` : ""
+  lines.push("", `Result: ${count("fail")} fail, ${count("warn")} warn${baseline}${report.ok ? "" : " (exit 1)"}`)
   return `${lines.join("\n")}\n`
 }
 
@@ -556,7 +670,7 @@ export function testHelp(): string {
     "Test a client plugin bundle against a running server (no deploy, no publish).",
     "",
     "Usage:",
-    `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--json] [--no-codex]`,
+    `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--baseline <file>]`,
     "",
     "Steps:",
     ...table([
@@ -568,6 +682,8 @@ export function testHelp(): string {
     ]).map((l) => `  ${l}`),
     "",
     "Server: --url > MEXT_URL > this project's mext dev. Profiles: inspect/profiles.json (--as).",
+    "Baseline: --baseline <file> compares with a saved --json report (save: --json > <file>). Any difference fails, improvements included.",
+    "  The url and trace IDs are not compared. Save the baseline in the same environment (--no-codex in CI).",
     "Exit: 0 = no fail · 1 = a step failed · 2 = usage. Rejections (PERMISSION_DENIED · APPROVAL_REQUIRED …) and warnings are not failures.",
   ]
   return `${lines.join("\n")}\n`
