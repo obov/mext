@@ -319,7 +319,7 @@ describe("시나리오의 agent 단계 (§7)", () => {
           "steps[4].expect.audit: must be an array of objects (parts of audit events)",
           "steps[4].expect.none: must be an array of objects (parts of audit events)",
           "steps[5].expect.audit: must be an array of objects (parts of audit events)",
-          'steps[6]: needs "call" (a command ID), "commands", or "agent" (an instruction)',
+          'steps[6]: needs "call" (a command ID), "commands", "agent" (an instruction), or "ui" (a view tool)',
         ])
         return true
       },

@@ -23,6 +23,8 @@ export { permissionsAllow } from "./apps-sandbox.ts"
 export { auditChannel, devAuditSource, resolveAudit } from "./audit.ts"
 export type { AuditAvailability, AuditChannel, AuditSource, DevAuditCredentials, DevAuditSourceOptions } from "./audit.ts"
 export { startUiServer, UI_DEFAULT_PORT, UI_TOKEN_HEADER } from "./ui-server.ts"
+export { isUiDriver, VIEW_FRAMES, VIEW_STATUS } from "./ui-driver.ts"
+export type { UiDriver, UiOpenOptions, UiPage, UiPlugin, UiPluginContext } from "./ui-driver.ts"
 export type { UiServer, UiServerOptions } from "./ui-server.ts"
 export { createInspector, InspectUsageError, outcomeOf, redactValue, resolveTarget, toolResultOf } from "./inspector.ts"
 export type {
@@ -81,4 +83,10 @@ export type {
   ScenarioResult,
   ScenarioStep,
   StepResult,
+  UiAction,
+  UiExpect,
+  UiOutcome,
+  UiRunOptions,
+  UiStep,
+  ViewCallExpect,
 } from "./scenario.ts"

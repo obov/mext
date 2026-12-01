@@ -360,6 +360,26 @@ MEXT_HAPPY_AGENT_ID=<봇의 agent ID> MEXT_HAPPY_SOCKET=<데몬 socket 경로> M
 
 plugin 은 Happy 데몬의 세 경로 (메시지 전송 · 이벤트 스트림 · mode 조회) 만 부르고, 데몬 토큰은 파일 경로로만 받아 요청 헤더에만 쓴다.
 
+화면 검증 = 시나리오의 `ui` 단계 (MCP Apps 화면, [specs/apps.md §10.9](specs/apps.md)). 화면 도구를 열고 그 안에서 클릭 · 입력 · 확인 · 스크린샷을 한다. 여는 호출 · 판정은 inspector, 브라우저 조작은 드라이버 모듈.
+
+```json
+{ "as": "host", "steps": [
+  { "ui": "todos.list", "confirmed": true, "actions": [
+    { "fill": "input[name=text]", "text": "Buy milk" },
+    { "click": "#add button[type=submit]" },
+    { "expect": { "calls": [{ "tool": "todos.add", "ok": true }] } },
+    { "expect": { "selector": "#items li", "text": "Buy milk" } },
+    { "screenshot": "added" }
+  ] }
+] }
+```
+
+```sh
+mext inspect run --ui packages/mext-ui-playwright/src/index.ts inspect/ui/add-todo.json   # 스크린샷 = .mext/inspect/screenshots/<시나리오>/ (--screenshots <폴더>)
+```
+
+드라이버 = `UiDriver` (`@obov/mext/inspect`) 를 구현한 모듈. 저장소의 Playwright 드라이버 = [packages/mext-ui-playwright](packages/mext-ui-playwright/src/index.ts) (private, npm 배포 없음): 설치된 Google Chrome 또는 `MEXT_UI_BROWSER` (Chromium 실행 파일) 을 쓰고 브라우저를 내려받지 않는다. `MEXT_UI_HEADED=1` = 창 보이기. 실행 중 페이지는 확인 · 입력 창을 띄우지 않는다 (아니오 · 거절, `confirmed: true` 단계 = 화면발 호출도 확인 표시). 선택자 = CSS 권장 (드라이버를 바꿔도 같게).
+
 ## 관측 (instrumentation.ts)
 
 프로젝트 루트 `instrumentation.ts` (선택). `register()` = 프로세스당 1회, 설정 · 명령어 import 전 (dev · start · run · stdio). OpenTelemetry SDK (`@vercel/otel` · `@opentelemetry/sdk-node` NodeSDK) 를 여기서 시작한다. `onCommandError(error, { command, transport, principal })` = 핸들러 예외 보고.

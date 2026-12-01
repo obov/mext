@@ -168,7 +168,7 @@ function decorate() {
 new MutationObserver(decorate).observe(document.getElementById("center"), { childList: true })
 document.getElementById("profile").addEventListener("change", () => void loadViews())
 ;(function waitForPage() {
-  if (S.state && S.profile) void loadViews()
+  if (S.state && S.profile) void loadViews().then(() => (AUTO ? openRecorded() : undefined))
   else setTimeout(waitForPage, 100)
 })()
 
@@ -179,7 +179,40 @@ const now = () => performance.now()
 function mark(session, step, detail, bad) {
   if (session.steps.has(step)) return
   session.steps.set(step, { at: now(), ...(detail !== undefined ? { detail } : {}), ...(bad ? { bad: true } : {}) })
+  if (step === "tool-result" && session.auto) session.auto.textContent = "ready"
   render()
+}
+
+/**
+ * 자동 모드 (§10.9, ui.html AUTO): 시나리오 실행기가 부른 호출 기록으로 화면을 띄운다 (다시 호출하지 않는다).
+ * 상태 = #mext-view-status 글자 loading → ready (tool-result 전달) | failed: <이유>
+ */
+async function openRecorded() {
+  const status = h("output", { id: "mext-view-status", hidden: true }, "loading")
+  document.body.append(status)
+  const fail = (reason) => {
+    status.textContent = `failed: ${reason}`
+  }
+  try {
+    const view = P.views.get(AUTO.view)
+    if (!view || typeof view.resourceUri !== "string") return fail(`${AUTO.view} is not a view tool for ${S.profile} (_meta.ui.resourceUri)`)
+    const record = (await getJson("/api/history")).find((r) => r.id === AUTO.record)
+    if (!record) return fail(`call record ${AUTO.record} not found`)
+    const session = newSession(AUTO.view, view, S.profile, record.input)
+    session.auto = status
+    start([session])
+    session.call = { at: now(), cancelled: false, record }
+    session.callDone = Promise.resolve()
+    let resource
+    try {
+      resource = await getJson(`/api/apps/resource?uri=${encodeURIComponent(view.resourceUri)}&as=${encodeURIComponent(session.profile)}`)
+    } catch (error) {
+      resource = { ok: false, errors: [error.message] }
+    }
+    await present(session, resource)
+  } catch (error) {
+    fail(error.message)
+  }
 }
 
 /** 입력 폼 값으로 호출 + UI 자원 read (같은 프로필) → sandbox 에 렌더 */
@@ -290,6 +323,7 @@ function start(sessions) {
 /** 렌더하지 않는 화면: 이유만 */
 function stop(session, reason) {
   session.open = false
+  if (session.auto) session.auto.textContent = `failed: ${reason}`
   session.frame.replaceChildren(h("div", { class: "note" }, reason))
   render()
 }
@@ -490,7 +524,7 @@ const closeAll = () => Promise.all(P.sessions.map((session) => closeView(session
  * 화면의 tools/call → POST /api/apps/call (같은 프로필, 부모 = 화면을 띄운 호출). 입력 요청 = 입력 창, 승인 필요 (unconfirmed) = 확인 창 →
  * 예 = 확인 표시로 다시. 화면에 주는 것 = 최종 CallToolResult (거부 · 오류 = isError)
  */
-async function relay(session, params, confirmed = false) {
+async function relay(session, params, confirmed = AUTO ? AUTO.confirmed : false) {
   const entry = { at: now(), tool: params.name, arguments: params.arguments || {}, confirmed, record: null, result: null }
   session.calls.push(entry)
   renderPane()

@@ -211,6 +211,14 @@ const S = {
   settingsTools: {}, // 도구 버튼 결과 (도구 → text)
 }
 let form = { fields: [], json: null }
+/**
+ * 자동 모드 (specs/apps.md §10.9): ?view=<도구>&as=<프로필>&record=<기록 id> 로 연 페이지 = 시나리오 화면 단계. Apps 패널이 그 기록으로 화면을 띄운다.
+ * 사람 창 없음: 확인 · 승인 = 아니오 · 입력 요청 = 거절. confirmed=1 = 화면발 호출도 확인 표시로
+ */
+const AUTO = (() => {
+  const q = new URLSearchParams(location.search)
+  return q.has("view") ? { view: q.get("view"), as: q.get("as") || "", record: Number(q.get("record")), confirmed: q.get("confirmed") === "1" } : null
+})()
 
 const involved = () => [S.profile, ...[...S.compare].filter((p) => p !== S.profile)]
 const toast = (text) => {
@@ -618,6 +626,7 @@ async function run(profiles, confirmed) {
 /* ---------------------------------------------------------------- 창 (확인 · 입력 요청) */
 
 function ask({ title, body, buttons }) {
+  if (AUTO) return Promise.resolve(false)
   const dialog = $("dialog")
   return new Promise((resolve) => {
     let result
@@ -632,6 +641,7 @@ function ask({ title, body, buttons }) {
 }
 
 async function askInput(profile, id, request) {
+  if (AUTO) return false
   const who = h("p", { class: "muted" }, `${id} (as ${profile}) asks:`)
   if (request.kind === "confirm") {
     const yes = await ask({ title: "Confirm", body: [who, h("p", {}, request.message)], buttons: [{ label: "No", value: false }, { label: "Yes", value: true, primary: true }] })
@@ -1013,7 +1023,7 @@ function safeRead() {
 async function start() {
   S.state = await getJson("/api/state")
   const usable = S.state.profiles.filter((p) => p.available)
-  S.profile = (usable.find((p) => p.name === S.state.default) || usable[0] || S.state.profiles[0]).name
+  S.profile = AUTO && S.state.profiles.some((p) => p.name === AUTO.as) ? AUTO.as : (usable.find((p) => p.name === S.state.default) || usable[0] || S.state.profiles[0]).name
   ;[S.history, S.audit] = await Promise.all([getJson("/api/history"), getJson("/api/audit")])
   renderSide()
   await loadScenarios()

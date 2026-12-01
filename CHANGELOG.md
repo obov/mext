@@ -41,6 +41,9 @@ structured settings
                  settings.read · settings.update 도구 · state 저장 (주체 단위) · ctx.settings(). 기능 scope server (defineFeature emit capability)
 mext inspect     ui Host 탭 = openai/deepLink · file entrypoint 모의 열기 (host-resource:// read · subscribe · openai/resources/write 를 inspector 가 처리).
                  app = UI 자원 _meta["openai/ui"] 행 · 표시 방식 점검
+화면 시나리오    시나리오 ui 단계 (화면 열기 · click · fill · press · expect (요소 글자 · 수 · 화면발 호출) · screenshot, specs/apps.md §10.9).
+                 mext inspect run --ui <드라이버 모듈> [--screenshots <폴더>]. 계약 UiDriver (@obov/mext/inspect), 본체 의존성 추가 없음.
+                 Playwright 드라이버 = packages/mext-ui-playwright (private, 설치된 Chrome · MEXT_UI_BROWSER)
 ```
 
 ### main 에만 있던 기능의 변경 (v0.8.0 이후 · 릴리스 전)

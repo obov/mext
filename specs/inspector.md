@@ -69,7 +69,7 @@ default       프로필을 지정하지 않은 호출이 쓰는 이름. 없으�
 mext inspect commands [<namespace>]     명령어 목록 (네임스페이스별) + 안전성 (readOnly · destructive · 확인 · 승인)
 mext inspect show <id>                  명령어 하나: 설명 · 안전성 · scopes · 별칭 · 입력 스키마 · 예시 · 오류 code
 mext inspect call [플래그] <id> [입력]  호출. 입력 = mext run 과 같은 플래그 (--id usr_1 · positional) · --input-json '<json>'
-mext inspect run [<시나리오...>]        시나리오 실행 (§4). 경로 생략 = inspect/scenarios. --bail · --agent <모듈> (§7)
+mext inspect run [<시나리오...>]        시나리오 실행 (§4). 경로 생략 = inspect/scenarios. --bail · --agent <모듈> (§7) · --ui <모듈> (apps.md §10.9)
 mext inspect profiles                   프로필 목록 (이름 · 설명 · 토큰 환경변수 이름과 설정 여부 · 헤더 이름). 값은 출력하지 않는다
 mext inspect mcp-config                 에이전트 (Happy 봇) 가 이 서버를 MCP 서버로 쓰게 하는 설정 스니펫을 출력 (§7.1 전제). 파일을 쓰지 않는다
 mext inspect app [<id>]                 MCP Apps 화면 명령어 점검 (브라우저 없음). --strict. 사양 = specs/apps.md §10.7
@@ -139,6 +139,7 @@ as            프로필 이름. 단계 > 시나리오 > 프로필 파일의 defa
 단계 종류      call      = 명령어 호출. input · confirmed · answers · decline · expect · save
               agent     = 에이전트에게 지시하고 서버의 감사 이벤트를 비교 (§7)
               commands  = 그 프로필에게 보이는 목록 확인. visible (전부 보여야 한다) · hidden (전부 없어야 한다)
+              ui        = MCP Apps 화면을 열고 클릭 · 입력 · 확인 · 스크린샷 (specs/apps.md §10.9, mext inspect run --ui <드라이버>)
 expect        ok        true = 성공해야 한다 · false = 오류여야 한다
               value     성공 값의 일부. 객체 = 적은 키만 비교 (재귀) · 배열 = 길이와 각 요소 (요소는 같은 규칙) · 그 외 = 같은 값
               error     오류 code 문자열, 또는 오류 본문의 일부 { "code": …, "reason": … } (적은 키만 비교)
@@ -153,7 +154,7 @@ save          { "<변수>": "<값 경로>" }. 성공 값에서 점 구분 경로
 결과          단계마다 { step, name, as, pass, durationMs, outcome (ok · 값 또는 오류 본문 · commands 단계 = 보인 ID), failures: [{ path, expected, actual }],
               record (호출 기록 ID) }. name 을 적지 않으면 "<명령어> as <프로필>"
               시나리오 pass = 모든 단계 pass. 사람용 출력 = 단계별 ✓ · ✗ 한 줄 + 실패 항목, --json = 결과 객체
-형식 오류      모르는 키 · call 과 commands 를 같이 씀 · 없는 프로필 = 실행 전에 파일 경로 · 단계 번호와 함께 오류 (exit 2)
+형식 오류      모르는 키 · call · commands · agent · ui 중 둘 이상을 같이 씀 · 없는 프로필 = 실행 전에 파일 경로 · 단계 번호와 함께 오류 (exit 2)
 ```
 
 ## 5. 웹 UI
