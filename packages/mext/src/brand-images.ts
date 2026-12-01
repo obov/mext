@@ -6,7 +6,7 @@ export const BRAND_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 const MIN_SIDE = 48
 const MAX_SIDE = 4096
 
-type RasterFormat = "png" | "jpeg" | "webp"
+export type RasterFormat = "png" | "jpeg" | "webp"
 const RASTER_EXTENSIONS: Readonly<Record<string, RasterFormat>> = { ".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp" }
 
 /** 로고 파일 문제 (없음 = []). path = plugin 루트 기준 "./" 경로 (메시지용 · 확장자) */
@@ -58,7 +58,7 @@ function svgProblems(path: string, bytes: Uint8Array): string[] {
 const isNumber = (s: string): boolean => /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(s) && Number.isFinite(Number(s))
 
 /** raster 머리의 형식 · 크기. 모름 = undefined */
-function rasterSize(b: Uint8Array): { format: RasterFormat; width: number; height: number } | undefined {
+export function rasterSize(b: Uint8Array): { format: RasterFormat; width: number; height: number } | undefined {
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength)
   const ascii = (at: number, s: string): boolean => b.length >= at + s.length && Array.from(s, (c, i) => b[at + i] === c.charCodeAt(0)).every(Boolean)
   // PNG: 서명 8 바이트 + IHDR (너비 · 높이 big-endian)

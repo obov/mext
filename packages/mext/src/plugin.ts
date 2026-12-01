@@ -33,6 +33,8 @@ export const PLUGIN_NAME = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
 const PLUGIN_KEYS = ["name", "version", "description", "author", "homepage", "repository", "license", "keywords", "mcp", "extensions"]
 /** .codex-plugin 형식의 최상위 키 = plugin.extensions["com.openai"] 로 옮긴다 */
 const OPENAI_TOP_KEYS = ["interface", "apps", "skills", "mcpServers", "hooks", "onboardingSkill"]
+/** Claude plugin.json 전용 키 = plugin.extensions["com.anthropic"] 로 옮긴다 */
+const CLAUDE_TOP_KEYS = ["displayName", "icon", "documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"]
 const STRING_KEYS = ["version", "description", "homepage", "repository", "license"] as const
 
 /** plugin 설정 문제 (설정 오류 메시지, "plugin" 접두). 없음 = undefined */
@@ -41,6 +43,8 @@ export function pluginConfigProblem(value: unknown, catalog: ReadonlyMap<string,
   const p = value as Record<string, unknown>
   const misplaced = Object.keys(p).filter((k) => OPENAI_TOP_KEYS.includes(k))
   if (misplaced.length > 0) return `plugin.${misplaced[0]} belongs under plugin.extensions["com.openai"] (Agent Plugins manifests have no ${misplaced[0]} field)`
+  const claude = Object.keys(p).filter((k) => CLAUDE_TOP_KEYS.includes(k))
+  if (claude.length > 0) return `plugin.${claude[0]} belongs under plugin.extensions["com.anthropic"] (Claude plugin.json field)`
   const unknown = Object.keys(p).filter((k) => !PLUGIN_KEYS.includes(k))
   if (unknown.length > 0) return `unknown plugin key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`
   if (typeof p.name !== "string" || p.name.length > 64 || !PLUGIN_NAME.test(p.name)) {

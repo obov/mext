@@ -1,6 +1,7 @@
 import * as z from "zod"
 import type { Command } from "./command.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
+import type { PluginConfig } from "./plugin.ts"
 import type { Registry } from "./registry.ts"
 import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
 import { supportsUi, UI_EXTENSION, type CommandUi } from "./ui.ts"
@@ -65,13 +66,23 @@ export type MockHostAction =
   /** structured settings 왕복 (read · update · read · 복원, specs/extensions.md §6) */
   | { kind: "settings"; label: string; readTool: string; updateTool: string }
 
-/** plugin 출력 (scope plugin, specs/extensions.md §5): plugin.json extensions[<출력 namespace>] 병합 객체 · plugin 루트 파일 */
+/**
+ * plugin 출력 (scope plugin, specs/extensions.md §5): manifest 병합 객체 · plugin 루트 파일.
+ * 병합 위치 = target (openai = plugin.json extensions[<출력 namespace>] · claude = .claude-plugin/plugin.json 최상위)
+ */
 export interface PluginEmit {
   manifest?: Record<string, unknown>
   /** "./<경로>" → 내용 또는 { copy: 프로젝트 루트 기준 경로 } */
   files?: Record<string, string | Uint8Array | { copy: string }>
   /** 빌드 경고 */
   warnings?: string[]
+}
+
+export interface PluginEmitContext {
+  /** 프로젝트 루트 */
+  cwd: string
+  /** mext.config.ts plugin (검사 통과 값) */
+  plugin: PluginConfig
 }
 
 export interface FeatureEmitRule<V> {
@@ -82,8 +93,8 @@ export interface FeatureEmitRule<V> {
   /** toolMeta 를 받을 클라이언트가 선언해야 하는 extensions ID. 없음 = 모든 클라이언트 */
   requires?: readonly string[]
   /** scope plugin. plugin 묶음 출력 */
-  plugin?(value: V, context: { cwd: string }): PluginEmit
-  /** plugin 규칙이 쓰이는 target. 기본 = 출력 namespace 의 target (com.openai → openai) */
+  plugin?(value: V, context: PluginEmitContext): PluginEmit
+  /** plugin 규칙이 쓰이는 target. 기본 = 출력 namespace 의 target (com.openai → openai · com.anthropic → claude) */
   target?: string
   /** scope server. 서버 capabilities.extensions 에 병합할 { <capability 키>: 객체 } (2025 initialize = experimental 에도) */
   capability?(value: V): Record<string, Record<string, unknown>>

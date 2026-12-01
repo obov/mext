@@ -243,7 +243,10 @@ describe("examples/11-todo-app (mext dev)", () => {
   test("사용법 오류 = exit 2 (--target 없음 · 모르는 target · --as 여러 개 · 모르는 인자). --help = exit 0 · mext help 에 test", async () => {
     const cases: [string[], RegExp][] = [
       [[], /--target is required \(openai\)/],
-      [["--target", "claude"], /unknown target "claude"/],
+      [["--target", "foo"], /unknown target "foo"/],
+      // claude 시험 = 후속 (specs/extensions.md §9): build 만
+      [["--target", "claude"], /mext test supports --target openai only \(for claude: mext build --target claude, then claude plugin validate\)/],
+      [["--target", "all"], /mext test supports --target openai only/],
       [["--target", "openai", "--as", "host,viewer"], /--as takes one profile/],
       [["--target", "openai", "--watch"], /unexpected argument "--watch"/],
       [["--target"], /--target requires a value/],

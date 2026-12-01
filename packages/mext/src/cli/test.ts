@@ -17,7 +17,7 @@ import { loadProfiles, ProfileFileError } from "../inspect/profiles.ts"
 import { isRecord, type RemoteTool } from "../remote/client.ts"
 import type { Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
-import { assertTarget, TargetUsageError, TARGETS, type TargetBundle } from "../targets/common.ts"
+import { assertTarget, TARGET_ALL, TargetUsageError, TARGETS, type TargetBundle } from "../targets/common.ts"
 import { openAiTarget } from "../targets/openai.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
@@ -125,6 +125,9 @@ export async function testCommand(argv: readonly string[], io: CliIo): Promise<n
 
 class HelpRequested extends Error {}
 
+/** mext test 가 시험하는 target (specs/extensions.md §6) */
+const TESTED_TARGETS = ["openai"] as const
+
 function parseFlags(argv: readonly string[]): Flags {
   const flags: Flags = { json: false, codex: true }
   for (let i = 0; i < argv.length; i++) {
@@ -141,13 +144,17 @@ function parseFlags(argv: readonly string[]): Flags {
       flags[name] = value
     } else throw new UsageError(`unexpected argument "${tok}"`)
   }
-  if (flags.target === undefined) throw new UsageError(`--target is required (${TARGETS.join(", ")})`)
+  if (flags.target === undefined) throw new UsageError(`--target is required (${TESTED_TARGETS.join(", ")})`)
   if (flags.as?.includes(",")) throw new UsageError("--as takes one profile")
   return flags
 }
 
 async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   const config = await loadConfig(io.cwd)
+  // claude 시험 = 후속 (specs/extensions.md §9). build 가 아는 이름은 안내, 그 외 = 모르는 target
+  if (!(TESTED_TARGETS as readonly string[]).includes(flags.target!) && ([...TARGETS, TARGET_ALL] as readonly string[]).includes(flags.target!)) {
+    throw new TargetUsageError("mext test supports --target openai only (for claude: mext build --target claude, then claude plugin validate)")
+  }
   assertTarget(flags.target!, config.plugin)
   const profiles = loadProfiles(io.cwd, { ...(flags.profiles !== undefined ? { file: flags.profiles } : {}), env: io.env })
   const target = resolveTarget({ ...(flags.url !== undefined ? { url: flags.url } : {}), env: io.env, cwd: io.cwd })

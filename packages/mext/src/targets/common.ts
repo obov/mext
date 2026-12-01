@@ -13,13 +13,15 @@ import { pluginPathProblem } from "./agent-plugins.ts"
  * 대상별 생성 (manifest 모양 · 검사) = targets/<이름>.ts
  */
 
-export const TARGETS = ["openai"] as const
+export const TARGETS = ["openai", "claude"] as const
 export type TargetName = (typeof TARGETS)[number]
+/** --target all = TARGETS 전부 (mext build 만) */
+export const TARGET_ALL = "all"
 /** .mext 기준 산출 폴더 */
 export const TARGETS_DIR = "targets"
 
 /** 출력 namespace → 기본 target (emit 규칙에 target 이 없을 때) */
-const NAMESPACE_TARGETS: Readonly<Record<string, TargetName>> = { "com.openai": "openai" }
+const NAMESPACE_TARGETS: Readonly<Record<string, TargetName>> = { "com.openai": "openai", "com.anthropic": "claude" }
 
 /** --target 사용법 오류 (모르는 target · plugin 설정 없음). CLI exit 2 */
 export class TargetUsageError extends Error {
@@ -76,20 +78,22 @@ export interface TargetInput {
   archive?: boolean | undefined
 }
 
-/** target 이름 확인. 모르는 이름 · plugin 없음 = TargetUsageError */
-export function assertTarget(target: string, plugin: PluginConfig | undefined): asserts target is TargetName {
-  if (!(TARGETS as readonly string[]).includes(target)) throw new TargetUsageError(`unknown target "${target}" (available: ${TARGETS.join(", ")})`)
+/** target 이름 확인 (all = all 허용 시). 모르는 이름 · plugin 없음 = TargetUsageError */
+export function assertTarget(target: string, plugin: PluginConfig | undefined, options: { all?: boolean } = {}): asserts target is TargetName {
+  const names: readonly string[] = options.all === true ? [...TARGETS, TARGET_ALL] : TARGETS
+  if (!names.includes(target)) throw new TargetUsageError(`unknown target "${target}" (available: ${names.join(", ")})`)
   if (plugin === undefined) throw new TargetUsageError(`--target ${target} needs plugin in mext.config.ts (plugin: { name, … })`)
 }
 
 /** --bundle · --archive 조합 확인. 잘못된 값 · --target 없음 · upload 없는 --archive = TargetUsageError */
 export function assertBundle(target: string | undefined, bundle: string | undefined, archive: boolean | undefined): asserts bundle is BundleKind | undefined {
   if (bundle !== undefined && !(BUNDLES as readonly string[]).includes(bundle)) throw new TargetUsageError(`unknown bundle "${bundle}" (available: ${BUNDLES.join(", ")})`)
-  if (target === undefined && (bundle !== undefined || archive === true)) throw new TargetUsageError(`--${bundle !== undefined ? "bundle" : "archive"} needs --target openai`)
+  // --bundle · --archive = openai 전용 (claude · all 과 함께 = 오류)
+  if (target !== "openai" && (bundle !== undefined || archive === true)) throw new TargetUsageError(`--${bundle !== undefined ? "bundle" : "archive"} needs --target openai`)
   if (archive === true && bundle !== "upload") throw new TargetUsageError("--archive needs --bundle upload (the ZIP is for ChatGPT > Plugins > Upload plugin)")
 }
 
-/** 산출 폴더 이름 (.mext/targets 기준): openai · openai-upload · openai-local */
+/** 산출 폴더 이름 (.mext/targets 기준): openai · openai-upload · openai-local · claude */
 export function targetDirName(bundle: Pick<TargetBundle, "target" | "bundle">): string {
   return bundle.bundle !== undefined ? `${bundle.target}-${bundle.bundle}` : bundle.target
 }
@@ -120,7 +124,7 @@ export function emitPluginFeatures(input: TargetInput, plugin: PluginConfig, tar
     if (value === undefined || sink.skip?.(id) === true) continue
     for (const [ns, rule] of Object.entries(feature.emit)) {
       if (rule.plugin === undefined || (rule.target ?? NAMESPACE_TARGETS[ns]) !== target) continue
-      const emitted = rule.plugin(value, { cwd: input.cwd })
+      const emitted = rule.plugin(value, { cwd: input.cwd, plugin })
       const into = sink.into(ns)
       for (const [key, v] of Object.entries(emitted.manifest ?? {})) {
         if (key in into) sink.fail(`${id}: ${sink.where(ns, key)} is already set by another feature`)

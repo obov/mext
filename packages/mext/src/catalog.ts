@@ -361,8 +361,124 @@ export const openAiSettings = defineFeature({
   },
 })
 
+/**
+ * Claude plugin.json 의 Claude 전용 키 (specs/extensions.md §3.3 com.anthropic). 키 하나 = 기능 하나, 이름 = Claude 문서 키 그대로.
+ * 출력 = .claude-plugin/plugin.json 최상위 같은 키 (claude target)
+ */
+const CLAUDE_DOCS = "https://code.claude.com/docs/en/plugins-reference"
+
+function claudeManifestKey<V>(key: string, declare: z.ZodType<V>, anchor: string, copy = false): Feature<V> {
+  return defineFeature({
+    id: `com.anthropic/${key}`,
+    scope: "plugin",
+    status: "vendor",
+    source: `${CLAUDE_DOCS}#${anchor}`,
+    declare,
+    // 경로 값 (icon) = 프로젝트 루트의 같은 경로를 plugin 루트로 복사 (존재 · 루트 안 검사 = target)
+    emit: { "com.anthropic": { plugin: (value) => ({ manifest: { [key]: value }, ...(copy ? { files: { [value as string]: { copy: value as string } } } : {}) }) } },
+  })
+}
+
+export const claudeDisplayName = claudeManifestKey("displayName", text, "displayname")
+export const claudeIcon = claudeManifestKey("icon", relativePath, "directory-listing-fields", true)
+export const claudeDocumentationUrl = claudeManifestKey("documentationUrl", httpsUrl, "directory-listing-fields")
+export const claudeSupportUrl = claudeManifestKey("supportUrl", httpsUrl, "directory-listing-fields")
+export const claudePrivacyPolicyUrl = claudeManifestKey("privacyPolicyUrl", httpsUrl, "directory-listing-fields")
+export const claudeTermsOfServiceUrl = claudeManifestKey("termsOfServiceUrl", httpsUrl, "directory-listing-fields")
+
+/** marketplace 파일 (plugin 루트 = marketplace 루트) */
+export const CLAUDE_MARKETPLACE_FILE = ".claude-plugin/marketplace.json"
+
+/** marketplace-reference "Reserved names" 중 고정 이름 (사칭 판정은 claude plugin validate 몫) */
+const CLAUDE_RESERVED_MARKETPLACES = [
+  "claude-code-marketplace",
+  "claude-code-plugins",
+  "claude-plugins-official",
+  "anthropic-marketplace",
+  "anthropic-plugins",
+  "agent-skills",
+  "anthropic-agent-skills",
+  "life-sciences",
+  "knowledge-work-plugins",
+  "claude-for-legal",
+  "claude-for-financial-services",
+  "financial-services-plugins",
+  "first-party-plugins",
+  "claude-tag-plugins",
+  "claude-community",
+  "claude-plugins-community",
+  "healthcare",
+  "anthropic-plugin-directory",
+  "claude-plugin-directory",
+  "inline",
+  "builtin",
+  "skills-dir",
+  "synced",
+  "claude-plugin-test",
+]
+
+/** marketplace name 문제 (marketplace-reference "Top-level fields" · "Reserved names"). 없음 = undefined */
+export function claudeMarketplaceNameProblem(name: string): string | undefined {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.includes("..") || name.length > 128) {
+    return 'must be letters, digits, ".", "_" and "-", starting with a letter or digit (no "..", at most 128)'
+  }
+  if (CLAUDE_RESERVED_MARKETPLACES.includes(name.toLowerCase()) || name.toLowerCase().startsWith("claudeai-")) return `"${name}" is a reserved marketplace name`
+  return undefined
+}
+
+const claudeOwner = z.strictObject({ name: text, email: text.optional(), url: text.optional() })
+
+/**
+ * .claude-plugin/marketplace.json (specs/extensions.md §3.3): 묶음 폴더 = marketplace 루트, 항목 1개 (source "./").
+ * owner 기본 = plugin.author · description 기본 = plugin.description. owner 없음 = target 검사 (INVALID_PLUGIN)
+ */
+export const claudeMarketplace = defineFeature({
+  id: "com.anthropic/marketplace",
+  scope: "plugin",
+  status: "vendor",
+  source: "https://code.claude.com/docs/en/plugins/marketplace-reference",
+  declare: z.strictObject({
+    name: z.string().superRefine((v, ctx) => {
+      const problem = claudeMarketplaceNameProblem(v)
+      if (problem !== undefined) ctx.addIssue({ code: "custom", message: problem })
+    }),
+    owner: claudeOwner.optional(),
+    description: text.optional(),
+  }),
+  emit: {
+    "com.anthropic": {
+      plugin: (value, { plugin }) => {
+        const author = plugin.author?.name !== undefined ? plugin.author : undefined
+        const owner = value.owner ?? (author !== undefined ? Object.fromEntries((["name", "email", "url"] as const).flatMap((k) => (author[k] !== undefined ? [[k, author[k]]] : []))) : undefined)
+        const description = value.description ?? plugin.description
+        const marketplace = {
+          name: value.name,
+          ...(owner !== undefined ? { owner } : {}),
+          ...(description !== undefined ? { description } : {}),
+          plugins: [{ name: plugin.name, source: "./" }],
+        }
+        return { files: { [`./${CLAUDE_MARKETPLACE_FILE}`]: `${JSON.stringify(marketplace, null, 2)}\n` } }
+      },
+    },
+  },
+})
+
 /** 내장 기능. id 순 */
-export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiDisplayModes, openAiEntrypoints, openAiInterface, openAiOnboardingSkill, openAiSettings] as readonly Feature[]
+export const BUILTIN_FEATURES: readonly Feature[] = [
+  claudeDisplayName,
+  claudeDocumentationUrl,
+  claudeIcon,
+  claudeMarketplace,
+  claudePrivacyPolicyUrl,
+  claudeSupportUrl,
+  claudeTermsOfServiceUrl,
+  openAiApps,
+  openAiDisplayModes,
+  openAiEntrypoints,
+  openAiInterface,
+  openAiOnboardingSkill,
+  openAiSettings,
+] as readonly Feature[]
 
 /** 카탈로그 = 내장 + 프로젝트 features (id → 기능, id 순). 중복 id = TypeError */
 export function featureCatalog(extra: readonly Feature[] = []): ReadonlyMap<string, Feature> {

@@ -185,6 +185,7 @@ export type {
   FeatureTool,
   MockHostAction,
   PluginEmit,
+  PluginEmitContext,
 } from "./features.ts"
 export { BUILTIN_FEATURES, featureCatalog, fileEntrypointWarnings, OPENAI_CATEGORIES, OPENAI_DISPLAY_MODES, sampleFileInput } from "./catalog.ts"
 export type { OpenAiEntrypoint } from "./catalog.ts"
@@ -193,9 +194,10 @@ export type { PluginConfig, PluginExtensions } from "./plugin.ts"
 export { collectSkills, parseFrontmatter, skillFrontmatterProblems, unknownCommandRefs } from "./skills.ts"
 export type { FrontmatterValue, SkillCollection, SkillEntry, SkillWarning } from "./skills.ts"
 export { mcpConfigProblems, pluginManifestProblems, pluginPathProblem } from "./targets/agent-plugins.ts"
-export { TARGETS, TargetUsageError } from "./targets/common.ts"
+export { TARGET_ALL, TARGETS, TargetUsageError } from "./targets/common.ts"
 export type { BundleKind, TargetBundle, TargetInput, TargetName, TargetWarning } from "./targets/common.ts"
 export { openAiTarget } from "./targets/openai.ts"
+export { claudeManifestProblems, claudeMarketplaceProblems, claudeMcpProblems, claudeTarget } from "./targets/claude.ts"
 export { bundleUi, bundleUiViews, htmlExternals, sourceUiViews, UiBundleError, uiExternalWarnings } from "./ui-bundle.ts"
 export type { SourceUiViewsOptions, UiBundle, UiViewSet } from "./ui-bundle.ts"
 export { actionPath, assertHttpPaths, httpPaths } from "./http/paths.ts"

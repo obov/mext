@@ -165,8 +165,8 @@ export function openAiTarget(input: TargetInput): TargetBundle {
   }
 }
 
-/** build 출력 (specs/extensions.md §5). dir = 묶음 폴더 (상대 경로). ZIP · marketplace 파일 = 폴더 옆 */
-export function targetSummary(bundle: TargetBundle, dir: string): string {
+/** openai build 출력 (specs/extensions.md §5). dir = 묶음 폴더 (상대 경로). ZIP · marketplace 파일 = 폴더 옆 */
+export function openAiSummary(bundle: TargetBundle, dir: string): string {
   const parts = [
     `${bundle.name}${bundle.version !== undefined ? `@${bundle.version}` : ""}`,
     `${bundle.skills.length} skill${bundle.skills.length === 1 ? "" : "s"}`,

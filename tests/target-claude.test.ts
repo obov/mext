@@ -1,0 +1,245 @@
+import { after, before, describe, test } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { Readable } from "node:stream"
+import { z } from "zod"
+import { buildProject, claudeTarget, defineFeature, featureCatalog, loadConfig, runBuild, type CliIo, type Feature, type PluginConfig } from "@obov/mext"
+import { testCommand } from "../packages/mext/src/cli/test.ts"
+
+// claude target (specs/extensions.md §5.2 · §3.3 com.anthropic): .claude-plugin/plugin.json · .mcp.json · skills/ · marketplace.json ·
+// T2 검사 (INVALID_PLUGIN) · --target all
+
+const root = join(import.meta.dirname, "..")
+let tmp: string
+before(() => {
+  tmp = mkdtempSync(join(tmpdir(), "mext-target-claude-"))
+  symlinkSync(join(root, "node_modules"), join(tmp, "node_modules"), "dir")
+})
+after(() => rmSync(tmp, { recursive: true, force: true }))
+
+const PKG = JSON.stringify({ name: "x", type: "module", dependencies: { "@obov/mext": "*", zod: "*" } })
+const COMMAND = `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand({ description: "b", input: z.object({}), execute: () => 1 })\n`
+const skill = (name: string): string => `---\nname: ${name}\ndescription: Does ${name}\n---\nBody\n`
+
+function writeProject(name: string, files: Record<string, string | Buffer>): string {
+  const dir = join(tmp, name)
+  mkdirSync(dir, { recursive: true })
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true })
+    writeFileSync(join(dir, file), content)
+  }
+  return dir
+}
+
+// PNG 머리만 (icon 규칙은 머리의 형식 · 크기만 본다)
+function png(width: number, height: number): Buffer {
+  const b = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).copy(b)
+  b.write("IHDR", 12, "latin1")
+  b.writeUInt32BE(width, 16)
+  b.writeUInt32BE(height, 20)
+  return b
+}
+
+const target = (cwd: string, plugin: PluginConfig, extra: readonly Feature[] = []) => claudeTarget({ cwd, plugin, catalog: featureCatalog(extra) })
+const issuesOf = (bundle: { issues: { code: string; message: string }[] }) => bundle.issues.map((i) => [i.code, i.message])
+const warningsOf = (bundle: { warnings: { code: string; message: string }[] }) => bundle.warnings.map((w) => [w.code, w.message])
+
+async function cli(cwd: string, argv: string[], run: typeof runBuild = runBuild): Promise<{ code: number; stdout: string; stderr: string }> {
+  let stdout = ""
+  let stderr = ""
+  const io: CliIo = { cwd, isTTY: false, env: {}, stdin: Readable.from([]), stdout: { write: (s: string) => (stdout += s) }, stderr: { write: (s: string) => (stderr += s) } }
+  const code = await run(argv, io)
+  return { code, stdout, stderr }
+}
+
+describe("mext build --target claude", () => {
+  test("전체 필드: Claude Fields 표 순서 · icon 복사 · 서버 키 = mcp.name · https = 경고 없음 · 같은 입력 = 같은 바이트", async () => {
+    const dir = writeProject("full", {
+      "package.json": PKG,
+      "mext.config.ts": `export default { mcp: { name: "srv" }, plugin: { name: "full", version: "2.0.0", description: "Full", author: { name: "A", url: "https://a.example" },
+        homepage: "https://full.example.com", repository: "https://github.com/a/full", license: "MIT", keywords: ["k"], mcp: { url: "https://full.example.com/mcp" },
+        extensions: {
+          "com.openai": { interface: { displayName: "Full (ChatGPT)" } },
+          "com.anthropic": { termsOfServiceUrl: "https://full.example.com/terms", privacyPolicyUrl: "https://full.example.com/privacy", supportUrl: "https://full.example.com/help",
+            documentationUrl: "https://full.example.com/docs", icon: "./assets/icon.png", displayName: "Full", marketplace: { name: "full-plugins", description: "Full plugins" } } } } }\n`,
+      "commands/a/b.ts": COMMAND,
+      "assets/icon.png": png(512, 512),
+      "skills/a-skill/SKILL.md": skill("a-skill"),
+    })
+    const r = await cli(dir, ["--target", "claude"])
+    assert.equal(r.code, 0, r.stderr)
+    assert.equal(r.stderr, "")
+    assert.match(
+      r.stdout,
+      /\nPlugin \(claude\): \.mext\/targets\/claude\/ \(full@2\.0\.0, 1 skill, \.mcp\.json, marketplace\.json\)\nTry: claude --plugin-dir \.mext\/targets\/claude · claude plugin validate \.mext\/targets\/claude\/\.claude-plugin\/plugin\.json · claude plugin marketplace add \.\/\.mext\/targets\/claude\n$/,
+    )
+    const out = join(dir, ".mext/targets/claude")
+    const manifest = JSON.parse(readFileSync(join(out, ".claude-plugin/plugin.json"), "utf8")) as Record<string, unknown>
+    assert.deepEqual(Object.keys(manifest), [
+      "name",
+      "displayName",
+      "version",
+      "description",
+      "author",
+      "homepage",
+      "repository",
+      "license",
+      "keywords",
+      "icon",
+      "documentationUrl",
+      "supportUrl",
+      "privacyPolicyUrl",
+      "termsOfServiceUrl",
+    ])
+    assert.equal(manifest.displayName, "Full")
+    assert.deepEqual(readFileSync(join(out, "assets/icon.png")), png(512, 512))
+    assert.deepEqual(JSON.parse(readFileSync(join(out, ".claude-plugin/marketplace.json"), "utf8")), {
+      name: "full-plugins",
+      owner: { name: "A", url: "https://a.example" },
+      description: "Full plugins",
+      plugins: [{ name: "full", source: "./" }],
+    })
+    assert.deepEqual(Object.keys((JSON.parse(readFileSync(join(out, ".mcp.json"), "utf8")) as { mcpServers: object }).mcpServers), ["srv"])
+    // 만들지 않는 것: bin/ · Agent Plugins plugin.json · mcp.json
+    assert.equal(existsSync(join(out, "bin")) || existsSync(join(out, "plugin.json")) || existsSync(join(out, "mcp.json")), false)
+
+    const plugin = (await loadConfig(dir)).plugin!
+    const one = target(dir, plugin)
+    const two = target(dir, plugin)
+    assert.deepEqual([...one.files.keys()], [".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", ".mcp.json", "assets/icon.png", "skills/a-skill/SKILL.md"])
+    assert.deepEqual([...one.files].map(([k, v]) => [k, Buffer.from(v).toString("hex")]), [...two.files].map(([k, v]) => [k, Buffer.from(v).toString("hex")]))
+  })
+
+  test("INVALID_PLUGIN: 예약 이름 · author.name 없음 · homepage · marketplace owner 없음 · 공통 키 · 표 밖 키 · bin/ · 없는 경로", () => {
+    const dir = writeProject("invalid", { "assets/icon.png": png(512, 512) })
+    assert.deepEqual(issuesOf(target(dir, { name: "claude-tools" })), [["INVALID_PLUGIN", '.claude-plugin/plugin.json: name "claude-tools" is reserved: it passes as one of Anthropic\'s own (starts with claude-)']])
+    assert.deepEqual(issuesOf(target(dir, { name: "anthropic" })), [["INVALID_PLUGIN", '.claude-plugin/plugin.json: name "anthropic" is reserved: it passes as one of Anthropic\'s own (is anthropic)']])
+    assert.deepEqual(issuesOf(target(dir, { name: "my.official-claude" })), [
+      ["INVALID_PLUGIN", '.claude-plugin/plugin.json: name "my.official-claude" is reserved: it passes as one of Anthropic\'s own (puts official beside claude or anthropic)'],
+    ])
+    assert.deepEqual(issuesOf(target(dir, { name: "p", author: { email: "a@example.com" }, homepage: "docs" })), [
+      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: homepage must be a URL"],
+      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: author.name is required (Claude plugin author = { name, email?, url? })"],
+    ])
+    // owner 기본 = plugin.author. 둘 다 없음 = 오류 · description 없음 = 경고
+    const noOwner = target(dir, { name: "p", extensions: { "com.anthropic": { marketplace: { name: "p-plugins" } } } })
+    assert.deepEqual(issuesOf(noOwner), [
+      ["INVALID_PLUGIN", '.claude-plugin/marketplace.json: owner.name is required (set extensions["com.anthropic"].marketplace.owner or plugin.author.name)'],
+    ])
+    assert.deepEqual(warningsOf(noOwner), [["PLUGIN_TARGET", ".claude-plugin/marketplace.json: no description (set marketplace.description or plugin.description; claude plugin validate warns)"]])
+
+    // 프로젝트 기능 (target claude): 공통 키 · 표 밖 키 · bin/ 파일 · 없는 경로 · 다른 항목 이름의 marketplace.json
+    const rogue = defineFeature({
+      id: "com.example/rogue",
+      scope: "plugin",
+      status: "vendor",
+      declare: z.literal(true),
+      emit: {
+        "com.example": {
+          target: "claude",
+          plugin: () => ({
+            manifest: { version: "9", interface: {}, outputStyles: "./styles/" },
+            files: { "./bin/tool": "#!/bin/sh\n", "./.claude-plugin/marketplace.json": JSON.stringify({ name: "x", owner: { name: "o" }, description: "d", plugins: [{ name: "other", source: "." }] }) },
+          }),
+        },
+      },
+    })
+    assert.deepEqual(issuesOf(target(dir, { name: "p", extensions: { "com.example": { rogue: true } } }, [rogue])), [
+      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: version comes from plugin.version in mext.config.ts (a feature cannot set it)"],
+      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: unknown top-level key interface (Claude Code drops it)"],
+      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: outputStyles points to ./styles/, which is not in the bundle"],
+      ["INVALID_PLUGIN", '.claude-plugin/marketplace.json: plugins[0].name "other" must equal plugin.json name "p"'],
+      ["INVALID_PLUGIN", '.claude-plugin/marketplace.json: plugins[0].source must be "./" (the plugin root is the marketplace root)'],
+      ["INVALID_PLUGIN", "bin/tool: a top-level bin/ directory stops Chat and Cowork from installing the plugin"],
+    ])
+    // 예약 파일 = target 이 만든다
+    const reserved = defineFeature({
+      id: "com.example/reserved",
+      scope: "plugin",
+      status: "vendor",
+      declare: z.literal(true),
+      emit: { "com.example": { target: "claude", plugin: () => ({ files: { "./.mcp.json": "{}" } }) } },
+    })
+    assert.deepEqual(issuesOf(target(dir, { name: "p", extensions: { "com.example": { reserved: true } } }, [reserved])), [
+      ["INVALID_PLUGIN", "com.example/reserved: file ./.mcp.json is generated by the target"],
+    ])
+  })
+
+  test("경고: Anthropic 단어 이름 · icon 디렉터리 규칙 (svg · 크기). 정상 icon = 경고 없음", () => {
+    const dir = writeProject("warn", { "assets/icon.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"/>', "assets/small.png": png(256, 256), "assets/ok.png": png(1024, 1024) })
+    assert.deepEqual(warningsOf(target(dir, { name: "mcp-for-claude" })), [["PLUGIN_TARGET", `plugin name "mcp-for-claude" reads as one of Anthropic's own (claude plugin validate warns)`]])
+    const icon = (path: string) => warningsOf(target(dir, { name: "p", extensions: { "com.anthropic": { icon: path } } }))
+    assert.deepEqual(icon("./assets/icon.svg"), [
+      ["PLUGIN_TARGET", "com.anthropic/icon: ./assets/icon.svg: the Anthropic directory listing needs a square PNG or JPEG, 512 to 2048 px, under 2 MB (Claude Code ignores icon)"],
+    ])
+    assert.deepEqual(icon("./assets/small.png"), [["PLUGIN_TARGET", "com.anthropic/icon: ./assets/small.png: 256x256px; the Anthropic directory listing needs a square PNG or JPEG, 512 to 2048 px, under 2 MB"]])
+    assert.deepEqual(icon("./assets/ok.png"), [])
+    // 없는 파일 = 오류 (복사 실패 + 경로 값)
+    assert.deepEqual(issuesOf(target(dir, { name: "p", extensions: { "com.anthropic": { icon: "./assets/missing.png" } } })), [
+      ["INVALID_PLUGIN", "com.anthropic/icon: ./assets/missing.png not found"],
+      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: icon points to ./assets/missing.png, which is not in the bundle"],
+    ])
+  })
+
+  test("설정 오류: Claude 전용 키를 plugin 최상위에 · 예약 marketplace 이름 · http URL", async () => {
+    const cases: [string, RegExp][] = [
+      ['{ plugin: { name: "x", displayName: "X" } }', /plugin\.displayName belongs under plugin\.extensions\["com\.anthropic"\] \(Claude plugin\.json field\)/],
+      ['{ plugin: { name: "x", icon: "./i.png" } }', /plugin\.icon belongs under plugin\.extensions\["com\.anthropic"\]/],
+      ['{ plugin: { name: "x", extensions: { "com.anthropic": { marketplace: { name: "claude-plugins-official" } } } } }', /marketplace\.name: "claude-plugins-official" is a reserved marketplace name/],
+      ['{ plugin: { name: "x", extensions: { "com.anthropic": { marketplace: { name: "claudeai-x" } } } } }', /marketplace\.name: "claudeai-x" is a reserved marketplace name/],
+      ['{ plugin: { name: "x", extensions: { "com.anthropic": { marketplace: { name: "my plugins" } } } } }', /marketplace\.name: must be letters, digits/],
+      ['{ plugin: { name: "x", extensions: { "com.anthropic": { marketplace: { name: "m", owner: {} } } } } }', /marketplace\.owner\.name/],
+      ['{ plugin: { name: "x", extensions: { "com.anthropic": { supportUrl: "http://x.com" } } } }', /supportUrl: must be an https URL/],
+      ['{ plugin: { name: "x", extensions: { "com.anthropic": { icon: "icon.png" } } } }', /icon: must be a "\.\/" relative path/],
+      ['{ plugin: { name: "x", extensions: { "com.anthropic": { hooks: "./h.json" } } } }', /plugin\.extensions\["com\.anthropic"\]: unknown key "hooks"/],
+    ]
+    for (const [i, [value, message]] of cases.entries()) {
+      const dir = writeProject(`config-${i}`, { "mext.config.ts": `export default ${value}\n` })
+      await assert.rejects(loadConfig(dir), (e: Error) => e instanceof TypeError && message.test(e.message), value)
+    }
+  })
+
+  test("--target all = openai · claude 두 폴더 (openai 묶음은 --target openai 와 같은 바이트). --bundle · --archive + claude · all = exit 2", async () => {
+    const dir = writeProject("all", {
+      "package.json": PKG,
+      "mext.config.ts": `export default { plugin: { name: "both", version: "1.0.0", author: { name: "A" }, mcp: { url: "https://both.example.com/mcp" },
+        extensions: { "com.openai": { interface: { displayName: "Both" } }, "com.anthropic": { displayName: "Both" } } } }\n`,
+      "commands/a/b.ts": COMMAND,
+      "skills/Wrong/SKILL.md": skill("Wrong"),
+    })
+    // 두 묶음의 같은 Skill 오류 = 한 번, 아무것도 쓰지 않는다
+    await assert.rejects(buildProject({ cwd: dir, target: "all" }), (e: Error & { issues?: { code: string }[] }) => {
+      assert.deepEqual(e.issues?.map((i) => i.code), ["INVALID_SKILL"])
+      return true
+    })
+    rmSync(join(dir, "skills"), { recursive: true })
+    const r = await cli(dir, ["--target", "all"])
+    assert.equal(r.code, 0, r.stderr)
+    assert.match(r.stdout, /\nPlugin \(openai\): \.mext\/targets\/openai\/ \(both@1\.0\.0, 0 skills, mcp\.json\)\nPlugin \(claude\): \.mext\/targets\/claude\/ \(both@1\.0\.0, 0 skills, \.mcp\.json\)\n/)
+    const claude = JSON.parse(readFileSync(join(dir, ".mext/targets/claude/.claude-plugin/plugin.json"), "utf8")) as Record<string, unknown>
+    assert.deepEqual(claude, { name: "both", displayName: "Both", version: "1.0.0", author: { name: "A" } })
+    const all = readFileSync(join(dir, ".mext/targets/openai/plugin.json"))
+    const only = await buildProject({ cwd: dir, outDir: join(tmp, "all-openai"), target: "openai" })
+    assert.deepEqual(readFileSync(join(only.target!.dir, "plugin.json")), all)
+    assert.equal(only.targets?.length, 1)
+
+    const cases: [string[], RegExp][] = [
+      [["--target", "claude", "--bundle", "upload"], /error: --bundle needs --target openai/],
+      [["--target", "all", "--bundle", "local"], /error: --bundle needs --target openai/],
+      [["--target", "claude", "--archive"], /error: --archive needs --target openai/],
+    ]
+    for (const [argv, message] of cases) {
+      const res = await cli(dir, argv)
+      assert.equal(res.code, 2, argv.join(" "))
+      assert.match(res.stderr, message)
+    }
+    assert.match((await cli(dir, ["--help"])).stdout, /--target claude[\s\S]*--target all[\s\S]*targets\/claude\//)
+    // mext test = openai 만 (claude 시험 = 후속)
+    const t = await cli(dir, ["--target", "claude"], testCommand)
+    assert.equal(t.code, 2)
+    assert.match(t.stderr, /mext test supports --target openai only/)
+  })
+})
