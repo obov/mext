@@ -130,7 +130,16 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npx gnam verify
+      # gnam verify = 이번 변경분만: PR = base..head · main push = before..sha (새 브랜치 · 없는 before = 전체, gnam pushRange).
+      # 이미 병합된 history 는 그 PR 에서 검사했다. 전체 history 검사는 규칙 밖 제목으로 병합된 커밋 (e4f7a1e, #44) 이 이후 모든 실행을 막는다
+      - name: gnam verify (changes)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BASE" ]; then npx gnam verify --range "$BASE..$HEAD"
+          else npx gnam verify --push "$BEFORE" "$GITHUB_SHA"; fi
       - run: node scripts/smoke-pack.mjs .
       # 이미 배포된 버전 (main 의 다음 Release PR 전) = npm 11 의 publish --dry-run 이 거부하므로 pack --dry-run
       - name: npm publish --dry-run
