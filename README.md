@@ -181,7 +181,9 @@ mext build --target claude   .mext/targets/claude/ = .claude-plugin/plugin.json 
              Chat · Cowork · Claude Code 가 모두 설치하는 구성만 (bin/ · stdio 서버 · userConfig 없음). 묶음 폴더 = marketplace (source "./")
              검사 = Claude 예약 이름 · author.name · Fields 표 밖 키 · bin/ · 파일 한도 (INVALID_PLUGIN), loopback URL · icon 규칙 (경고)
              확인: claude --plugin-dir .mext/targets/claude · claude plugin validate .mext/targets/claude/.claude-plugin/plugin.json
-mext build --target all      openai + claude 를 한 번에. mext test 는 openai 만
+mext test --target claude   산출물 (메모리) · 서버 점검 (Claude 디렉터리 도구 요건: title · readOnlyHint 또는 destructiveHint · 이름 64자, 위반 = warn) ·
+             claude plugin validate --json (임시 폴더, 없으면 · --no-claude = skip) · 수동 체크리스트 (Claude Code · Chat · Cowork)
+mext build --target all      openai + claude 를 한 번에. mext test --target all = openai 단계 + claude 단계 한 보고서 (제목 [target], --baseline 키 target/name)
 ```
 
 ## 고객 CLI

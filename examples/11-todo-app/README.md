@@ -332,10 +332,14 @@ npx mext build --target all      # openai · claude 둘 다
 claude plugin validate .mext/targets/claude/.claude-plugin/plugin.json   # Validation passed
 claude --plugin-dir .mext/targets/claude plugin details todo           # Todo (todo) 0.1.0 · Skills (2) · MCP servers (1) todo
 claude --plugin-dir .mext/targets/claude mcp list                      # plugin:todo:todo: http://127.0.0.1:3310/mcp (HTTP) - ✔ Connected (npm run dev 중)
+npx mext test --target claude    # 산출물 · 서버 점검 (디렉터리 도구 요건) · claude plugin validate · 체크리스트 (npm run dev 중)
+npx mext test --target all --no-codex   # openai 단계 + claude 단계 한 보고서
 ```
 
 --plugin-dir = 그 실행만 로드 (설치 · 설정 변경 없음). 설치 = `claude plugin marketplace add ./.mext/targets/claude` → `claude plugin install todo@mext-todo` (사용자 설정에 기록).
 2026-12-01 실측 (claude 2.1.333): 위 세 명령 결과 그대로. Chat · Cowork 설치 (claude.ai Upload plugin · Add marketplace) = 미실측.
+mext test --target claude = 0 fail, 5 warn: loopback URL 1 · title 없는 도구 4 (todos.add · clear-done · remove · toggle, 디렉터리 제출 요건).
+validate = provides mcp todo http · todo:todo-setup · todo:todo-triage, directory info ICON_MISSING · PRIVACY_URL_MISSING (사용자 설정 변경 없음).
 
 ```text
 .claude-plugin/plugin.json        name · displayName "Todo" · version · description · author · license
