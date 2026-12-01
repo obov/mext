@@ -1,5 +1,6 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -9,9 +10,10 @@ import { buildProject, claudeTarget, defineFeature, featureCatalog, loadConfig, 
 import { testCommand } from "../packages/mext/src/cli/test.ts"
 
 // claude target (specs/extensions.md §5.2 · §3.3 com.anthropic): .claude-plugin/plugin.json · .mcp.json · skills/ · marketplace.json ·
-// T2 검사 (INVALID_PLUGIN) · --target all
+// T2 검사 (INVALID_PLUGIN) · --target all · claude plugin validate (PATH 에 claude 가 있을 때)
 
 const root = join(import.meta.dirname, "..")
+const TODO = join(root, "examples/11-todo-app")
 let tmp: string
 before(() => {
   tmp = mkdtempSync(join(tmpdir(), "mext-target-claude-"))
@@ -56,6 +58,46 @@ async function cli(cwd: string, argv: string[], run: typeof runBuild = runBuild)
 }
 
 describe("mext build --target claude", () => {
+  test("examples/11-todo-app: .claude-plugin/plugin.json · marketplace.json · .mcp.json (http) · skills/. com.openai 선언은 들어가지 않는다", async () => {
+    const outDir = join(tmp, "todo-out")
+    const built = await buildProject({ cwd: TODO, outDir, target: "claude" })
+    assert.deepEqual(built.files.filter((f) => f.startsWith("targets/")), [
+      "targets/claude/.claude-plugin/marketplace.json",
+      "targets/claude/.claude-plugin/plugin.json",
+      "targets/claude/.mcp.json",
+      "targets/claude/skills/todo-setup/SKILL.md",
+      "targets/claude/skills/todo-triage/SKILL.md",
+    ])
+    const dir = join(outDir, "targets/claude")
+    assert.equal(
+      readFileSync(join(dir, ".claude-plugin/plugin.json"), "utf8"),
+      `${JSON.stringify({ name: "todo", displayName: "Todo", version: "0.1.0", description: "Todo list with a view", author: { name: "mext examples" }, license: "MIT" }, null, 2)}\n`,
+    )
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, ".claude-plugin/marketplace.json"), "utf8")), {
+      name: "mext-todo",
+      owner: { name: "mext examples" },
+      description: "Todo list with a view",
+      plugins: [{ name: "todo", source: "./" }],
+    })
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, ".mcp.json"), "utf8")), { mcpServers: { todo: { type: "http", url: "http://127.0.0.1:3310/mcp" } } })
+    for (const name of ["todo-setup", "todo-triage"]) {
+      assert.equal(readFileSync(join(dir, `skills/${name}/SKILL.md`), "utf8"), readFileSync(join(TODO, `skills/${name}/SKILL.md`), "utf8"))
+    }
+    // mext dev 주소 (loopback http) = Claude Code 에서만 붙는다
+    assert.deepEqual(
+      built.warnings.filter((w) => w.code === "PLUGIN_TARGET").map((w) => w.message),
+      [".mcp.json: todo url http://127.0.0.1:3310/mcp is loopback http: Chat and Cowork connect to connectors from Anthropic's servers, so only Claude Code reaches it (use the public https URL)"],
+    )
+    // openai 묶음이 없는 빌드 = entrypoint 표시 판정은 경고 (todo 예제는 title · icons 가 있어 없음)
+    assert.deepEqual(built.warnings.filter((w) => w.code === "ENTRYPOINT_LABEL"), [])
+    assert.deepEqual({ name: built.target?.name, skills: built.target?.skills, mcp: built.target?.mcp, targets: built.targets?.map((t) => t.target) }, {
+      name: "todo",
+      skills: ["todo-setup", "todo-triage"],
+      mcp: true,
+      targets: ["claude"],
+    })
+  })
+
   test("전체 필드: Claude Fields 표 순서 · icon 복사 · 서버 키 = mcp.name · https = 경고 없음 · 같은 입력 = 같은 바이트", async () => {
     const dir = writeProject("full", {
       "package.json": PKG,
@@ -241,5 +283,29 @@ describe("mext build --target claude", () => {
     const t = await cli(dir, ["--target", "claude"], testCommand)
     assert.equal(t.code, 2)
     assert.match(t.stderr, /mext test supports --target openai only/)
+  })
+})
+
+// claude plugin validate (specs/extensions.md §5.2 "claude CLI"): PATH 에 claude 가 있을 때만. 사용자 설정을 바꾸지 않는 읽기 명령
+const claudeCli = spawnSync("claude", ["--version"], { encoding: "utf8" })
+const hasClaude = claudeCli.status === 0
+
+describe("claude plugin validate (로컬 claude CLI)", () => {
+  test("examples/11-todo-app 묶음: plugin.json · marketplace.json = 오류 · 경고 없음", { skip: hasClaude ? false : "claude not on PATH" }, async () => {
+    const outDir = join(tmp, "todo-validate")
+    const built = await buildProject({ cwd: TODO, outDir, target: "claude" })
+    const dir = built.target!.dir
+    for (const file of [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
+      const r = spawnSync("claude", ["plugin", "validate", "--json", join(dir, file)], { encoding: "utf8" })
+      assert.equal(r.status, 0, `${file}: ${r.stdout}${r.stderr}`)
+      const report = JSON.parse(r.stdout) as { success: boolean; manifest: { errors: unknown[]; warnings: unknown[] }; provides: { mcpServers: { name: string; type: string }[]; skills: string[] } | null }
+      assert.equal(report.success, true, file)
+      assert.deepEqual([report.manifest.errors, report.manifest.warnings], [[], []], `${file} (claude ${claudeCli.stdout.trim()})`)
+      // provides = plugin manifest 검사에만 (marketplace = null)
+      if (file.endsWith("plugin.json")) {
+        assert.deepEqual(report.provides?.mcpServers.map((s) => [s.name, s.type]), [["todo", "http"]])
+        assert.deepEqual(report.provides?.skills, ["todo:todo-setup", "todo:todo-triage"])
+      }
+    }
   })
 })

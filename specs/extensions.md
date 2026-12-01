@@ -566,7 +566,8 @@ plugin.json       최상위 키 = Claude Fields 표 (닫힌 목록. 모르는 �
 name              Agent Plugins 패턴 (§2.2) 통과 후 Claude 예약 규칙 (plugins-reference "name", 대소문자 무시 · 구분자 연속 = 하나):
                   claude- · anthropic- · anthropics- · cc-plugin- 접두 · claude · anthropic · anthropics · claude-code · claude-mods ·
                   official 이 claude · anthropic 옆 = INVALID_PLUGIN. 그 외 claude · anthropic · anthropics 단어 = 경고
-경로 값           plugin.json 의 "./" 문자열 = 루트 안 · 묶음에 있는 파일 (§5 경로와 같은 규칙)
+경로 값           plugin.json 의 "./" 문자열 = 루트 안 · 묶음에 있는 파일 (§5 경로와 같은 규칙). 끝 "/" = 폴더 (Claude 컴포넌트 경로
+                  "./styles/"), 그 아래 파일이 묶음에 있으면 통과
 .mcp.json         서버 = { type: "http", url } (닫힌 키). url = 절대 URL
                   url 이 loopback http = 경고: Chat · Cowork 는 Anthropic 서버에서 연결하므로 (mcp.md "claude.ai connectors connect from
                   Anthropic's servers") Claude Code 에서만 붙는다. 공개 주소 = https

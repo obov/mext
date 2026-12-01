@@ -20,6 +20,12 @@ mext build --target openai
                  .mext/targets/openai/ = Agent Plugins 1.0 plugin 루트 (plugin.json · mcp.json · skills/ · .app.json · 자산).
                  검사 = INVALID_PLUGIN · INVALID_SKILL (Agent Skills frontmatter), Skill 본문의 없는 명령어 ID = 경고
                  onboardingSkill = Skill 이름 → extensions["com.openai"].onboardingSkill (묶음에 없음 = INVALID_PLUGIN)
+mext build --target claude
+                 .mext/targets/claude/ = Claude plugin (Chat · Cowork · Code): .claude-plugin/plugin.json · .mcp.json (고정 URL http 서버) · skills/ ·
+                 선택 .claude-plugin/marketplace.json (묶음 폴더 = marketplace). Claude 전용 필드 = plugin.extensions["com.anthropic"]
+                 (displayName · icon · documentationUrl · supportUrl · privacyPolicyUrl · termsOfServiceUrl · marketplace).
+                 검사 = 예약 이름 · author.name · Fields 표 밖 키 · bin/ · 파일 한도 INVALID_PLUGIN, loopback URL · icon 디렉터리 규칙 경고.
+                 --target all = openai + claude. defineFeature emit.plugin context 에 plugin (설정 값)
 mext test --target openai
                  산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) · 수동 체크리스트
                  --baseline <file> = 저장한 --json 결과와 비교 (url · trace ID 제외), 차이 (개선 포함) = exit 1

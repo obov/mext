@@ -120,6 +120,8 @@ describe("mext build --target openai", () => {
           name: "todo",
           version: "0.1.0",
           description: "Todo list with a view",
+          author: { name: "mext examples" },
+          license: "MIT",
           extensions: {
             "com.openai": {
               interface: {
