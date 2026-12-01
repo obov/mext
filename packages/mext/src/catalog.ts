@@ -1,6 +1,7 @@
 import * as z from "zod"
 import { defineFeature, isFeature, type Feature, type MockHostAction } from "./features.ts"
 import { SKILL_FILE, SKILL_NAME, SKILLS_DIR } from "./skills.ts"
+import { advertisedSettings, SETTINGS_CAPABILITY, settingsCapability, settingsDeclarationSchema, settingsServerFindings } from "./settings.ts"
 // ui.ts 상수를 import 하지 않는다: ui.ts → registry.ts → catalog.ts 순환에서 이 모듈 평가가 먼저 끝난다 (TDZ)
 const UI_EXTENSION = "io.modelcontextprotocol/ui"
 const UI_ENTRYPOINTS = ["global", "thread"] as const
@@ -337,8 +338,31 @@ function displayModeChecks(meta: unknown): string[] {
   return warnings
 }
 
+/**
+ * ChatGPT plugin 상세 화면의 설정 (specs/extensions.md §3.3). 선언 = 원문 SettingsReadResult 의 schema · values (기본값) · layout.
+ * 출력 = capability. 두 도구 · 저장 = mext 서버 (settings.ts, mcp/server.ts)
+ */
+export const openAiSettings = defineFeature({
+  id: "com.openai/settings",
+  scope: "server",
+  status: "vendor",
+  source: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#structured-settings",
+  declare: settingsDeclarationSchema,
+  emit: { "com.openai": { capability: (value) => ({ [SETTINGS_CAPABILITY]: settingsCapability(value) }) } },
+  // 도구 모양 (read · update). tools/list 에 없는 도구 = mext test 단계 2 가 목록 전체로 본다
+  checks: (tool, context) =>
+    settingsServerFindings(context?.server, [tool])
+      .warn.filter((w) => w.tool === tool.name)
+      .map((w) => w.message),
+  mockHost(tool, context) {
+    const advertised = advertisedSettings(context?.server)
+    if (advertised?.readTool !== tool.name || typeof advertised.updateTool !== "string") return []
+    return [{ kind: "settings", label: "settings round trip (read {} · update { set } · read · restore)", readTool: tool.name, updateTool: advertised.updateTool }]
+  },
+})
+
 /** 내장 기능. id 순 */
-export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiDisplayModes, openAiEntrypoints, openAiInterface, openAiOnboardingSkill] as readonly Feature[]
+export const BUILTIN_FEATURES: readonly Feature[] = [openAiApps, openAiDisplayModes, openAiEntrypoints, openAiInterface, openAiOnboardingSkill, openAiSettings] as readonly Feature[]
 
 /** 카탈로그 = 내장 + 프로젝트 features (id → 기능, id 순). 중복 id = TypeError */
 export function featureCatalog(extra: readonly Feature[] = []): ReadonlyMap<string, Feature> {

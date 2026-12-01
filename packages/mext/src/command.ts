@@ -11,6 +11,7 @@ import {
 } from "./http/definition.ts"
 import type { Principal } from "./principal.ts"
 import type { CommandExtensions } from "./features.ts"
+import type { SettingsValues } from "./settings.ts"
 import type { CommandUi } from "./ui.ts"
 import { copyIcons, iconsProblem, type Icon } from "./icons.ts"
 
@@ -70,6 +71,11 @@ export interface CommandContext {
    * state 없음 · 구독 없음 · 로컬 CLI 실행 = no-op. bus 발행 실패 = stderr 1줄 (거부하지 않음)
    */
   resourceUpdated(uri: string): Promise<void>
+  /**
+   * 이 주체의 structured settings 현재 값 (기본값 포함 전부, specs/extensions.md §3.3 com.openai/settings).
+   * MCP 도구 호출 · HTTP API = 서버 state, mext run · 로컬 bin = 그 프로세스 config.state. 선언 없음 = {}. store 예외 = reject
+   */
+  settings(): Promise<SettingsValues>
 }
 
 export type InputSchema = z.ZodObject

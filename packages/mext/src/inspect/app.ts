@@ -61,6 +61,8 @@ export interface AppsClient {
   callTool(tool: RemoteTool, args: Record<string, unknown>): Promise<Record<string, unknown>>
   /** server/discover 결과 _meta["io.modelcontextprotocol/serverInfo"] (없음 = undefined). 실패 = 던진다 */
   serverInfo(): Promise<Record<string, unknown> | undefined>
+  /** server/discover 결과 capabilities (없음 = undefined). 실패 = 던진다 */
+  capabilities(): Promise<Record<string, unknown> | undefined>
 }
 
 export function createAppsClient(options: AppsClientOptions): AppsClient {
@@ -84,6 +86,10 @@ export function createAppsClient(options: AppsClientOptions): AppsClient {
       const result = await client.request("server/discover")
       const info = isRecord(result._meta) ? result._meta[SERVER_INFO_META_KEY] : undefined
       return isRecord(info) ? info : undefined
+    },
+    async capabilities() {
+      const result = await client.request("server/discover")
+      return isRecord(result.capabilities) ? result.capabilities : undefined
     },
   }
 }

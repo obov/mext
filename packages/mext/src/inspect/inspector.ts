@@ -106,8 +106,15 @@ export interface CallRecord {
    */
   traceId: string
   exchanges: Exchange[]
-  /** 화면이 부른 호출 (specs/apps.md §10.4). 없음 = inspector 에서 부른 호출 */
-  via?: ViewOrigin
+  /** 화면이 부른 호출 (specs/apps.md §10.4) · Settings 탭의 호출 (specs/extensions.md §6). 없음 = inspector 에서 부른 호출 */
+  via?: ViewOrigin | SettingsOrigin
+}
+
+/** Settings 탭 (ChatGPT plugin 상세 화면 모의) 의 호출 */
+export interface SettingsOrigin {
+  kind: "settings"
+  /** 부른 도구 이름 (readTool · updateTool) */
+  tool: string
 }
 
 /** 화면발 호출의 출처 */
@@ -207,6 +214,8 @@ export interface Inspector {
    * 기록 = via view. dispatcher (execute · query · mutate) = 인자의 command · args 로 호출
    */
   viewCall(tool: string, args?: Record<string, unknown>, options?: ViewCallOptions): Promise<ViewCallResult>
+  /** Settings 탭의 도구 호출 (도구 이름 · 인자 그대로, MCP Apps 선언). 호출 기록 via = { kind: "settings", tool } */
+  settingsCall(tool: string, args?: Record<string, unknown>, options?: Omit<InspectCallOptions, "apps" | "exact">): Promise<CallRecord>
   /**
    * MCP Apps 를 선언하지 않은 클라이언트와 나란히 (specs/apps.md §10.3): 같은 프로필 · 같은 입력의 tools/list · tools/call.
    * 호출 기록에 남지 않는다 (명령어는 선언 · 미선언 각각 한 번 실행된다)
@@ -402,7 +411,7 @@ export function createInspector(options: InspectorOptions): Inspector {
     id: string,
     input: Record<string, unknown>,
     o: InspectCallOptions,
-    view?: { via: ViewOrigin; args?: Record<string, unknown> },
+    view?: { via: ViewOrigin | SettingsOrigin; args?: Record<string, unknown> },
   ): Promise<CallRecord> => {
     const profile = profileOf(o.profile)
     const started = Date.now()
@@ -549,6 +558,7 @@ export function createInspector(options: InspectorOptions): Inspector {
     compareApps: (tool, input = {}, name) => compareApps(tool, input, { declared: appsOf(name), plain: appsOf(name, { declare: false }) }),
     call: (id, input = {}, o = {}) => call(id, input, o),
     viewCall,
+    settingsCall: (tool, args = {}, o = {}) => call(tool, args, { ...o, exact: true }, { via: { kind: "settings", tool } }),
     history: () => [...records],
     clearHistory: () => void (records.length = 0),
     auditConnected: options.audit !== undefined,

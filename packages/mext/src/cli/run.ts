@@ -1,5 +1,5 @@
 import { auditHidden, startAudit } from "../audit.ts"
-import { createApp, loadCliErrorFormatter, loadConfig, resolveCommandsDir, resolveLocalPrincipal, startApp, type MextConfig } from "../config.ts"
+import { createApp, loadCliErrorFormatter, loadConfig, mcpServerExtensions, resolveCommandsDir, resolveLocalPrincipal, startApp, type MextConfig } from "../config.ts"
 import { surfaceOf } from "../caller.ts"
 import { MextError } from "../errors.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
@@ -11,6 +11,8 @@ import type { ToolExposure } from "../mcp/dispatch.ts"
 import { help } from "../mcp/help.ts"
 import { loadCommand, resolveCommand, type RegisteredCommand, type Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
+import { createSettingsRuntime, type SettingsValues } from "../settings.ts"
+import type { Principal } from "../principal.ts"
 import { analyzeInput, assertCliConvertible, coerceValue, defineCliSpec, parseArgs } from "./args.ts"
 import { askUrl } from "./ask-url.ts"
 import { cliPath, renderHelp } from "./help.ts"
@@ -184,6 +186,7 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
         progress: (update) => io.stderr.write(formatProgress(update)),
         ask: askHandler(io, lines, yes, json, controller.signal),
         app,
+        ...localSettings(config, principal),
         ...(instrumentation ? { instrumentation } : {}),
         transport: "local",
         ...(config.audit ? { audit: config.audit } : {}),
@@ -214,6 +217,14 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
  * lazy Registry (로컬 bin 의 .mext/) 명령어 = 모듈 로드 후 Zod 입력 분석으로 CLI 필드 지정 (mext run 과 같은 파서).
  * 대상 명령어 하나만 로드. eager Registry (mext run) = 그대로
  */
+/** ctx.settings (specs/extensions.md §3.3): config.state 의 그 주체 저장값. 선언 · state 없음 = 옵션 없음 ({}) */
+function localSettings(config: MextConfig, principal: Principal): { settings?: () => Promise<SettingsValues> } {
+  const declaration = mcpServerExtensions(config)?.settings
+  if (declaration === undefined || config.state === undefined) return {}
+  const runtime = createSettingsRuntime(declaration, config.state)
+  return { settings: () => runtime.read(principal) }
+}
+
 async function prepareCliSpec(entry: RegisteredCommand | undefined): Promise<void> {
   if (!entry?.load) return
   const command = await loadCommand(entry)

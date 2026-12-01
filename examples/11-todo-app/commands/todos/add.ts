@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { CommandError, defineCommand } from "@obov/mext"
-import { add, listOf, MAX_ITEMS } from "../../data.ts"
+import { add, listFor, MAX_ITEMS } from "../../data.ts"
 import { redactText } from "../../log.ts"
 
 export default defineCommand({
@@ -17,9 +17,9 @@ export default defineCommand({
     // 할 일 문장 = 길이만
     input: ({ text }) => ({ text: redactText(text) }),
   },
-  execute({ text }, ctx) {
+  async execute({ text }, ctx) {
     const added = add(ctx.app.todos, ctx.principal.id, text)
     if (added === undefined) throw new CommandError("LIST_FULL", `A list holds at most ${MAX_ITEMS} todos.`, { max: MAX_ITEMS })
-    return { ...listOf(ctx.app.todos, ctx.principal.id), added }
+    return { ...(await listFor(ctx)), added }
   },
 })

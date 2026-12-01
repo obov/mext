@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { defineCommand } from "@obov/mext"
-import { listOf, ownerOf, toggle } from "../../data.ts"
+import { listFor, ownerOf, toggle } from "../../data.ts"
 
 export default defineCommand({
   description: "Check or uncheck a todo (from the todo view)",
@@ -18,8 +18,8 @@ export default defineCommand({
     target: ({ id }) => ({ type: "todo", id }),
     summary: ({ id }, result) => `${(result as { toggled?: { done: boolean } } | undefined)?.toggled?.done ? "Checked" : "Unchecked"} ${id}`,
   },
-  execute({ id, done }, ctx) {
+  async execute({ id, done }, ctx) {
     const toggled = toggle(ctx.app.todos, id, done)
-    return { ...listOf(ctx.app.todos, ctx.principal.id), toggled }
+    return { ...(await listFor(ctx)), toggled }
   },
 })

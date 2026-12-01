@@ -18,7 +18,7 @@ import type { AuditConfig } from "../audit.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
-import type { McpCapabilities } from "../config.ts"
+import type { McpCapabilities, McpServerExtensions } from "../config.ts"
 import type { Instrumentation, Transport } from "../instrumentation.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
@@ -28,12 +28,13 @@ import { resourceEntries } from "../resource.ts"
 import { withoutUnmetFeatureMeta } from "../features.ts"
 import { supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
 import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
-import { callDispatcher, dispatcherTools, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
+import { callDispatcher, dispatcherTools, errorResult, type DispatcherTool, type ToolExposure } from "./dispatch.ts"
 import { createRequestStateSigner, type InputRound, type RequestStateSigner } from "./mrtr.ts"
 import { installCompletionHandler, installPromptHandlers } from "./prompts.ts"
 import { installResourceHandlers, RESOURCE_READ_CACHE } from "./resources.ts"
 import { installSubscriptions, resourceUpdatedFn } from "./subscriptions.ts"
 import type { MextState } from "../state.ts"
+import { assertReadArguments, createSettingsRuntime, settingsReadResult, settingsToolProblems, settingsTools, type SettingsRuntime } from "../settings.ts"
 import type { Icon } from "../icons.ts"
 import { createTaskRuntime, declaresTasks, hasTaskCommands, installTaskHandlers, type TaskRuntime, type TaskTiming } from "./tasks.ts"
 
@@ -67,6 +68,8 @@ export interface McpCoreOptions {
   instructions?: string
   /** 서버 capabilities 에 병합 (experimental). tools capability 는 mext 가 고정 */
   capabilities?: McpCapabilities
+  /** mcp.extensions 의 서버 출력 (specs/extensions.md §2.4): capability · settings 도구 */
+  extensions?: McpServerExtensions
   /** serverInfo.version. 기본 mext 버전 */
   version?: string
   /** serverInfo.icons (mext.config.ts mcp.icons, 인라인 값). 2025 = initialize serverInfo, 2026-07-28 = 결과 _meta serverInfo */
@@ -151,12 +154,16 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
   const getApp = memoizeApp(options.app)
   const serverInfo = { name: options.name ?? "mext", version: options.version ?? VERSION, ...(options.icons !== undefined && options.icons.length > 0 ? { icons: options.icons.map((i) => ({ ...i })) } : {}) }
   const signer = createRequestStateSigner(options.requestStateKey === undefined ? {} : { key: options.requestStateKey })
-  const experimental = options.capabilities?.experimental
+  // scope server 기능 capability = extensions + experimental (OpenAI 원문: 2025 initialize = experimental, server/discover = extensions)
+  const extensionCapabilities = options.extensions?.capabilities ?? {}
+  const experimental = { ...options.capabilities?.experimental, ...extensionCapabilities }
   const resourceUpdated = resourceUpdatedFn(options.state)
   const capabilities = {
-    ...(experimental && Object.keys(experimental).length > 0 ? { experimental: { ...experimental } } : {}),
+    ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
+    ...(Object.keys(extensionCapabilities).length > 0 ? { extensions: { ...extensionCapabilities } } : {}),
     tools: { listChanged: false },
   } as ServerCapabilities
+  const settings = settingsRuntimeOf(options, exposure)
   const tasks =
     options.state?.store && hasTaskCommands(options.registry)
       ? createTaskRuntime({ state: options.state, ...(options.taskTiming ? { timing: options.taskTiming } : {}) })
@@ -236,15 +243,65 @@ export function createMcpServerFactory(options: McpCoreOptions): MextServerFacto
         async (args, ctx) => {
           // 자가 신고 clientInfo: 2026-07-28 = 요청 _meta, 2025 stdio = initialize (HTTP 2025 = 요청별 인스턴스라 없음)
           const client = reportedClient(requestEnvelope(ctx)?.[CLIENT_INFO_META_KEY]) ?? reportedClient(server.server.getClientVersion())
-          return withMeta(await runTool(options, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation, background), meta)
+          return withMeta(await runTool(options, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation, background, settings), meta)
         },
       )
     }
+    if (settings) installSettingsTools(server, settings, principal, meta)
     // 확장 기능 출력의 클라이언트 조건 (specs/extensions.md §4) 도 같은 목록 처리기
     if (appsTools || tools.some((t) => t.featureMeta?.some((e) => e.requires !== undefined))) filterToolList(server, tools, appsTools)
     return server
   }
   return Object.assign(factory, { close: async () => tasks?.close() })
+}
+
+/**
+ * settings 선언 (specs/extensions.md §3.3) → 저장 · 도구 처리. 없음 = undefined.
+ * 서버 생성 시 검사: state 없음 · 도구 이름 충돌 · layout tool = TypeError (시작 실패)
+ */
+function settingsRuntimeOf(options: McpCoreOptions, exposure: ToolExposure): SettingsRuntime | undefined {
+  const declaration = options.extensions?.settings
+  if (declaration === undefined) return undefined
+  if (options.state?.store === undefined) throw new TypeError("com.openai/settings needs state (state: memoryState() for one process)")
+  const tools = dispatcherTools(options.registry, exposure, { serverName: options.name }).map((t) => ({
+    name: t.name,
+    acceptsEmpty: !(Array.isArray(t.inputSchema.required) && t.inputSchema.required.length > 0),
+  }))
+  const problems = settingsToolProblems(declaration, tools)
+  if (problems.length > 0) throw new TypeError(problems.join("\n"))
+  return createSettingsRuntime(declaration, options.state)
+}
+
+/** settings read · update 도구 (명령어가 아니다: help · 감사 · expose 대상 아님). 결과 = structuredContent + 같은 값 JSON text */
+function installSettingsTools(server: McpServer, settings: SettingsRuntime, principal: Principal, meta: Record<string, unknown>): void {
+  const { read, update } = settingsTools(settings.declaration)
+  const respond = async (work: () => Promise<Record<string, unknown>>): Promise<CallToolResult> => {
+    try {
+      const value = await work()
+      const result: CallToolResult = { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], structuredContent: value }
+      return withMeta(result, meta)
+    } catch (error) {
+      return withMeta(errorResult(error) as CallToolResult, meta)
+    }
+  }
+  const register = (tool: typeof read, handler: (args: unknown) => Promise<Record<string, unknown>>): void => {
+    server.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: passthroughSchema(tool.inputSchema as JsonSchema),
+        outputSchema: passthroughSchema(tool.outputSchema as JsonSchema),
+        annotations: tool.annotations,
+      },
+      (args) => respond(() => handler(args)),
+    )
+  }
+  register(read, async (args) => {
+    assertReadArguments(settings.declaration, args)
+    return settingsReadResult(settings.declaration, await settings.read(principal))
+  })
+  register(update, async (args) => ({ values: await settings.update(principal, args) }))
 }
 
 /** registry 명령어 메타데이터 · 자원 uri · 프롬프트 이름 · 스키마의 manifestHash (빌드 manifest 와 같은 계산) */
@@ -357,6 +414,7 @@ async function runTool(
     | { runtime: TaskRuntime; waitUntil: ((promise: Promise<unknown>) => void) | undefined; meta: Record<string, unknown> }
     | undefined,
   background: (work: Promise<void>) => void,
+  settings: SettingsRuntime | undefined,
 ): Promise<CallToolResult | InputRequiredResult> {
   const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
   try {
@@ -384,6 +442,7 @@ async function runTool(
       tools,
       input: { ...round, signer },
       resourceUpdated,
+      ...(settings ? { settings: () => settings.read(principal) } : {}),
       ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
       // 요청의 trace context = span 의 부모 (instrumentation) · 감사 이벤트의 traceId (§11.1: span 이 없어도 남긴다)
       ...(carrier ? { traceContext: carrier } : {}),

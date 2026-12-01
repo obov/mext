@@ -77,12 +77,14 @@ describe("defineFeature", () => {
     const cases: [Record<string, unknown>, RegExp][] = [
       [{ id: "example/x" }, /must be "<reverse-domain namespace>\/<key>"/],
       [{ id: "com.example" }, /must be "<reverse-domain namespace>\/<key>"/],
-      [{ scope: "tool" }, /scope must be "command" or "plugin"/],
+      [{ scope: "tool" }, /scope must be "command", "plugin" or "server"/],
       [{ status: "draft" }, /status must be "vendor", "proposed" or "standard"/],
       [{ declare: {} }, /declare must be a Zod schema/],
       [{ emit: { openai: {} } }, /emit namespace "openai" must be "mcp" or a reverse-domain name/],
       [{ scope: "plugin", emit: { "com.example": { toolMeta: () => ({}) } } }, /toolMeta must be a function \(scope "command"\)/],
       [{ emit: { "com.example": { requires: "x" } } }, /requires must be an array/],
+      [{ emit: { "com.example": { capability: () => ({}) } } }, /capability must be a function \(scope "server"\)/],
+      [{ scope: "server", validate: () => [] }, /validate · aliases are for scope "command"/],
       [{ aliases: [{ path: "entrypoints" }] }, /alias path must be "ui.<key>"/],
       [{ source: "http://x" }, /source must be an https URL/],
     ]
