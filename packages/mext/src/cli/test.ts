@@ -17,8 +17,10 @@ import { loadProfiles, ProfileFileError } from "../inspect/profiles.ts"
 import { isRecord, type RemoteTool } from "../remote/client.ts"
 import type { Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
-import { assertTarget, TARGET_ALL, TargetUsageError, TARGETS, type TargetBundle } from "../targets/common.ts"
+import { claudeManualItems, claudeTarget, claudeToolFindings, claudeValidateItems, CLAUDE_MANIFEST_FILE } from "../targets/claude.ts"
+import { assertTarget, TARGET_ALL, TargetUsageError, TARGETS, type TargetBundle, type TargetInput, type TargetName } from "../targets/common.ts"
 import { openAiTarget } from "../targets/openai.ts"
+import { CLAUDE_MARKETPLACE_FILE } from "../catalog.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, formatJson } from "./output.ts"
@@ -26,7 +28,9 @@ import { EXIT, formatJson } from "./output.ts"
 export const TEST_PROG = "mext test"
 
 /**
- * mext test --target openai (specs/extensions.md §6): 산출물 (메모리) · 서버 점검 · 모의 호스트 · codex (선택) · 수동 체크리스트.
+ * mext test --target openai · claude · all (specs/extensions.md §6 · §6.1).
+ * openai = 산출물 (메모리) · 서버 점검 · 모의 호스트 · codex (선택) · 수동 체크리스트.
+ * claude = 산출물 (메모리) · 서버 점검 (디렉터리 도구 요건) · claude plugin validate (선택) · 수동 체크리스트. all = 둘 다 (단계마다 target).
  * exit 0 = fail 없음 · 1 = fail 있음 · 2 = 사용법 오류. checks 경고 · 거부 = fail 아님
  */
 
@@ -45,7 +49,9 @@ export interface TestItem {
 }
 
 export interface TestStep {
-  name: "artifacts" | "server" | "mock-host" | "codex" | "manual"
+  name: "artifacts" | "server" | "mock-host" | "codex" | "claude" | "manual"
+  /** --target all 일 때 이 단계의 target */
+  target?: TargetName
   status: StepStatus
   items: TestItem[]
 }
@@ -79,7 +85,8 @@ const REJECTIONS = new Set(["UNAUTHENTICATED", "PERMISSION_DENIED", "APPROVAL_RE
 /** 호스트가 부르는 모양을 서버가 받지 못함 · 실행 실패 = fail. 그 외 선언 오류 (도메인 오류) = warn */
 const FAILURES = new Set(["INVALID_ARGUMENT", "UNKNOWN_COMMAND", "EXECUTION_ERROR", "CLIENT_ERROR", "PROFILE_UNAVAILABLE", "CANCELLED"])
 const AUDIT_WAIT_MS = 2_000
-const CODEX_TIMEOUT_MS = 60_000
+/** codex · claude CLI 실행 제한 */
+const PROCESS_TIMEOUT_MS = 60_000
 /** 임시 marketplace 이름 (사용자 codex 설정과 무관한 임시 CODEX_HOME 안) */
 export const CODEX_MARKETPLACE = "mext-test"
 
@@ -93,6 +100,7 @@ interface Flags {
   baseline?: string
   json: boolean
   codex: boolean
+  claude: boolean
 }
 
 export async function testCommand(argv: readonly string[], io: CliIo): Promise<number> {
@@ -125,16 +133,14 @@ export async function testCommand(argv: readonly string[], io: CliIo): Promise<n
 
 class HelpRequested extends Error {}
 
-/** mext test 가 시험하는 target (specs/extensions.md §6) */
-const TESTED_TARGETS = ["openai"] as const
-
 function parseFlags(argv: readonly string[]): Flags {
-  const flags: Flags = { json: false, codex: true }
+  const flags: Flags = { json: false, codex: true, claude: true }
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i]!
     if (tok === "--help" || tok === "-h") throw new HelpRequested()
     if (tok === "--json") flags.json = true
     else if (tok === "--no-codex") flags.codex = false
+    else if (tok === "--no-claude") flags.claude = false
     else if (/^--(target|url|as|profiles|baseline)(=|$)/.test(tok)) {
       const eq = tok.indexOf("=")
       const name = tok.slice(2, eq < 0 ? undefined : eq) as "target" | "url" | "as" | "profiles" | "baseline"
@@ -144,18 +150,16 @@ function parseFlags(argv: readonly string[]): Flags {
       flags[name] = value
     } else throw new UsageError(`unexpected argument "${tok}"`)
   }
-  if (flags.target === undefined) throw new UsageError(`--target is required (${TESTED_TARGETS.join(", ")})`)
+  if (flags.target === undefined) throw new UsageError(`--target is required (${[...TARGETS, TARGET_ALL].join(", ")})`)
   if (flags.as?.includes(",")) throw new UsageError("--as takes one profile")
   return flags
 }
 
 async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   const config = await loadConfig(io.cwd)
-  // claude 시험 = 후속 (specs/extensions.md §9). build 가 아는 이름은 안내, 그 외 = 모르는 target
-  if (!(TESTED_TARGETS as readonly string[]).includes(flags.target!) && ([...TARGETS, TARGET_ALL] as readonly string[]).includes(flags.target!)) {
-    throw new TargetUsageError("mext test supports --target openai only (for claude: mext build --target claude, then claude plugin validate)")
-  }
-  assertTarget(flags.target!, config.plugin)
+  // all 도 받는다 (assertTarget 의 좁힘은 사본에만)
+  const requested: string = flags.target!
+  assertTarget(requested, config.plugin, { all: true })
   const profiles = loadProfiles(io.cwd, { ...(flags.profiles !== undefined ? { file: flags.profiles } : {}), env: io.env })
   const target = resolveTarget({ ...(flags.url !== undefined ? { url: flags.url } : {}), env: io.env, cwd: io.cwd })
   const audit = resolveAudit(target, io.cwd)
@@ -163,26 +167,52 @@ async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   const catalog = featureCatalog(config.features ?? [])
   try {
     const profile = inspector.profile(flags.as).name
-    const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, target.url)
-    const { step: server, tools, resources, serverIcons, capabilities } = await serverStep(inspector, profile, catalog)
-    const { step: mock, settingsRead } = tools
-      ? await mockHostStep(inspector, profile, catalog, tools, resources, capabilities)
-      : { step: skipped("mock-host", "server checks could not list tools") }
-    const codex = !flags.codex
-      ? skipped("codex", "--no-codex")
-      : bundle === undefined
-        ? skipped("codex", "artifacts failed")
-        : await codexStep(bundle, io.env)
-    const steps = [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources, serverIcons, settingsRead)]
+    const names: readonly TargetName[] = flags.target === TARGET_ALL ? TARGETS : [flags.target as TargetName]
+    const steps: TestStep[] = []
+    for (const name of names) {
+      const own = name === "openai" ? await openAiSteps(flags, io, config, catalog, inspector, profile, target.url) : await claudeSteps(flags, io, config, catalog, inspector, profile, target.url)
+      steps.push(...(names.length > 1 ? own.map((step) => ({ ...step, target: name })) : own))
+    }
     return { target: flags.target!, url: target.url, profile, ok: steps.every((s) => s.status !== "fail"), steps }
   } finally {
     inspector.close()
   }
 }
 
+/** openai 단계 (specs/extensions.md §6) */
+async function openAiSteps(flags: Flags, io: CliIo, config: MextConfig, catalog: ReadonlyMap<string, Feature>, inspector: Inspector, profile: string, url: string): Promise<TestStep[]> {
+  const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, url, openAiTarget, "mcp.json")
+  const { step: server, tools, resources, serverIcons, capabilities } = await serverStep(inspector, profile, catalog)
+  const { step: mock, settingsRead } = tools
+    ? await mockHostStep(inspector, profile, catalog, tools, resources, capabilities)
+    : { step: skipped("mock-host", "server checks could not list tools") }
+  const codex = !flags.codex ? skipped("codex", "--no-codex") : bundle === undefined ? skipped("codex", "artifacts failed") : await codexStep(bundle, io.env)
+  return [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources, serverIcons, settingsRead)]
+}
+
+/** claude 단계 (specs/extensions.md §6.1). 모의 호스트 없음 (Claude 벤더 도구 확장 없음) */
+async function claudeSteps(flags: Flags, io: CliIo, config: MextConfig, catalog: ReadonlyMap<string, Feature>, inspector: Inspector, profile: string, url: string): Promise<TestStep[]> {
+  const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, url, claudeTarget, ".mcp.json")
+  const { step: server, tools } = await claudeServerStep(inspector, profile)
+  const claude = !flags.claude ? skipped("claude", "--no-claude") : bundle === undefined ? skipped("claude", "artifacts failed") : await claudeValidateStep(bundle, io.env)
+  const manual: TestStep = {
+    name: "manual",
+    status: "manual",
+    items: bundle === undefined ? [] : claudeManualItems(bundle, config.plugin?.mcp?.url, tools ?? []).map((message) => ({ status: "todo" as const, message })),
+  }
+  return [artifacts, server, claude, manual]
+}
+
 /* 1. 산출물 */
 
-async function artifactStep(cwd: string, config: MextConfig, catalog: ReadonlyMap<string, Feature>, url: string): Promise<{ step: TestStep; bundle?: TargetBundle }> {
+async function artifactStep(
+  cwd: string,
+  config: MextConfig,
+  catalog: ReadonlyMap<string, Feature>,
+  url: string,
+  generate: (input: TargetInput) => TargetBundle,
+  mcpFile: string,
+): Promise<{ step: TestStep; bundle?: TargetBundle }> {
   const items: TestItem[] = []
   let registry: Registry | undefined
   try {
@@ -192,14 +222,14 @@ async function artifactStep(cwd: string, config: MextConfig, catalog: ReadonlyMa
     for (const issue of error.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.id ? `${issue.id}: ` : ""}${issue.message}` })
     return { step: { name: "artifacts", status: "fail", items } }
   }
-  const bundle = openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry, serverIcons: config.mcp?.icons })
+  const bundle = generate({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry, serverIcons: config.mcp?.icons })
   for (const issue of bundle.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.message}` })
   for (const warning of bundle.warnings) items.push({ status: "warn", message: `${warning.code}: ${warning.message}` })
   if (bundle.issues.length > 0) return { step: { name: "artifacts", status: "fail", items } }
   const files = [...bundle.files.keys()]
   items.unshift({ status: "pass", message: `${bundle.name}${bundle.version !== undefined ? `@${bundle.version}` : ""}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.join(" · ")})` })
   // mcp.json 의 서버 = 시험 대상과 다를 수 있다 (배포 주소 · 터널). 표시만
-  if (config.plugin?.mcp && config.plugin.mcp.url !== url) items.push({ status: "info", message: `mcp.json url ${config.plugin.mcp.url} (testing ${url})` })
+  if (config.plugin?.mcp && config.plugin.mcp.url !== url) items.push({ status: "info", message: `${mcpFile} url ${config.plugin.mcp.url} (testing ${url})` })
   return { step: { name: "artifacts", status: statusOf(items), items }, bundle }
 }
 
@@ -261,6 +291,25 @@ async function serverStep(
   }
   items.unshift({ status: "info", message: `${tools.length} tool${tools.length === 1 ? "" : "s"} listed with MCP Apps declared` })
   return { step: { name: "server", status: statusOf(items), items }, tools, resources, ...(serverIcons ? { serverIcons } : {}), ...(capabilities ? { capabilities } : {}) }
+}
+
+/** claude 서버 점검 (specs/extensions.md §6.1 단계 2): UI 자원 read 오류 = fail · 디렉터리 도구 요건 = warn · 위반 없는 도구 = pass */
+async function claudeServerStep(inspector: Inspector, profile: string): Promise<{ step: TestStep; tools?: RemoteTool[] }> {
+  let tools: RemoteTool[]
+  try {
+    tools = await inspector.apps(profile).tools()
+  } catch (error) {
+    return { step: { name: "server", status: "fail", items: [{ status: "fail", message: `tools/list failed: ${error instanceof Error ? error.message : String(error)}` }] } }
+  }
+  const items: TestItem[] = [{ status: "info", message: `${tools.length} tool${tools.length === 1 ? "" : "s"} listed with MCP Apps declared` }]
+  for (const tool of tools) {
+    const own: TestItem[] = []
+    const ui = isRecord(tool._meta?.ui) ? tool._meta.ui : undefined
+    if (ui?.resourceUri !== undefined) for (const e of (await readViewResource(inspector.apps(profile), ui.resourceUri)).errors) own.push({ status: "fail", tool: tool.name, message: e })
+    for (const f of claudeToolFindings(tool)) own.push({ status: "warn", tool: tool.name, message: `claude: ${f}` })
+    items.push(...(own.length > 0 ? own : [{ status: "pass" as const, tool: tool.name, message: "claude: title · annotations" }]))
+  }
+  return { step: { name: "server", status: statusOf(items), items }, tools }
 }
 
 const LEVEL_STATUS: Readonly<Record<LabelFinding["level"], ItemStatus>> = { error: "fail", warning: "warn", info: "info" }
@@ -445,6 +494,29 @@ async function codexStep(bundle: TargetBundle, env: Record<string, string | unde
   }
 }
 
+/* claude plugin validate (specs/extensions.md §6.1 단계 3) */
+
+async function claudeValidateStep(bundle: TargetBundle, env: Record<string, string | undefined>): Promise<TestStep> {
+  const claude = findExecutable("claude", env.PATH ?? "")
+  if (claude === undefined) return skipped("claude", "claude not found on PATH")
+  // 사용자 설정을 바꾸지 않는다: 임시 폴더의 묶음에 읽기 명령만
+  const root = mkdtempSync(join(tmpdir(), "mext-test-claude-"))
+  try {
+    for (const [file, content] of bundle.files) {
+      mkdirSync(dirname(join(root, file)), { recursive: true })
+      writeFileSync(join(root, file), content)
+    }
+    const items: TestItem[] = []
+    for (const file of [CLAUDE_MANIFEST_FILE, ...(bundle.files.has(CLAUDE_MARKETPLACE_FILE) ? [CLAUDE_MARKETPLACE_FILE] : [])]) {
+      const run = await runProcess(claude, ["plugin", "validate", "--json", join(root, file)], env)
+      items.push(...claudeValidateItems(file, run, bundle))
+    }
+    return { name: "claude", status: statusOf(items), items }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 function findExecutable(name: string, path: string): string | undefined {
   for (const dir of path.split(delimiter)) {
     if (dir === "") continue
@@ -466,7 +538,7 @@ function runProcess(command: string, args: readonly string[], env: Record<string
     let stderr = ""
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")))
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")))
-    const timer = setTimeout(() => child.kill("SIGKILL"), CODEX_TIMEOUT_MS)
+    const timer = setTimeout(() => child.kill("SIGKILL"), PROCESS_TIMEOUT_MS)
     child.on("error", (error) => {
       clearTimeout(timer)
       resolve({ code: -1, stdout, stderr: error.message })
@@ -584,10 +656,12 @@ export function compareReports(baseline: TestReport, current: TestReport): Basel
   for (const field of ["target", "profile"] as const) {
     if ((baseline[field] ?? null) !== (current[field] ?? null)) differences.push({ kind: "field", field, baseline: baseline[field] ?? null, current: current[field] ?? null })
   }
-  const names = [...new Set([...baseline.steps.map((s) => s.name), ...current.steps.map((s) => s.name)])]
+  // 단계 키 = <target>/<name> (--target all) 또는 <name>
+  const key = (s: TestStep): string => (s.target !== undefined ? `${s.target}/${s.name}` : s.name)
+  const names = [...new Set([...baseline.steps.map(key), ...current.steps.map(key)])]
   for (const name of names) {
-    const before = baseline.steps.find((s) => s.name === name)
-    const after = current.steps.find((s) => s.name === name)
+    const before = baseline.steps.find((s) => key(s) === name)
+    const after = current.steps.find((s) => key(s) === name)
     if ((before?.status ?? null) !== (after?.status ?? null)) differences.push({ kind: "status", step: name, baseline: before?.status ?? null, current: after?.status ?? null })
     const a = (before?.items ?? []).map((i) => baselineItem(i, baseline.url))
     const b = (after?.items ?? []).map((i) => baselineItem(i, current.url))
@@ -640,18 +714,21 @@ function statusOf(items: readonly TestItem[]): StepStatus {
   return "pass"
 }
 
-const STEP_TITLES: Record<TestStep["name"], string> = {
-  artifacts: "1. artifacts",
-  server: "2. server checks",
-  "mock-host": "3. mock host",
-  codex: "4. codex",
-  manual: "5. manual checklist",
+const STEP_TITLES: Readonly<Record<TargetName, Partial<Record<TestStep["name"], string>>>> = {
+  openai: { artifacts: "1. artifacts", server: "2. server checks", "mock-host": "3. mock host", codex: "4. codex", manual: "5. manual checklist" },
+  claude: { artifacts: "1. artifacts", server: "2. server checks", claude: "3. claude plugin validate", manual: "4. manual checklist" },
+}
+
+/** 단계 제목. all = "[<target>] " 접두 */
+function stepTitle(step: TestStep, target: string): string {
+  const own = (step.target ?? target) as TargetName
+  return `${step.target !== undefined ? `[${step.target}] ` : ""}${STEP_TITLES[own]?.[step.name] ?? step.name}`
 }
 
 export function formatReport(report: TestReport): string {
   const lines = [`${TEST_PROG} --target ${report.target}: ${report.url ?? "-"} as ${report.profile ?? "-"}`]
   for (const step of report.steps) {
-    lines.push("", `${STEP_TITLES[step.name]}  ${step.status}`)
+    lines.push("", `${stepTitle(step, report.target)}  ${step.status}`)
     lines.push(...table(step.items.map((i) => [i.status, i.tool !== undefined ? `${i.tool}: ${i.message}` : i.message])).map((l) => `  ${l}`))
   }
   if (report.baseline) {
@@ -679,8 +756,9 @@ export function testHelp(): string {
     "",
     "Usage:",
     `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--baseline <file>]`,
+    `  ${TEST_PROG} --target claude | all [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--no-claude] [--baseline <file>]`,
     "",
-    "Steps:",
+    "Steps (openai):",
     ...table([
       ["1. artifacts", "build the bundle in memory (plugin.json · mcp.json · skills/) and check it (nothing is written)"],
       ["2. server checks", "tools/list as an MCP Apps client, feature checks per tool (UI resource included)"],
@@ -688,6 +766,16 @@ export function testHelp(): string {
       ["4. codex", "codex plugin marketplace add · plugin add in a temporary CODEX_HOME (skip without codex)"],
       ["5. manual checklist", "what only ChatGPT shows (install, sidebar, Desktop file entrypoints, onboarding)"],
     ]).map((l) => `  ${l}`),
+    "",
+    "Steps (claude):",
+    ...table([
+      ["1. artifacts", "build the Claude bundle in memory (.claude-plugin/plugin.json · .mcp.json · skills/) and check it"],
+      ["2. server checks", "tools/list: view resources, Claude directory rules per tool (title · readOnlyHint or destructiveHint · name length)"],
+      ["3. claude plugin validate", "claude plugin validate --json on a temporary copy (skip without claude or with --no-claude; no settings change)"],
+      ["4. manual checklist", "what only Claude shows (Claude Code --plugin-dir, Chat upload and Connectors tab, Cowork)"],
+    ]).map((l) => `  ${l}`),
+    "",
+    "--target all runs the openai steps, then the claude steps, in one report (each step has a target).",
     "",
     "Server: --url > MEXT_URL > this project's mext dev. Profiles: inspect/profiles.json (--as).",
     "Baseline: --baseline <file> compares with a saved --json report (save: --json > <file>). Any difference fails, improvements included.",

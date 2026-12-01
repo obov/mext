@@ -51,7 +51,7 @@ export const SUBCOMMANDS: CliSubcommand[] = [
   },
   {
     name: "test",
-    summary: "Test a client plugin bundle against a server: artifacts, checks, mock host, codex (mext test --target openai)",
+    summary: "Test a client plugin bundle against a server: artifacts, checks, mock host, codex · claude validate (mext test --target openai · claude · all)",
     run: async (argv, io) => (await import("./test.ts")).testCommand(argv, io),
   },
 ]

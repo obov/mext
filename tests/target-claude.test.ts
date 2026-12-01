@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { Readable } from "node:stream"
 import { z } from "zod"
 import { buildProject, claudeTarget, defineFeature, featureCatalog, loadConfig, runBuild, type CliIo, type Feature, type PluginConfig } from "@obov/mext"
-import { testCommand } from "../packages/mext/src/cli/test.ts"
+import { claudeToolFindings, claudeValidateItems } from "../packages/mext/src/targets/claude.ts"
 
 // claude target (specs/extensions.md §5.2 · §3.3 com.anthropic): .claude-plugin/plugin.json · .mcp.json · skills/ · marketplace.json ·
 // T2 검사 (INVALID_PLUGIN) · --target all · claude plugin validate (PATH 에 claude 가 있을 때)
@@ -279,16 +279,57 @@ describe("mext build --target claude", () => {
       assert.match(res.stderr, message)
     }
     assert.match((await cli(dir, ["--help"])).stdout, /--target claude[\s\S]*--target all[\s\S]*targets\/claude\//)
-    // mext test = openai 만 (claude 시험 = 후속)
-    const t = await cli(dir, ["--target", "claude"], testCommand)
-    assert.equal(t.code, 2)
-    assert.match(t.stderr, /mext test supports --target openai only/)
   })
 })
 
 // claude plugin validate (specs/extensions.md §5.2 "claude CLI"): PATH 에 claude 가 있을 때만. 사용자 설정을 바꾸지 않는 읽기 명령
 const claudeCli = spawnSync("claude", ["--version"], { encoding: "utf8" })
 const hasClaude = claudeCli.status === 0
+
+// mext test --target claude 판정 (specs/extensions.md §6.1): 실서버 tools/list 값 · claude plugin validate --json 해석
+describe("mext test --target claude 판정", () => {
+  test("디렉터리 도구 요건: title (이름과 같음 = 없음) · readOnlyHint true 또는 destructiveHint 명시 · 이름 64자", () => {
+    assert.deepEqual(claudeToolFindings({ name: "a.list", title: "List", annotations: { readOnlyHint: true } }), [])
+    assert.deepEqual(claudeToolFindings({ name: "a.add", annotations: { title: "Add", readOnlyHint: false, destructiveHint: false } }), [])
+    assert.deepEqual(claudeToolFindings({ name: "a.add", title: "a.add", annotations: { destructiveHint: true } }).map((f) => f.split(":")[0]), ["title missing"])
+    // MCP 기본값 (destructiveHint true) 에 기대지 않는다
+    assert.deepEqual(claudeToolFindings({ name: "a.raw", title: "Raw" }).map((f) => f.split(":")[0]), ["readOnlyHint or destructiveHint missing"])
+    assert.deepEqual(claudeToolFindings({ name: "a.raw", title: "Raw", annotations: { readOnlyHint: false } }).map((f) => f.split(":")[0]), ["readOnlyHint or destructiveHint missing"])
+    assert.deepEqual(claudeToolFindings({ name: "x".repeat(65), title: "X", annotations: { readOnlyHint: true } }), ["name longer than 64 characters (65)"])
+  })
+
+  test("validate --json 해석: errors = fail · warnings = warn · provides 일치 = pass · 다름 = fail · directory blocking = warn · JSON 아님 = fail", () => {
+    const enc = new TextEncoder()
+    const bundle = {
+      name: "todo",
+      skills: ["todo-setup"],
+      files: new Map([[".mcp.json", enc.encode(JSON.stringify({ mcpServers: { todo: { type: "http", url: "https://x.example/mcp" } } }))]]),
+    }
+    const run = (report: unknown, code = 0) => ({ code, stdout: JSON.stringify(report), stderr: "" })
+    const provides = { mcpServers: [{ name: "todo", type: "http" }], skills: ["todo:todo-setup"] }
+    const file = ".claude-plugin/plugin.json"
+    assert.deepEqual(
+      claudeValidateItems(file, run({ success: true, manifest: { errors: [], warnings: [{ path: "description", message: "short" }] }, provides, directory: { findings: [{ code: "C", message: "m", blocking: false }] } }), bundle),
+      [
+        { status: "warn", message: `claude plugin validate ${file}: description: short` },
+        { status: "pass", message: `claude plugin validate ${file}: provides mcp todo http · todo:todo-setup` },
+        { status: "info", message: "directory: C: m" },
+      ],
+    )
+    assert.deepEqual(claudeValidateItems(file, run({ success: false, manifest: { errors: [{ path: "name", message: "bad" }], warnings: [] }, provides: null }, 1), bundle), [
+      { status: "fail", message: `claude plugin validate ${file}: name: bad` },
+    ])
+    assert.deepEqual(claudeValidateItems(file, run({ success: true, manifest: { errors: [], warnings: [] }, provides: { ...provides, skills: [] } }), bundle), [
+      { status: "fail", message: `claude plugin validate ${file}: skills none (bundle: todo:todo-setup)` },
+    ])
+    // 오류 없이 실패 종료 = fail
+    assert.deepEqual(claudeValidateItems(file, run({ success: false, manifest: { errors: [], warnings: [] }, provides }, 1), bundle)[0], {
+      status: "fail",
+      message: `claude plugin validate ${file}: exit 1 without errors in the report`,
+    })
+    assert.deepEqual(claudeValidateItems(file, { code: 1, stdout: "", stderr: "boom\nlast line\n" }, bundle), [{ status: "fail", message: `claude plugin validate ${file}: exit 1, no JSON report: last line` }])
+  })
+})
 
 describe("claude plugin validate (로컬 claude CLI)", () => {
   test("examples/11-todo-app 묶음: plugin.json · marketplace.json = 오류 · 경고 없음", { skip: hasClaude ? false : "claude not on PATH" }, async () => {

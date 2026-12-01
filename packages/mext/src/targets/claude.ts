@@ -298,6 +298,113 @@ export function claudeSummary(bundle: TargetBundle, dir: string): string {
   ].join("\n")
 }
 
+/* mext test --target claude (specs/extensions.md §6.1) */
+
+/** tools/list 항목 중 판정에 쓰는 부분 */
+export interface ClaudeTool {
+  name: string
+  title?: unknown
+  annotations?: Record<string, unknown>
+  _meta?: Record<string, unknown>
+}
+
+const TOOL_NAME_MAX = 64
+
+/**
+ * Claude 디렉터리 도구 요건 위반 (connectors/building/submission · review-criteria): title · readOnlyHint 또는 destructiveHint · 이름 64자.
+ * 실서버 tools/list 값 그대로 (mext 서버가 아니어도 같은 규칙). 없음 = []
+ */
+export function claudeToolFindings(tool: ClaudeTool): string[] {
+  const findings: string[] = []
+  const a = tool.annotations ?? {}
+  const title = typeof tool.title === "string" && tool.title !== "" ? tool.title : typeof a.title === "string" && a.title !== "" ? a.title : undefined
+  if (title === undefined || title === tool.name) findings.push("title missing: the Claude directory requires a title on every tool (set defineCommand title)")
+  // MCP 기본 destructiveHint = true 에 기대지 않는다: readOnlyHint true 또는 destructiveHint 명시
+  if (a.readOnlyHint !== true && typeof a.destructiveHint !== "boolean") {
+    findings.push("readOnlyHint or destructiveHint missing: the Claude directory requires readOnlyHint: true for read-only tools and destructiveHint for the others")
+  }
+  if (tool.name.length > TOOL_NAME_MAX) findings.push(`name longer than ${TOOL_NAME_MAX} characters (${tool.name.length})`)
+  return findings
+}
+
+export interface ClaudeTestItem {
+  status: "pass" | "warn" | "fail" | "info"
+  message: string
+}
+
+/**
+ * claude plugin validate --json 결과 → 항목 (specs/extensions.md §6.1 단계 3). file = 묶음 기준 파일 경로 (메시지용).
+ * manifest.errors = fail · warnings = warn · provides ≠ 묶음 = fail · directory.findings = blocking warn · 그 외 info
+ */
+export function claudeValidateItems(file: string, run: { code: number; stdout: string; stderr: string }, bundle: Pick<TargetBundle, "name" | "skills" | "files">): ClaudeTestItem[] {
+  let report: unknown
+  try {
+    report = JSON.parse(run.stdout)
+  } catch {
+    report = undefined
+  }
+  const manifest = isRecord(report) && isRecord(report.manifest) ? report.manifest : undefined
+  if (manifest === undefined) {
+    const line = (run.stderr || run.stdout).trim().split("\n").at(-1) ?? ""
+    return [{ status: "fail", message: `claude plugin validate ${file}: exit ${run.code}, no JSON report${line !== "" ? `: ${line}` : ""}` }]
+  }
+  const text = (entry: unknown): string => (isRecord(entry) ? [entry.path ?? entry.field, entry.message].filter((v) => typeof v === "string" && v !== "").join(": ") : String(entry))
+  const errors = Array.isArray(manifest.errors) ? manifest.errors : []
+  const warnings = Array.isArray(manifest.warnings) ? manifest.warnings : []
+  const items: ClaudeTestItem[] = [
+    ...errors.map((e): ClaudeTestItem => ({ status: "fail", message: `claude plugin validate ${file}: ${text(e)}` })),
+    ...warnings.map((w): ClaudeTestItem => ({ status: "warn", message: `claude plugin validate ${file}: ${text(w)}` })),
+  ]
+  if (errors.length === 0 && run.code !== 0 && (report as { success?: unknown }).success !== true) {
+    items.push({ status: "fail", message: `claude plugin validate ${file}: exit ${run.code} without errors in the report` })
+  }
+  // provides = plugin manifest 검사에만 (marketplace = null)
+  const provides = (report as { provides?: unknown }).provides
+  if (isRecord(provides)) {
+    const servers = Array.isArray(provides.mcpServers) ? provides.mcpServers.flatMap((s) => (isRecord(s) && typeof s.name === "string" ? [`${s.name} ${String(s.type)}`] : [])) : []
+    const skills = Array.isArray(provides.skills) ? provides.skills.filter((s): s is string => typeof s === "string") : []
+    const expectedServers = bundleServers(bundle)
+    const expectedSkills = bundle.skills.map((s) => `${bundle.name}:${s}`)
+    const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i])
+    if (!same(servers, expectedServers)) items.push({ status: "fail", message: `claude plugin validate ${file}: MCP servers ${servers.join(" · ") || "none"} (bundle: ${expectedServers.join(" · ") || "none"})` })
+    else if (!same(skills, expectedSkills)) items.push({ status: "fail", message: `claude plugin validate ${file}: skills ${skills.join(" · ") || "none"} (bundle: ${expectedSkills.join(" · ") || "none"})` })
+    else items.push({ status: "pass", message: `claude plugin validate ${file}: provides ${[...servers.map((s) => `mcp ${s}`), ...skills].join(" · ") || "nothing"}` })
+  } else if (errors.length === 0) items.push({ status: "pass", message: `claude plugin validate ${file}: passed` })
+  const directory = (report as { directory?: unknown }).directory
+  const findings = isRecord(directory) && Array.isArray(directory.findings) ? directory.findings.filter(isRecord) : []
+  for (const f of findings) {
+    items.push({ status: f.blocking === true ? "warn" : "info", message: `directory: ${String(f.code)}: ${String(f.message)}` })
+  }
+  return items
+}
+
+/** 묶음 .mcp.json 의 서버 ("<이름> <type>") */
+function bundleServers(bundle: Pick<TargetBundle, "files">): string[] {
+  const bytes = bundle.files.get(CLAUDE_MCP_FILE)
+  const config = bytes !== undefined ? parseJson(bytes) : undefined
+  const servers = isRecord(config) && isRecord(config.mcpServers) ? config.mcpServers : {}
+  return Object.entries(servers).map(([name, s]) => `${name} ${isRecord(s) ? String(s.type) : "?"}`)
+}
+
+/** 수동 체크리스트 (specs/extensions.md §6.1 단계 4): Claude 에서만 확인되는 항목 */
+export function claudeManualItems(bundle: Pick<TargetBundle, "name" | "skills" | "files">, mcpUrl: string | undefined, tools: readonly ClaudeTool[]): string[] {
+  const servers = bundleServers(bundle).map((s) => s.split(" ")[0]!)
+  const items = [
+    `Claude Code: claude --plugin-dir <bundle> loads ${bundle.skills.length > 0 ? bundle.skills.map((s) => `/${bundle.name}:${s}`).join(" · ") : "the plugin"}${servers.length > 0 ? ` and /mcp shows ${servers.map((s) => `plugin:${bundle.name}:${s}`).join(" · ")} connected` : ""}`,
+    "Chat: Customize > Plugins > Upload plugin (zip of the bundle folder) installs it; the skills answer in a chat",
+  ]
+  if (servers.length > 0) items.push("Chat and Cowork: connect the bundled server on the plugin's Connectors tab (sign-in if the server asks)")
+  if (mcpUrl !== undefined && new URL(mcpUrl).protocol === "http:") items.push(`${CLAUDE_MCP_FILE}: ${mcpUrl} is loopback: Chat and Cowork need the public https URL`)
+  if (bundle.files.has(CLAUDE_MARKETPLACE_FILE)) items.push("Marketplace: claude plugin marketplace add <repository or folder> lists the plugin (Chat: Add marketplace takes a Git repository URL)")
+  for (const tool of tools) {
+    // 모델이 부르는 화면 도구만 (app 전용 = 화면 안에서 부른다)
+    const ui = tool._meta?.ui
+    const visibility = isRecord(ui) && Array.isArray(ui.visibility) ? ui.visibility : ["model", "app"]
+    if (isRecord(ui) && ui.resourceUri !== undefined && visibility.includes("model")) items.push(`${tool.name}: Claude shows the view (MCP App) when the tool is called`)
+  }
+  return items
+}
+
 function parseJson(bytes: Uint8Array): unknown {
   try {
     return JSON.parse(new TextDecoder().decode(bytes))
