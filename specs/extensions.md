@@ -3,7 +3,7 @@
 명령어 파일과 `mext.config.ts` 에 클라이언트 (호스트) 확장 기능을 선언하면, mext 가 기능 카탈로그의 정의 (descriptor) 로
 MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시험을 만든다.
 작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features`) 두 곳. target 산출물은 전부 생성물이다.
-범위 = openai target (ChatGPT · Codex plugin) · claude target (Claude Chat · Cowork · Code plugin, §5.2). mext test 는 openai 만 (§9).
+범위 = openai target (ChatGPT · Codex plugin) · claude target (Claude Chat · Cowork · Code plugin, §5.2). mext test = 두 target (§6 · §6.1).
 
 ```text
 commands/todos/list.ts   extensions: { "com.openai": { entrypoints: ["global"] } }
@@ -14,7 +14,8 @@ mext.config.ts           plugin: { name, version, …, extensions: { "com.openai
         ├─ tools/list   도구 _meta["openai/ui"] = { entrypoints: [{ type: "global" }] }     (emit.<ns>.toolMeta, 클라이언트 선언 조건)
         ├─ mext build --target openai ─► .mext/targets/openai/  plugin.json · mcp.json · skills/ · .app.json · assets
         ├─ mext build --target claude ─► .mext/targets/claude/  .claude-plugin/plugin.json · .mcp.json · skills/ · (marketplace.json) · assets
-        └─ mext test --target openai  ─► 산출물 검사 · 서버 점검 · 모의 호스트 (실서버 경로) · codex (선택) · 수동 체크리스트
+        ├─ mext test --target openai  ─► 산출물 검사 · 서버 점검 · 모의 호스트 (실서버 경로) · codex (선택) · 수동 체크리스트
+        └─ mext test --target claude  ─► 산출물 검사 · 서버 점검 (Claude 디렉터리 도구 요건) · claude plugin validate (선택) · 수동 체크리스트
 ```
 
 ## 1. 용어
@@ -576,15 +577,17 @@ name              Agent Plugins 패턴 (§2.2) 통과 후 Claude 예약 규칙 (
 icon              §3.3 com.anthropic/icon 디렉터리 규칙 = 경고
 marketplace.json  name · 예약 이름 (§3.3) · owner.name · plugins[0] = { name: plugin.json name, source: "./" } (불일치 = INVALID_PLUGIN) ·
                   description 없음 = 경고 (validate 경고와 같은 내용)
-claude CLI        mext build 는 실행하지 않는다. 저장소 시험 (tests/target-claude.test.ts) = PATH 에 claude 가 있으면 생성 묶음에
-                  claude plugin validate (plugin.json · marketplace.json) 실행, 없으면 skip
+claude CLI        mext build 는 실행하지 않는다. mext test --target claude 단계 3 (§6.1) · 저장소 시험 (tests/target-claude.test.ts) =
+                  PATH 에 claude 가 있으면 생성 묶음에 claude plugin validate (plugin.json · marketplace.json) 실행, 없으면 skip
 ```
 
-## 6. `mext test --target openai`
+## 6. `mext test --target openai · claude · all`
 
 ```text
 명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
-                  --target claude · all = 사용법 오류 "mext test supports --target openai only" (claude 시험 = §9 후속)
+                  mext test --target claude | all [--url] [--as] [--json] [--no-codex] [--no-claude] [--baseline <file>]
+                  --target claude = §6.1 · --target all = openai 단계 다음 claude 단계 (한 보고서, 단계마다 target 필드)
+                  --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 skip (해당 target 이 아니면 무시)
 대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
                   plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
 단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다)
@@ -655,6 +658,38 @@ POST /api/settings/tool     { as, tool } → { record: CallRecord } (그 도구 
 없는 대상      Settings 탭 없음 · /api/settings = { capability: null }
 ```
 
+### 6.1 claude 단계 (`--target claude`)
+
+Claude 는 벤더 도구 확장 (_meta) 이 카탈로그에 없어 모의 호스트 단계가 없다 (도구 호출 시험 = openai 단계 3 · mext inspect).
+근거 = claude.com docs connectors/building/submission "Every tool has a title and a readOnlyHint or destructiveHint annotation" ·
+review-criteria "Provide tool annotations" · "Tool names must be 64 characters or fewer" (2026-12-01 확인).
+
+```text
+단계              1. 산출물: §5.2 생성을 메모리에서 + T2 검사 (.mext/ 를 쓰지 않는다). 항목 = openai 1 단계와 같은 모양
+                     (pass = <name>@<version>: 파일 목록 · INVALID_* = fail · PLUGIN_TARGET · SKILL_* = warn · mcp url ≠ 시험 대상 = info)
+                  2. 서버 점검: openai 2 단계와 같은 tools/list (MCP Apps 선언, Claude 도 MCP Apps 호스트) · UI 자원 read 오류 = fail
+                     + 도구마다 Claude 디렉터리 요건 (claude: 접두, 위반 = warn. 설치 · 실행은 되지만 디렉터리 제출이 막힌다):
+                     title 없음 (title · annotations.title 둘 다 없음 또는 도구 이름과 같음) = "title missing"
+                     annotations.readOnlyHint · destructiveHint 둘 다 boolean 아님 = "readOnlyHint or destructiveHint missing"
+                     readOnlyHint 가 true 가 아닌데 destructiveHint 없음 = 위와 같다 (MCP 기본 destructiveHint true 에 기대지 않는다)
+                     이름 64자 초과 = "name longer than 64 characters"
+                     위반 없는 도구 = 도구마다 pass 1줄 ("title · annotations"). 기능 checks (com.openai) 는 하지 않는다
+                     원격 URL https = 단계 1 의 loopback http 경고 (plugin.mcp.url 은 https · loopback http 만 받는다)
+                  3. claude (선택): PATH 에 claude 가 있으면 단계 1 묶음을 임시 폴더에 쓰고
+                     claude plugin validate --json <임시>/.claude-plugin/plugin.json (· marketplace.json 이 있으면 그 파일)
+                     → manifest.errors = fail · manifest.warnings = warn · provides (MCP 서버 · Skill) = 단계 1 묶음과 다름 = fail, 같음 = pass
+                     · directory.findings (디렉터리 제출 검사, validate 가 함께 보고) = blocking warn · 그 외 info
+                     JSON 아님 · 종료 코드 ≠ 0 인데 errors 없음 = fail (마지막 줄). 시간 제한 60초
+                     사용자 설정 (~/.claude) 을 바꾸지 않는다 (validate = 읽기 명령, 설치 · --plugin-dir 세션 없음). claude -p 호출 없음
+                     없음 · --no-claude · 단계 1 fail = skip 표시
+                  4. 수동 체크리스트: Claude Code (claude --plugin-dir · /mcp 연결 · /<name>:<skill>) · Chat (Customize > Plugins >
+                     Upload plugin · Connectors 탭 연결) · Cowork (Connectors 탭) · MCP App 도구마다 화면 표시 ·
+                     loopback mcp url = "Chat and Cowork need the public https URL"
+--json · --baseline   §6 과 같다. --target all = 단계마다 target ("openai" · "claude"), 기준 비교 단계 키 = <target>/<name>
+사람용 출력        단계 제목 = "<번호>. <이름>" (claude: 1. artifacts · 2. server checks · 3. claude plugin validate · 4. manual checklist).
+                  all = 제목 앞 "[openai] " · "[claude] "
+```
+
 ## 7. 경계
 
 ```text
@@ -687,9 +722,7 @@ mext build (target 없음)              plugin 설정이 있어도 .mext/targets
 ## 9. 후속
 
 ```text
-mext test --target claude
-                       산출물 (§5.2 메모리) · 서버 점검 · claude plugin validate (임시 폴더) · 수동 체크리스트 (Chat Connectors 탭 연결 ·
-                       Cowork · Claude Code /mcp). 지금 = mext test --target claude · all 은 사용법 오류 (openai 만)
+claude 실제 설치 시험   Chat · Cowork 업로드 · marketplace 추가 자동화 (계정 작업). 지금 = 수동 체크리스트 (§6.1 단계 4)
 Claude 전용 구성        userConfig · hooks · agents · commands · channels · dependencies · defaultEnabled. Chat 이 무시하거나 (agents · hooks)
                        비밀 값을 받는 구성이라 쓰임새가 생기면 com.anthropic 기능으로. 프로젝트 features 는 지금도 Fields 표 키를 낼 수 있다
 Claude 디렉터리 제출   README (40 단어 이상) · LICENSE · claude plugin validate --profile directory. 지금 = license 를 plugin 설정에 두는 것까지
