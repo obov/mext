@@ -10,6 +10,7 @@ import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { McpAuthRequest } from "../mcp/http.ts"
 import { createAskSession, createRequestStateSigner, hasPending, type AskSession, type RequestStateBinding } from "../mcp/mrtr.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
+import type { SettingsValues } from "../settings.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import type { ResolvedApi, ResolvedApiVersion } from "./config.ts"
 import { PATH_PARAM } from "./definition.ts"
@@ -31,6 +32,8 @@ export interface HttpApiOptions {
   auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
   app?: () => Promise<MextApp>
   resourceUpdated?: (uri: string) => Promise<void>
+  /** ctx.settings (specs/extensions.md §3.3). 없음 = {} */
+  settings?: (principal: Principal) => Promise<SettingsValues>
   instrumentation?: Instrumentation
   audit?: AuditConfig
   approval?: ApprovalConfig
@@ -188,6 +191,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
       ...optional("client", clientOf(request.headers.get(CLIENT_HEADER))),
       ...optional("app", options.app ? await options.app() : undefined),
       ...optional("resourceUpdated", options.resourceUpdated),
+      ...optional("settings", options.settings ? () => options.settings!(principal) : undefined),
       ...optional("instrumentation", options.instrumentation),
       ...optional("audit", options.audit),
       ...optional("approval", options.approval),

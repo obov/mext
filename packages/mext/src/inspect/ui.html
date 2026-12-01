@@ -78,6 +78,7 @@ h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .tabs { display: flex; border-bottom: 1px solid var(--line); }
 .tabs button { border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 12px; background: none; }
 .tabs button.on { border-bottom-color: var(--accent); font-weight: 600; }
+.setting { padding: 4px 0; }
 #panel { flex: 1; overflow: auto; padding: 8px; }
 .item { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 6px 4px; background: none; }
 .item:hover { background: var(--chip); }
@@ -204,6 +205,10 @@ const S = {
   cards: [], // 가운데 결과 카드
   running: null, // AbortController
   confirmed: false,
+  settings: null, // GET /api/settings ({ capability, read, tools })
+  settingsEdits: {}, // 바뀐 값 (property → 값)
+  settingsNote: null, // Save 결과 { ok, text }
+  settingsTools: {}, // 도구 버튼 결과 (도구 → text)
 }
 let form = { fields: [], json: null }
 
@@ -702,6 +707,7 @@ const time = (iso) => {
 
 function renderSide() {
   const tabs = [["history", `History (${S.history.length})`], ["scenarios", `Scenarios (${S.scenarios.length})`], ["audit", `Audit (${S.audit.length})`]]
+  if (S.settings && S.settings.capability) tabs.push(["settings", "Settings"])
   $("tabs").replaceChildren(...tabs.map(([id, label]) => h("button", { class: S.tab === id ? "on" : "", id: `tab-${id}`, onclick: () => ((S.tab = id), renderSide()) }, label)))
   const panel = $("panel")
   if (S.tab === "history") {
@@ -762,6 +768,8 @@ function renderSide() {
         )
       }),
     )
+  } else if (S.tab === "settings" && S.settings && S.settings.capability) {
+    renderSettings(panel)
   } else {
     const audit = S.state.audit
     if (!audit.available) return panel.replaceChildren(h("div", { class: "note" }, "Audit events are not available for this target. ", audit.reason || ""))
@@ -785,6 +793,113 @@ function renderSide() {
       ),
     )
   }
+}
+
+/* ---------------------------------------------------------------- Settings 탭 (ChatGPT plugin 상세 화면 모의) */
+
+async function loadSettings() {
+  S.settings = await getJson(`/api/settings?as=${encodeURIComponent(S.profile)}`).catch(() => ({ capability: null }))
+  S.settingsEdits = {}
+  S.settingsNote = null
+  if (!S.settings.capability && S.tab === "settings") S.tab = "history"
+  renderSide()
+}
+
+function renderSettings(panel) {
+  const { capability, read } = S.settings
+  const head = h("div", { class: "muted" }, `ChatGPT plugin details page (mock) · ${capability.readTool} · ${capability.updateTool} · as ${S.profile}`)
+  if (!read.ok) return panel.replaceChildren(head, h("div", { class: "note" }, `${capability.readTool}: ${read.error.code}: ${read.error.message}`))
+  const result = read.value || {}
+  const properties = (result.schema && result.schema.properties) || {}
+  const values = result.values || {}
+  const tools = Object.fromEntries((S.settings.tools || []).map((t) => [t.name, t]))
+  const groups = (Array.isArray(result.layout) ? result.layout : []).map((g) => ({ title: g.title, items: Array.isArray(g.items) ? g.items : [] }))
+  const placed = new Set(groups.flatMap((g) => g.items.filter((i) => i.kind === "property").map((i) => i.property)))
+  const rest = Object.keys(properties).filter((key) => !placed.has(key))
+  if (rest.length) groups.push({ title: "Other settings", items: rest.map((property) => ({ kind: "property", property })) })
+  const current = (key) => (key in S.settingsEdits ? S.settingsEdits[key] : values[key])
+  const changed = Object.keys(S.settingsEdits).filter((key) => S.settingsEdits[key] !== values[key])
+  const edit = (key, value) => {
+    S.settingsEdits[key] = value
+    S.settingsNote = null
+    renderSide()
+  }
+  const control = (key, p) => {
+    if (p.type === "boolean") return h("input", { type: "checkbox", checked: current(key) === true, onchange: (e) => edit(key, e.target.checked) })
+    if (p.type === "string" && Array.isArray(p.enum)) return h("select", { onchange: (e) => edit(key, e.target.value) }, p.enum.map((v) => h("option", { value: v, selected: v === current(key) }, v)))
+    if (p.type === "number" || p.type === "integer") {
+      const step = p.multipleOf !== undefined ? p.multipleOf : p.type === "integer" ? 1 : "any"
+      return h("input", { type: "number", value: String(current(key)), min: p.minimum, max: p.maximum, step, onchange: (e) => edit(key, e.target.value === "" ? null : Number(e.target.value)) })
+    }
+    return h("input", { type: "text", value: current(key) === undefined ? "" : String(current(key)), onchange: (e) => edit(key, e.target.value) })
+  }
+  const item = (i) => {
+    if (i.kind === "property") {
+      const p = properties[i.property]
+      if (!p) return h("div", { class: "note" }, `${i.property}: not in schema.properties`)
+      const isChanged = changed.includes(i.property)
+      const title = [h("strong", {}, p.title || i.property), isChanged ? h("span", { class: "muted" }, " (changed)") : null]
+      return h(
+        "div",
+        { class: "setting" },
+        p.type === "boolean"
+          ? h("label", {}, control(i.property, p), " ", ...title)
+          : h("label", {}, ...title, h("br"), control(i.property, p)),
+        p.description ? h("div", { class: "muted" }, p.description) : null,
+      )
+    }
+    if (i.kind === "tool") {
+      const t = tools[i.tool] || { name: i.tool, title: i.tool, app: false, listed: false }
+      const note = !t.listed ? "not in tools/list" : t.app ? "MCP App tool: ChatGPT opens its view in a modal (open it from the Apps panel)" : "ChatGPT shows a spinner, then a tooltip with the result text"
+      return h(
+        "div",
+        { class: "setting" },
+        h("button", { onclick: () => runSettingsTool(t.name) }, t.title),
+        i.description ? h("div", { class: "muted" }, i.description) : null,
+        h("div", { class: "muted" }, note),
+        S.settingsTools[t.name] !== undefined ? jsonBlock(S.settingsTools[t.name]) : null,
+      )
+    }
+    return h("div", { class: "note" }, `Unknown layout item ${JSON.stringify(i)}`)
+  }
+  panel.replaceChildren(
+    head,
+    ...groups.map((g) => h("div", { class: "card" }, h("div", { class: "head" }, h("strong", {}, g.title)), h("div", { class: "body" }, g.items.map(item)))),
+    h(
+      "div",
+      { class: "row" },
+      h("button", { id: "settings-save", class: "primary", disabled: changed.length === 0, onclick: saveSettings }, changed.length ? `Save (${changed.length})` : "Save"),
+      h("button", { disabled: changed.length === 0, onclick: () => ((S.settingsEdits = {}), (S.settingsNote = null), renderSide()) }, "Reset"),
+      S.settingsNote ? h("span", { class: S.settingsNote.ok ? "ok" : "bad" }, S.settingsNote.text) : null,
+    ),
+  )
+}
+
+/** Save = 바뀐 값만 updateTool { set } (ChatGPT 와 같다). 결과 values 로 다시 채운다 */
+async function saveSettings() {
+  const values = (S.settings.read.value && S.settings.read.value.values) || {}
+  const set = Object.fromEntries(Object.entries(S.settingsEdits).filter(([key, value]) => value !== values[key]))
+  try {
+    const { record } = await postJson("/api/settings", { as: S.profile, set })
+    if (record.ok) {
+      S.settings.read = { ...S.settings.read, value: { ...S.settings.read.value, values: record.value.values } }
+      S.settingsEdits = {}
+      S.settingsNote = { ok: true, text: "Saved" }
+    } else S.settingsNote = { ok: false, text: `${record.error.code}: ${record.error.message}` }
+  } catch (error) {
+    S.settingsNote = { ok: false, text: error.message }
+  }
+  renderSide()
+}
+
+async function runSettingsTool(tool) {
+  try {
+    const { record } = await postJson("/api/settings/tool", { as: S.profile, tool })
+    S.settingsTools[tool] = record.ok ? record.value : { error: record.error }
+  } catch (error) {
+    S.settingsTools[tool] = { error: error.message }
+  }
+  renderSide()
 }
 
 async function showRecord(record) {
@@ -883,6 +998,7 @@ async function reload() {
   const lists = await getJson(`/api/commands?as=${encodeURIComponent(names.join(","))}`)
   S.lists = Object.fromEntries(lists.map((entry) => [entry.profile, entry]))
   renderTree()
+  void loadSettings()
   if (S.selected) await select(S.selected, { keepCards: true, input: safeRead() })
   else renderCenter()
 }

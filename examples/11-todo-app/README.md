@@ -13,8 +13,9 @@ commands/todos/clear-done.ts   T5 완료 항목 일괄 삭제. needsApproval (�
 commands/todos/import.ts       T6 파일 가져오기. file entrypoint (.txt · .md, 입력 = FileInput). 화면이 host-resource:// 를 호스트에 read → 줄마다 todos.add
 skills/                        todo-triage · todo-setup (onboardingSkill, 설치 뒤 Setup)
 commands/todos/_views/         화면 (HTML · TS · CSS). ext-apps App, tool-result 로 목록 수신, host context (테마 · 변수 · 표시 방식) 추종
-data.ts                        메모리 저장소. 주체 (principal.id) 별 목록, 처음 보는 주체 = 예시 2개
-mext.config.ts                 데모 토큰 auth · allowedHosts · allowedOrigins · 승인 방식 · 감사 sink (NDJSON)
+data.ts                        메모리 저장소. 주체 (principal.id) 별 목록, 처음 보는 주체 = 예시 2개. listFor = 목록 + 그 주체의 설정 (ctx.settings())
+mext.config.ts                 데모 토큰 auth · allowedHosts · allowedOrigins · 승인 방식 · 감사 sink (NDJSON) ·
+                               설정 (mcp.extensions["com.openai"].settings: hideCompleted · order, state = memoryState())
 request-log.ts                 요청 기록 프록시 (clientInfo · capabilities · _meta, NDJSON)
 inspect/profiles.json          mext inspect 프로필 (host · viewer · other · anonymous)
 ```
@@ -301,4 +302,21 @@ mcp.json 에 OpenAI 문서의 인증 표기 (extensions["com.openai"].auth) 를 
 
 표시 방식: 화면 안 Fullscreen 버튼 없음 (호스트가 전환 버튼을 준다. OpenAI UI 지침 "Do not add dedicated buttons for changing display modes").
 preferredDisplayMode = inline 유지: 대화 중 호출은 목록이 흐름 안에 보이고, entrypoint (사이드바 · 탭) 로 열면 ChatGPT 가 전체 화면으로 연다.
+
+### L6 설정 (ChatGPT plugin 상세 화면, structured settings)
+
+`mext.config.ts` 의 `mcp.extensions["com.openai"].settings` → capability `openai/settings` + `settings.read` · `settings.update` 도구 (mext 가 만든다).
+값 = 주체별 `state` 저장 (memoryState = 재시작에 사라진다). 명령어 = `ctx.settings()` (data.ts `listFor`). 사양: [specs/extensions.md §3.3](../../specs/extensions.md).
+
+```text
+hideCompleted   boolean (기본 false). true = 목록 결과 items 에서 끝난 항목을 뺀다 (total · done = 전체)
+order           "added" (기본) · "open-first" (열린 항목 먼저)
+List 그룹 버튼   todos.list (MCP App 도구 = ChatGPT 가 설정 위 modal 로 화면을 연다)
+```
+
+```text
+mext test --target openai   단계 3 = read · update { set: { hideCompleted: true } } · read · 복원 왕복, 단계 5 = 상세 화면 · 버튼 체크리스트
+mext inspect ui             오른쪽 Settings 탭 = 상세 화면 모의 (컨트롤 · Save = 바뀐 값만 · Todos 버튼). 프로필마다 다른 값
+[ ] G1 ChatGPT              plugin 상세 화면에 List 그룹 (Hide completed todos · Order · Todos 버튼) → 바꾸고 다시 열어도 유지 → 대화에서 todos.list 결과에 반영
+```
 

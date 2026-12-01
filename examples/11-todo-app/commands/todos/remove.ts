@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { defineCommand } from "@obov/mext"
-import { listOf, ownerOf, remove } from "../../data.ts"
+import { listFor, ownerOf, remove } from "../../data.ts"
 
 export default defineCommand({
   description: "Remove a todo (from the todo view)",
@@ -15,8 +15,8 @@ export default defineCommand({
     target: ({ id }) => ({ type: "todo", id }),
     summary: ({ id }) => `Removed ${id}`,
   },
-  execute({ id }, ctx) {
+  async execute({ id }, ctx) {
     remove(ctx.app.todos, id)
-    return { ...listOf(ctx.app.todos, ctx.principal.id), removed: id }
+    return { ...(await listFor(ctx)), removed: id }
   },
 })

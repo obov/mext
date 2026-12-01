@@ -1908,7 +1908,17 @@ describe("11-todo-app: 명령 6개 · 화면 전용 authorize · needsApproval �
 
   test("tools/list: ui 명령어 도구 6개 (화면 4 · 화면 전용 2) · UI 자원 4개 (같은 HTML) · 미지원 클라이언트 = execute 만", async () => {
     const { tools } = (await rpc(http.url, "tools/list", {}, host)).result
-    assert.deepEqual(tools.map((t: any) => t.name), ["execute", "todos.add", "todos.clear-done", "todos.import", "todos.list", "todos.remove", "todos.toggle"])
+    assert.deepEqual(tools.map((t: any) => t.name), [
+      "execute",
+      "todos.add",
+      "todos.clear-done",
+      "todos.import",
+      "todos.list",
+      "todos.remove",
+      "todos.toggle",
+      "settings.read",
+      "settings.update",
+    ])
     const ui = Object.fromEntries(tools.filter((t: any) => t._meta?.ui).map((t: any) => [t.name, t._meta.ui]))
     const entrypoints = [{ type: "global" }, { type: "thread" }]
     assert.deepEqual(ui, {
@@ -1943,7 +1953,8 @@ describe("11-todo-app: 명령 6개 · 화면 전용 authorize · needsApproval �
     const execute = tools.find((t: any) => t.name === "execute")
     assert.match(execute.description, /- todos\.clear-done:/)
     assert.doesNotMatch(execute.description, /todos\.(toggle|remove)/)
-    assert.deepEqual((await rpc(http.url, "tools/list", {}, { token: TODO_TOKENS.host })).result.tools.map((t: any) => t.name), ["execute"])
+    // settings 도구 = MCP Apps 판정 대상 아님 (specs/extensions.md §3.3)
+    assert.deepEqual((await rpc(http.url, "tools/list", {}, { token: TODO_TOKENS.host })).result.tools.map((t: any) => t.name), ["execute", "settings.read", "settings.update"])
     const { resources } = (await rpc(http.url, "resources/list")).result
     assert.deepEqual(resources.map((r: any) => r.uri), ["ui://todo/todos.add", "ui://todo/todos.clear-done", "ui://todo/todos.import", "ui://todo/todos.list"])
     // 네 자원 = 같은 화면 HTML (단일 파일, 데이터 없음). 표시 방식 = todos.list 자원 content item 만
@@ -1960,6 +1971,34 @@ describe("11-todo-app: 명령 6개 · 화면 전용 authorize · needsApproval �
     // eval CSP 위반 회피 (zod-jitless.ts): jitless 설정이 ext-apps 번들의 zod 전역 설정 · 스키마 생성보다 먼저
     const jitless = texts[0].indexOf("jitless: true")
     assert.ok(jitless >= 0 && jitless < texts[0].indexOf("__zod_globalConfig ??"))
+  })
+
+  test("settings (com.openai/settings): capability · read 기본값 · update → 목록 반영 (hideCompleted · open-first) · 주체별 · 복원", async () => {
+    const defaults = { hideCompleted: false, order: "added" }
+    const discovered = (await rpc(http.url, "server/discover", {}, host)).result
+    assert.deepEqual(discovered.capabilities.extensions["openai/settings"], { readTool: "settings.read", updateTool: "settings.update" })
+    const read = (await tool("settings.read")).structuredContent
+    assert.deepEqual(read.values, defaults)
+    assert.deepEqual(read.layout[0].items.map((i: any) => i.property ?? i.tool), ["hideCompleted", "order", "todos.list"])
+    // 열린 항목 · 끝난 항목이 모두 있게
+    const open = (await tool("todos.add", { text: "Settings open item" })).structuredContent.added
+    const finished = (await tool("todos.add", { text: "Settings done item" })).structuredContent.added
+    await tool("todos.toggle", { id: finished.id, done: true })
+    const all = (await tool("todos.list")).structuredContent
+
+    assert.deepEqual((await tool("settings.update", { set: { hideCompleted: true } })).structuredContent.values, { ...defaults, hideCompleted: true })
+    const hidden = (await tool("todos.list")).structuredContent
+    assert.ok(hidden.items.some((t: any) => t.id === open.id) && hidden.items.every((t: any) => !t.done))
+    assert.deepEqual([hidden.total, hidden.done], [all.total, all.done])
+
+    await tool("settings.update", { set: { hideCompleted: false, order: "open-first" } })
+    const ordered = (await tool("todos.list")).structuredContent.items.map((t: any) => t.done)
+    assert.equal(ordered.length, all.items.length)
+    assert.deepEqual(ordered, [...ordered].sort((a: boolean, b: boolean) => Number(a) - Number(b)))
+    // 다른 주체 = 기본값
+    assert.deepEqual((await tool("settings.read", {}, other)).structuredContent.values, defaults)
+    assert.deepEqual((await tool("settings.update", { set: { order: "added" } })).structuredContent.values, defaults)
+    for (const id of [open.id, finished.id]) await tool("todos.remove", { id })
   })
 
   test("todos.import = FileInput 그대로 import 로 돌려준다 (파일 읽기 = 화면 → 호스트, 서버는 읽지 않는다). 형식 밖 입력 = INVALID_ARGUMENT", async () => {

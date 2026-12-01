@@ -36,6 +36,9 @@ plugin 로고      interface logo · logoDark · composerIcon · composerIconDar
                  openai-local.marketplace.json, 설치 명령 안내). 기본 묶음의 .app.json + mcp.json = 경고 (연결 2개)
 com.openai/apps  id 의 plugin_ 접두 (ChatGPT 브라우저 URL 형태) = 떼고 경고. 형식 (asdk_app_ · connector_ · templated_apps_) 밖 = 경고 (upload = 오류)
 mcp.json         서버 = type · url 만 (OpenAI 문서의 extensions["com.openai"].auth 를 Codex 0.171 이 거부. specs/extensions.md §5)
+structured settings
+                 mext.config.ts mcp.extensions["com.openai"].settings (원문 schema · values · layout) → capability openai/settings ·
+                 settings.read · settings.update 도구 · state 저장 (주체 단위) · ctx.settings(). 기능 scope server (defineFeature emit capability)
 mext inspect     ui Host 탭 = openai/deepLink · file entrypoint 모의 열기 (host-resource:// read · subscribe · openai/resources/write 를 inspector 가 처리).
                  app = UI 자원 _meta["openai/ui"] 행 · 표시 방식 점검
 ```

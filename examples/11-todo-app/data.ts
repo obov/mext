@@ -54,6 +54,18 @@ export function listOf(store: TodoStore, owner: string): TodoList {
   return { items, total: items.length, done: items.filter((t) => t.done).length }
 }
 
+/** 명령어 결과의 목록 = 주체의 목록 + 그 주체의 설정 (ctx.settings()) */
+export async function listFor(ctx: { app: { todos: TodoStore }; principal: { id: string }; settings(): Promise<Record<string, unknown>> }): Promise<TodoList> {
+  return arrange(listOf(ctx.app.todos, ctx.principal.id), await ctx.settings())
+}
+
+/** 설정 (mext.config.ts settings → ctx.settings()) 을 반영한 목록. total · done = 숨긴 항목 포함 전체 */
+export function arrange(list: TodoList, settings: Record<string, unknown>): TodoList {
+  let items = settings.hideCompleted === true ? list.items.filter((t) => !t.done) : list.items
+  if (settings.order === "open-first") items = [...items.filter((t) => !t.done), ...items.filter((t) => t.done)]
+  return { ...list, items }
+}
+
 export function add(store: TodoStore, owner: string, text: string): Todo | undefined {
   if (listOf(store, owner).total >= MAX_ITEMS) return undefined
   return insert(store, owner, text, false)
