@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.10.0](https://github.com/obov/mext/compare/v0.9.0...v0.10.0) (2026-12-01)
+
+
+### Features
+
+* **apps:** 시나리오 화면 단계 (ui) · Playwright 드라이버 ([e5147d5](https://github.com/obov/mext/commit/e5147d5a84c5ef019e19dd7b0c84c4b7ae71a132))
+* **apps:** 시나리오 화면 단계 (ui) · UiDriver 계약 · 페이지 자동 모드 ([34c0d2c](https://github.com/obov/mext/commit/34c0d2c5fc5172e9d1d0ddf4a4532d2c630a8b85))
+* **extensions:** 11-todo-app 설정 예시 (완료 숨김 · 정렬) ([6401e5f](https://github.com/obov/mext/commit/6401e5f476f308d1dc859fd6585a93a018020542))
+* **extensions:** mext inspect ui Settings 탭 (ChatGPT plugin 설정 화면 모의) ([2218e24](https://github.com/obov/mext/commit/2218e24898ba54c43671466d20363c2777af4205))
+* **extensions:** mext test --baseline (기준 결과 비교) ([65592f2](https://github.com/obov/mext/commit/65592f29dea06d5e9ffe09fdbe20ddffaba5b0ce))
+* **extensions:** mext test --baseline 기준 결과 비교 ([78d2e8b](https://github.com/obov/mext/commit/78d2e8b6f8ad2a9fc9bc4002a763330c2a5c5739))
+* **extensions:** mext test --target openai settings 점검 · 왕복 ([5ae4b90](https://github.com/obov/mext/commit/5ae4b90fff626f003800e1afde7bbb214fef8e51))
+* **extensions:** structured settings (com.openai/settings) ([211dfb9](https://github.com/obov/mext/commit/211dfb9f7e09d802250754205271651fcba0270b))
+* **extensions:** structured settings 선언 · 서버 도구 · state 저장 ([38bb729](https://github.com/obov/mext/commit/38bb72903e552ebdc0c92bd3414134daf55dfcf9))
+
 ## [0.9.0](https://github.com/obov/mext/compare/v0.8.0...v0.9.0) (2026-12-01)
 
 
