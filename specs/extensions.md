@@ -3,15 +3,17 @@
 명령어 파일과 `mext.config.ts` 에 클라이언트 (호스트) 확장 기능을 선언하면, mext 가 기능 카탈로그의 정의 (descriptor) 로
 MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시험을 만든다.
 작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features`) 두 곳. target 산출물은 전부 생성물이다.
-범위 = openai target (ChatGPT · Codex plugin). claude target 은 후속 (§9).
+범위 = openai target (ChatGPT · Codex plugin) · claude target (Claude Chat · Cowork · Code plugin, §5.2). mext test 는 openai 만 (§9).
 
 ```text
 commands/todos/list.ts   extensions: { "com.openai": { entrypoints: ["global"] } }
-mext.config.ts           plugin: { name, version, …, extensions: { "com.openai": { interface, apps } } } · features: [defineFeature(…)]
+mext.config.ts           plugin: { name, version, …, extensions: { "com.openai": { interface, apps }, "com.anthropic": { displayName } } } ·
+                         features: [defineFeature(…)]
         │
         ├─ 카탈로그 (내장 + features) ─ declare 검사 ─► 빌드 오류 INVALID_EXTENSION
         ├─ tools/list   도구 _meta["openai/ui"] = { entrypoints: [{ type: "global" }] }     (emit.<ns>.toolMeta, 클라이언트 선언 조건)
         ├─ mext build --target openai ─► .mext/targets/openai/  plugin.json · mcp.json · skills/ · .app.json · assets
+        ├─ mext build --target claude ─► .mext/targets/claude/  .claude-plugin/plugin.json · .mcp.json · skills/ · (marketplace.json) · assets
         └─ mext test --target openai  ─► 산출물 검사 · 서버 점검 · 모의 호스트 (실서버 경로) · codex (선택) · 수동 체크리스트
 ```
 
@@ -21,7 +23,7 @@ mext.config.ts           plugin: { name, version, …, extensions: { "com.openai
 기능 (feature)     카탈로그 항목 하나. 선언 스키마 · 출력 규칙 · 모의 호스트 · 점검을 가진 descriptor (defineFeature, §3)
 namespace          선언 · 출력의 역도메인 이름. Agent Plugins 1.0 §8 extensions 와 같은 규칙 (예 com.openai). 표준 출력 = "mcp"
 status             vendor = 한 클라이언트 전용 · proposed = 표준 제안 진행 중 · standard = MCP 사양 · 공식 확장에 들어감
-target             클라이언트별 배포 묶음 생성기 (mext build --target <이름>). 지금 openai 하나
+target             클라이언트별 배포 묶음 생성기 (mext build --target <이름>). openai · claude (all = 둘 다)
 선언 이름          standard 가 되기 전에는 벤더 문서의 이름 그대로 쓴다. mext 고유의 추상 이름을 만들지 않는다
                    예: extensions["com.openai"].entrypoints (OpenAI 문서의 _meta["openai/ui"].entrypoints)
 ```
@@ -80,13 +82,20 @@ export default defineConfig({
         interface: { displayName: "Todo", shortDescription: "My todos", category: "Productivity", logo: "./assets/logo.png" },
         apps: { todo: { id: "asdk_app_…" } },                     // → .app.json (등록된 MCP 서버 매핑)
       },
+      "com.anthropic": {
+        displayName: "Todo",                                      // → .claude-plugin/plugin.json displayName (§3.3)
+        marketplace: { name: "todo-plugins" },                    // → .claude-plugin/marketplace.json (묶음 폴더 = marketplace)
+      },
     },
   },
 })
 ```
 
 ```text
-plugin            선택. target 산출물 plugin.json 의 원천. 없음 = mext build --target · mext test --target 사용법 오류 (plugin 필요)
+plugin            선택. target 산출물 manifest 의 원천 (openai = Agent Plugins plugin.json, claude = .claude-plugin/plugin.json).
+                  없음 = mext build --target · mext test --target 사용법 오류 (plugin 필요)
+공통 필드         name · version · description · author · homepage · repository · license · keywords · mcp = 모든 target 이 같은 값을 쓴다.
+                  클라이언트 전용 필드 = extensions["<벤더 namespace>"] (com.openai · com.anthropic)
 name              필수. Agent Plugins name 규칙: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ · 64자 이하 · -- · .. 없음
 version · description · homepage · repository · license
                   선택. 문자열 (빈 문자열 = 오류)
@@ -98,6 +107,8 @@ mcp               선택. { url } = 이 서버의 공개 MCP 엔드포인트. ht
                   headers · 인증 설정 = 받지 않는다 (§5 mcp.json "인증 표기"). 묶음 = 설치하는 모든 사람에게 같은 값이 가는 파일
 금지 키           plugin.json 최상위가 아닌 OpenAI · Codex 키 (interface · apps · skills · mcpServers · hooks · onboardingSkill) = 설정 오류
                   "plugin.<키> belongs under plugin.extensions[\"com.openai\"]" (.codex-plugin 형식에서 옮기는 실수)
+                  Claude plugin.json 전용 키 (displayName · icon · documentationUrl · supportUrl · privacyPolicyUrl · termsOfServiceUrl) = 설정 오류
+                  "plugin.<키> belongs under plugin.extensions[\"com.anthropic\"]"
 그 외 키          설정 오류 (닫힌 목록)
 검사 시점         loadConfig (모든 명령). 기능 스키마 검사 = 설정 오류 (TypeError, mext.config.ts: …)
 ```
@@ -176,9 +187,11 @@ emit              { <출력 namespace>: 규칙 }. 출력 namespace = 벤더 name
   toolMeta        scope command. (값) → 도구 _meta 에 병합할 객체 (§4)
   resourceMeta    scope command. (값) → 그 명령어 UI 자원 (ui://) content item 의 _meta 에 병합할 객체 (§4). ui.entry 가 있는 명령어만
   requires        toolMeta 를 받을 클라이언트 조건: 클라이언트가 선언해야 하는 extensions ID 목록 (§4). 없음 = 모든 클라이언트
-  plugin          scope plugin. (값, { root }) → { manifest?, files? }: plugin.json extensions[<출력 namespace>] 에 병합할 객체 ·
+  plugin          scope plugin. (값, { cwd, plugin }) → { manifest?, files?, warnings? }: manifest 에 병합할 객체 ·
                   plugin 루트 기준 파일 { "./<경로>": 내용 (문자열 · Uint8Array) } 또는 { copy: 프로젝트 경로 }
-  target          plugin 규칙이 쓰이는 target (기본 = 출력 namespace 에 대응하는 target: com.openai → openai)
+                  병합 위치 = target 이 정한다: openai = plugin.json extensions[<출력 namespace>] · claude = .claude-plugin/plugin.json 최상위
+                  context.plugin = mext.config.ts plugin (검사 통과 값. 이름 · author 를 쓰는 출력, 예 marketplace.json)
+  target          plugin 규칙이 쓰이는 target (기본 = 출력 namespace 에 대응하는 target: com.openai → openai · com.anthropic → claude)
   capability      scope server. (값) → { <capability 키>: 객체 }: 서버 capabilities.extensions 에 병합. 2025 initialize = experimental 에도 같은 값
                   (OpenAI 원문 예시 위치). mcp.capabilities.experimental 과 같은 키 = 설정 오류. 서버 도구가 필요한 기능 = 내장만 (§3.3 com.openai/settings)
 checks            선택. (도구, { client, resource?, server? }) → 경고 문자열[]. 서버 출력 점검 (mext 서버가 아니어도 같은 규칙)
@@ -209,6 +222,11 @@ com.openai/apps             plugin    vendor     com.openai: extensions["com.ope
                                                  + .app.json { apps }                                      "MCP server reference errors"
 com.openai/settings         server    vendor     com.openai: capabilities.extensions["openai/settings"]    openai/mcp-extensions "Structured Settings"
                                                  { readTool, updateTool } + 두 도구 (서버 처리)
+com.anthropic/displayName   plugin    vendor     com.anthropic: .claude-plugin/plugin.json displayName      code.claude.com plugins-reference "displayName"
+com.anthropic/icon          plugin    vendor     com.anthropic: plugin.json icon + 파일 복사                 plugins-reference "Directory listing fields"
+com.anthropic/documentationUrl · supportUrl · privacyPolicyUrl · termsOfServiceUrl
+                            plugin    vendor     com.anthropic: plugin.json 같은 이름 키                      plugins-reference "Directory listing fields"
+com.anthropic/marketplace   plugin    vendor     com.anthropic: .claude-plugin/marketplace.json (항목 1개)    plugins/marketplace-reference
 ```
 
 entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
@@ -362,6 +380,43 @@ ctx.settings()    명령어 handler 에서 그 주체의 현재 값 (기본값 �
                   mext run · 로컬 bin = 그 프로세스 config.state 의 저장값 (memoryState = 기본값). 선언 없음 = {}
 ```
 
+com.anthropic 기능 = Claude plugin.json 의 Claude 전용 키 (Agent Plugins 공통 필드 밖). 선언 이름 = Claude 문서의 키 이름 그대로 (키 하나 = 기능 하나).
+근거 = code.claude.com/docs/en/plugins-reference (2026-12-01 확인) · claude plugin validate 2.1.333 출력.
+
+```ts
+plugin: {
+  name: "todo", license: "MIT", mcp: { url: "https://todo.example.com/mcp" },
+  extensions: {
+    "com.anthropic": {
+      displayName: "Todo",
+      icon: "./assets/icon.png",
+      privacyPolicyUrl: "https://todo.example.com/privacy",
+      marketplace: { name: "todo-plugins", owner: { name: "Example" } },
+    },
+  },
+}
+```
+
+```text
+displayName       비어 있지 않은 문자열 → plugin.json displayName (UI 표시 이름. name 대신 보인다)
+icon              "./" 경로 (프로젝트 루트 안 · 파일 존재) → plugin.json icon + plugin 루트의 같은 경로로 복사
+                  Claude Code 는 읽지 않는다 (Anthropic 디렉터리 목록용). 디렉터리 규칙 (claude plugin validate 원문 "square PNG or JPEG
+                  512 to 2048 px on each side, under 2 MB. SVG and WebP are not accepted") 위반 = 경고 PLUGIN_TARGET (--target claude)
+documentationUrl · supportUrl · privacyPolicyUrl · termsOfServiceUrl
+                  https URL → plugin.json 같은 이름 키 (디렉터리 목록용, Claude Code 는 읽지 않는다)
+marketplace       { name, owner?, description? } → .claude-plugin/marketplace.json. 묶음 폴더 (또는 그 내용을 커밋한 저장소) = marketplace
+                  name = ^[A-Za-z0-9][A-Za-z0-9._-]*$ · 128자 이하 · .. 없음 · 예약 이름 아님 (아래)
+                  owner = { name, email?, url? } (없음 = plugin.author, name 없음 = INVALID_PLUGIN) · description 없음 = plugin.description
+                  출력 = { name, owner, description?, plugins: [{ name: <plugin.json name>, source: "./" }] } (plugin 루트 = marketplace 루트)
+                  예약 이름 (marketplace-reference "Reserved names" 중 고정 목록) = claude-code-marketplace · claude-code-plugins ·
+                  claude-plugins-official · anthropic-marketplace · anthropic-plugins · agent-skills · anthropic-agent-skills · life-sciences ·
+                  knowledge-work-plugins · claude-for-legal · claude-for-financial-services · financial-services-plugins · first-party-plugins ·
+                  claude-tag-plugins · claude-community · claude-plugins-community · healthcare · anthropic-plugin-directory ·
+                  claude-plugin-directory · inline · builtin · skills-dir · synced · claude-plugin-test · claudeai- 접두.
+                  사칭 판정 (official-claude-plugins 등) = claude plugin validate 몫 (mext 는 고정 목록만)
+서버 · 시험       handler · mockHost 없음 (묶음 출력만)
+```
+
 ### 3.4 표준 승격
 
 proposed · vendor 기능이 MCP 사양 · 공식 확장에 들어가면 descriptor 만 바꾼다. 명령어 파일 · `mext.config.ts` 는 그대로 동작한다.
@@ -397,7 +452,9 @@ UI 자원 출력      resourceMeta 규칙 = featureMeta 항목 { …, on: "uiRes
 
 ```text
 명령              mext build --target openai = mext build (§10 그대로) + .mext/targets/openai/ (plugin 루트)
-                  모르는 target = 사용법 오류 (지금 openai 만). plugin 설정 없음 = 사용법 오류
+                  모르는 target = 사용법 오류 (openai · claude · all). plugin 설정 없음 = 사용법 오류
+                  --target all = openai (§5) + claude (§5.2) 를 한 번에 (.mext/targets/openai/ · claude/). 두 묶음의 오류를 한 번에 보고,
+                  하나라도 오류면 둘 다 쓰지 않는다. --bundle · --archive = openai 전용 (all · claude 와 함께 = 사용법 오류)
 산출물            .mext/targets/openai/
                   ├── plugin.json      $schema · name · version · description · author · homepage · repository · license · keywords ·
                   │                    extensions (com.openai = plugin 기능 emit 병합). 적은 키만, 이 순서
@@ -475,10 +532,58 @@ license · allowed-tools   선택. 문자열
                   (명령어 이름이 바뀐 뒤 남은 Skill 지침을 찾는다. 판정만, 고치지 않는다)
 ```
 
+### 5.2 claude target (`mext build --target claude`)
+
+Claude plugin (code.claude.com plugins-reference · claude.com docs plugins/build · platform-support, 2026-12-01 확인).
+같은 폴더를 Chat (claude.ai) · Cowork · Claude Code 가 모두 설치하는 구성만 만든다: Skill + 고정 URL 원격 MCP 서버.
+
+```text
+명령              mext build --target claude = mext build + .mext/targets/claude/ (plugin 루트). plugin 설정 없음 = 사용법 오류
+산출물            .mext/targets/claude/
+                  ├── .claude-plugin/plugin.json        name · displayName · version · description · author · homepage · repository ·
+                  │                                     license · keywords · icon · documentationUrl · supportUrl · privacyPolicyUrl ·
+                  │                                     termsOfServiceUrl. 적은 키만, 이 순서 (Claude Fields 표 순서. 기능 emit 키도 이 표에서)
+                  ├── .claude-plugin/marketplace.json   com.anthropic/marketplace 선언 시 (§3.3)
+                  ├── .mcp.json        plugin.mcp 가 있을 때: { mcpServers: { <mcp.name ?? plugin.name>: { type: "http", url } } }
+                  ├── skills/<이름>/   §5.1 그대로
+                  └── assets …         com.anthropic/icon 파일
+만들지 않음       bin/ (Chat · Cowork 가 plugin 설치를 거부) · hooks · agents · commands · userConfig · stdio MCP 서버 (Chat 이 무시) ·
+                  $schema (Claude 공식 스키마 URL 없음) · .mcp.json headers (설치하는 모든 사람에게 가는 파일, 비밀 값 금지)
+공통 필드         plugin 설정 그대로. author = Claude 는 name 필수 (author 에 name 없음 = INVALID_PLUGIN)
+기능 emit         com.anthropic (기본 target claude) 의 manifest = plugin.json 최상위에 병합. 공통 필드 키 · 같은 키 두 번 = INVALID_PLUGIN
+                  다른 namespace 의 emit 은 쓰지 않는다 (extensions["com.openai"] 는 openai 묶음만)
+출력 형식         §5 와 같다 (2칸 들여쓰기 + 끝 줄바꿈, 같은 입력 = 같은 바이트)
+build 출력        "Plugin (claude): .mext/targets/claude/ (<name>@<version>, <n> skills[, .mcp.json][, marketplace.json])"
+                  + "Try: claude --plugin-dir <dir> · claude plugin validate <dir>/.claude-plugin/plugin.json" (marketplace.json 이 있으면
+                  + "claude plugin marketplace add ./<dir>"). 홈 (~/.claude) 에 쓰지 않는다
+```
+
+검사 (T2). 쓰기 전, 위반 = 빌드 오류 `INVALID_PLUGIN` · 경고 = `PLUGIN_TARGET`.
+
+```text
+plugin.json       최상위 키 = Claude Fields 표 (닫힌 목록. 모르는 키 = Claude 가 버리고 validate 가 경고 → mext 는 오류) · 문자열 값 타입 ·
+                  homepage = URL 로 읽힘 · author.name 비어 있지 않음 · keywords 문자열 배열
+name              Agent Plugins 패턴 (§2.2) 통과 후 Claude 예약 규칙 (plugins-reference "name", 대소문자 무시 · 구분자 연속 = 하나):
+                  claude- · anthropic- · anthropics- · cc-plugin- 접두 · claude · anthropic · anthropics · claude-code · claude-mods ·
+                  official 이 claude · anthropic 옆 = INVALID_PLUGIN. 그 외 claude · anthropic · anthropics 단어 = 경고
+경로 값           plugin.json 의 "./" 문자열 = 루트 안 · 묶음에 있는 파일 (§5 경로와 같은 규칙)
+.mcp.json         서버 = { type: "http", url } (닫힌 키). url = 절대 URL
+                  url 이 loopback http = 경고: Chat · Cowork 는 Anthropic 서버에서 연결하므로 (mcp.md "claude.ai connectors connect from
+                  Anthropic's servers") Claude Code 에서만 붙는다. 공개 주소 = https
+파일              bin/ 아래 파일 = INVALID_PLUGIN (Chat · Cowork "Can't be installed"). 파일 5,000 이하 · 합계 200 MB 이하
+                  (Chat · Cowork plugin 한도, platform-support) 밖 = INVALID_PLUGIN
+icon              §3.3 com.anthropic/icon 디렉터리 규칙 = 경고
+marketplace.json  name · 예약 이름 (§3.3) · owner.name · plugins[0] = { name: plugin.json name, source: "./" } (불일치 = INVALID_PLUGIN) ·
+                  description 없음 = 경고 (validate 경고와 같은 내용)
+claude CLI        mext build 는 실행하지 않는다. 저장소 시험 (tests/target-claude.test.ts) = PATH 에 claude 가 있으면 생성 묶음에
+                  claude plugin validate (plugin.json · marketplace.json) 실행, 없으면 skip
+```
+
 ## 6. `mext test --target openai`
 
 ```text
 명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
+                  --target claude · all = 사용법 오류 "mext test supports --target openai only" (claude 시험 = §9 후속)
 대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
                   plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
 단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다)
@@ -564,7 +669,8 @@ mext inspect ui   file entrypoint 모의 열기 (Host 탭): 로컬 파일 선택
                   openai/resources/write = 메모리 사본 갱신 (디스크에 쓰지 않는다, ifMatch 불일치 = conflict) + notifications/resources/updated
                   host-resource:// URI 요청이 실서버로 새면 (중계) = 메시지 기록에 fail 표시. path _meta 주입 없음 (브라우저는 절대 경로를 모른다)
 서버 handler      structured settings = com.openai/settings (§3.3, mext 가 도구 · 저장 처리). extended forms 등 그 외 = 후속 (§9)
-배포              publish · 제출 · marketplace 등록 = 하지 않는다 (산출물 · 시험까지)
+배포              publish · 제출 · marketplace 등록 = 하지 않는다 (산출물 · 시험까지). claude marketplace.json = 파일 생성까지
+                  (marketplace add · 저장소 push = 사용자)
 ```
 
 ## 8. 기존 도입 프로젝트 호환
@@ -573,13 +679,19 @@ mext inspect ui   file entrypoint 모의 열기 (Host 탭): 로컬 파일 선택
 extensions · plugin · features 없음   tools/list · manifest · .mext/ · 설정 검사 = 지금과 같다
 mcp.extensions 없음                   capabilities · tools/list = 지금과 같다 (settings 도구 · capability 없음)
 mext build (target 없음)              plugin 설정이 있어도 .mext/targets/ 를 만들지 않는다
+--target openai                       claude target 추가 뒤에도 산출물 · 출력 · 오류가 같다 (com.anthropic 선언은 openai 묶음에 들어가지 않는다)
 새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
 ```
 
 ## 9. 후속
 
 ```text
-claude target          Agent Plugins 포터블 묶음 + Claude 전용 extensions. 카탈로그 · plugin 설정 · T1 검사를 그대로 쓴다
+mext test --target claude
+                       산출물 (§5.2 메모리) · 서버 점검 · claude plugin validate (임시 폴더) · 수동 체크리스트 (Chat Connectors 탭 연결 ·
+                       Cowork · Claude Code /mcp). 지금 = mext test --target claude · all 은 사용법 오류 (openai 만)
+Claude 전용 구성        userConfig · hooks · agents · commands · channels · dependencies · defaultEnabled. Chat 이 무시하거나 (agents · hooks)
+                       비밀 값을 받는 구성이라 쓰임새가 생기면 com.anthropic 기능으로. 프로젝트 features 는 지금도 Fields 표 키를 낼 수 있다
+Claude 디렉터리 제출   README (40 단어 이상) · LICENSE · claude plugin validate --profile directory. 지금 = license 를 plugin 설정에 두는 것까지
 extended forms         OpenAI 확장 중 서버 handler 가 필요한 나머지. 쓰임새가 생기면
 settings 감사          settings update 의 감사 이벤트 (지금 = 명령어가 아니라 감사 · instrumentation 없음). settings 를 명령어로 만들지 여부와 함께
 settings 저장 위치     state.store 외 저장소 (도입 프로젝트 DB) 주입. 지금 = state 재사용 (ttl 400일)
