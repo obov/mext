@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.0](https://github.com/obov/mext/compare/v0.13.0...v0.14.0) (2026-12-02)
+
+
+### Features
+
+* **extensions:** ChatGPT 제출 안내 문구 · 예제 12 scripts/ · 문서 ([026a024](https://github.com/obov/mext/commit/026a0244c40550a03790ac084fc35e6e811fd52a))
+* **extensions:** Claude icon 을 .claude-plugin/icon.png 로 ([f17a60e](https://github.com/obov/mext/commit/f17a60ec7fd64172e1121e17d67818a0b918b40a))
+* **extensions:** Claude 디렉터리 실측 반영 (icon 위치 · 제한 파일 경고 · target 별 제외 · ChatGPT 제출 안내) ([1c2a38a](https://github.com/obov/mext/commit/1c2a38a7b6a3a66b7bbfe553746aac36db65cca8))
+* **extensions:** Claude 디렉터리 제한 파일 경고 · verifiedOrganization ([355a6d1](https://github.com/obov/mext/commit/355a6d158f6bfd4485554cb46ce7c8966ba5b10b))
+* **extensions:** openai 통로 키 · mext test 의 통로 표시 ([495556c](https://github.com/obov/mext/commit/495556c6f72b232cf3aaa650f6672257d8018366))
+* **extensions:** skills.targets 로 target 별 Skill 제외 ([a897ea2](https://github.com/obov/mext/commit/a897ea28a5bb1e0b6a005ee242b8c67127a5c6be))
+* **extensions:** 문서화 전 plugin.json 키 통로 (manifestExtra · interfaceExtra) ([c2d2bf2](https://github.com/obov/mext/commit/c2d2bf2acb9eddda8700662bb4653903bbfb44c5))
+* **extensions:** 통로 기능 manifestExtra · interfaceExtra 와 claude plugin.json 병합 ([a165c53](https://github.com/obov/mext/commit/a165c5382ebdde573341adf6bd113a10a32ecc06))
+
 ## [0.13.0](https://github.com/obov/mext/compare/v0.12.0...v0.13.0) (2026-12-02)
 
 
