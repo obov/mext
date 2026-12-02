@@ -156,15 +156,16 @@ entrypoints _meta["openai/ui"].entrypoints (ChatGPT). MCP Apps draft 키 _meta.u
             mext inspect ui Host 탭 = openai/deepLink 주입 · file entrypoint 는 "Open a file" (로컬 파일 → FileInput, host-resource:// 요청은 inspector 가 응답)
 ```
 
-ChatGPT · Codex plugin 묶음 (Agent Plugins 1.0 포터블 형식). 사양: [specs/extensions.md §5](specs/extensions.md).
+ChatGPT · Codex plugin 묶음 (Agent Plugins 1.0 포터블 형식) · Claude plugin 묶음 (Chat · Cowork · Code). 사양: [specs/extensions.md §5 · §5.2](specs/extensions.md).
 
 ```ts
 // mext.config.ts
 plugin: {
-  name: "todo", version: "1.0.0",
-  mcp: { url: "https://todo.example.com/mcp" },                                   // → mcp.json
+  name: "todo", version: "1.0.0", author: { name: "Example" },                    // author = Claude marketplace owner 기본값
+  mcp: { url: "https://todo.example.com/mcp" },                                   // → mcp.json · .mcp.json
   extensions: { "com.openai": { interface: { displayName: "Todo", logo: "./assets/logo.png" }, apps: { todo: { id: "asdk_app_…" } },
-                               onboardingSkill: "todo-setup" } },          // 설치 뒤 Setup = skills/todo-setup/SKILL.md
+                               onboardingSkill: "todo-setup" },            // 설치 뒤 Setup = skills/todo-setup/SKILL.md
+                "com.anthropic": { displayName: "Todo", marketplace: { name: "todo-plugins" } } },  // Claude plugin.json · marketplace.json
 }
 ```
 
@@ -176,6 +177,13 @@ mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · 
 mext test --target openai   산출물 (메모리) · 서버 점검 · 모의 호스트 (entrypoint {} · file FileInput, 실서버 경로 · 감사) ·
              codex (임시 CODEX_HOME, 없으면 skip) · 수동 체크리스트. exit 0 · 1 (fail) · 2 (사용법)
   --baseline <file>  저장한 --json 결과와 비교 (url · trace ID 제외). 차이 = 나아진 것 포함 exit 1 (회귀 시험)
+mext build --target claude   .mext/targets/claude/ = .claude-plugin/plugin.json · .mcp.json (type http · url) · skills/ · marketplace.json · 자산
+             Chat · Cowork · Claude Code 가 모두 설치하는 구성만 (bin/ · stdio 서버 · userConfig 없음). 묶음 폴더 = marketplace (source "./")
+             검사 = Claude 예약 이름 · author.name · Fields 표 밖 키 · bin/ · 파일 한도 (INVALID_PLUGIN), loopback URL · icon 규칙 (경고)
+             확인: claude --plugin-dir .mext/targets/claude · claude plugin validate .mext/targets/claude/.claude-plugin/plugin.json
+mext test --target claude   산출물 (메모리) · 서버 점검 (Claude 디렉터리 도구 요건: title · readOnlyHint 또는 destructiveHint · 이름 64자, 위반 = warn) ·
+             claude plugin validate --json (임시 폴더, 없으면 · --no-claude = skip) · 수동 체크리스트 (Claude Code · Chat · Cowork)
+mext build --target all      openai + claude 를 한 번에. mext test --target all = openai 단계 + claude 단계 한 보고서 (제목 [target], --baseline 키 target/name)
 ```
 
 ## 고객 CLI

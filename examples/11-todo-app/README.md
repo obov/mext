@@ -284,7 +284,7 @@ Apps 탭 todos.import   "Open a file (.txt, .md)" → FileInput 호출 + tool-in
                        서버로 간 host-resource 요청 = fail 칩
 ```
 
-### L5 plugin 묶음 (`mext build --target openai`)
+### L5 plugin 묶음 (`mext build --target openai · claude`)
 
 `mext.config.ts` 의 `plugin` + `skills/` (todo-triage · todo-setup) → `.mext/targets/openai/`. 사양: [specs/extensions.md §5](../../specs/extensions.md).
 
@@ -323,6 +323,34 @@ mcp.json 에 OpenAI 문서의 인증 표기 (extensions["com.openai"].auth) 를 
 
 표시 방식: 화면 안 Fullscreen 버튼 없음 (호스트가 전환 버튼을 준다. OpenAI UI 지침 "Do not add dedicated buttons for changing display modes").
 preferredDisplayMode = inline 유지: 대화 중 호출은 목록이 흐름 안에 보이고, entrypoint (사이드바 · 탭) 로 열면 ChatGPT 가 전체 화면으로 연다.
+
+Claude plugin (`mext build --target claude`, 사양 §5.2). 같은 `plugin` 설정 + `extensions["com.anthropic"]` (displayName · marketplace) → `.mext/targets/claude/`.
+
+```sh
+npx mext build --target claude   # Plugin (claude): .mext/targets/claude/ (todo@0.1.0, 2 skills, .mcp.json, marketplace.json)
+npx mext build --target all      # openai · claude 둘 다
+claude plugin validate .mext/targets/claude/.claude-plugin/plugin.json   # Validation passed
+claude --plugin-dir .mext/targets/claude plugin details todo           # Todo (todo) 0.1.0 · Skills (2) · MCP servers (1) todo
+claude --plugin-dir .mext/targets/claude mcp list                      # plugin:todo:todo: http://127.0.0.1:3310/mcp (HTTP) - ✔ Connected (npm run dev 중)
+npx mext test --target claude    # 산출물 · 서버 점검 (디렉터리 도구 요건) · claude plugin validate · 체크리스트 (npm run dev 중)
+npx mext test --target all --no-codex   # openai 단계 + claude 단계 한 보고서
+```
+
+--plugin-dir = 그 실행만 로드 (설치 · 설정 변경 없음). 설치 = `claude plugin marketplace add ./.mext/targets/claude` → `claude plugin install todo@mext-todo` (사용자 설정에 기록).
+2026-12-01 실측 (claude 2.1.333): 위 세 명령 결과 그대로.
+mext test --target claude = 0 fail, 1 warn (loopback URL). 모든 도구 title · hint 있음 (Claude 디렉터리 제출 요건: todos.add "Add todo" · clear-done ·
+remove · toggle 에도 title).
+validate = provides mcp todo http · todo:todo-setup · todo:todo-triage, directory info ICON_MISSING · PRIVACY_URL_MISSING (사용자 설정 변경 없음).
+2026-12-02 Chat 실측 (L4 터널 주소로 빌드한 zip, Customize > Plugins > Upload plugin): Skill 로드 · 실행. 서버 = plugin 의 Connectors 탭에서 연결해야 호출
+(연결 전 = 요청 0건, Claude 가 "no Todo connector" 응답). 연결 후 Claude-User 요청 = server/discover · tools/list · resources/read ui://todo/todos.list ·
+tools/call todos.list 모두 200, 2026-07-28 판 · io.modelcontextprotocol/ui 선언, OAuth 탐색 없음. Cowork = Chat 과 합쳐져 별도 시험 없음.
+
+```text
+.claude-plugin/plugin.json        name · displayName "Todo" · version · description · author · license
+.claude-plugin/marketplace.json   mext-todo (owner = author) · plugins [{ name: todo, source: "./" }] = 이 폴더가 곧 marketplace
+.mcp.json                         todo = { type: http, url: http://127.0.0.1:3310/mcp } (loopback = Claude Code 만. Chat · Cowork = L4 공개 https 주소)
+skills/                           todo-triage · todo-setup (openai 묶음과 같은 파일)
+```
 
 ### L6 설정 (ChatGPT plugin 상세 화면, structured settings)
 

@@ -2,7 +2,8 @@ import { relative, sep } from "node:path"
 import { buildProject, type BuildOptions, type BuildResult } from "../build.ts"
 import type { BuildManifestCommand } from "../manifest.ts"
 import { runtimeExec } from "../runtime.ts"
-import { BUNDLES, targetSummary, TargetUsageError, TARGETS } from "../targets/openai.ts"
+import { BUNDLES, TARGET_ALL, TargetUsageError, TARGETS } from "../targets/common.ts"
+import { targetSummary } from "../targets/index.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
@@ -29,7 +30,7 @@ export async function runBuild(argv: readonly string[], io: CliIo, options: Omit
     }
     if (tok === "--target" || tok.startsWith("--target=")) {
       const value = tok === "--target" ? argv[++i] : tok.slice("--target=".length)
-      if (value === undefined || value === "" || value.startsWith("-")) return usage(`--target needs a value (${TARGETS.join(", ")})`)
+      if (value === undefined || value === "" || value.startsWith("-")) return usage(`--target needs a value (${[...TARGETS, TARGET_ALL].join(", ")})`)
       if (target !== undefined) return usage("--target given twice")
       target = value
       continue
@@ -108,7 +109,7 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   const local = result.localBin
   if (local) lines.push(`Local bin: ${dir}/bin.js (bin ${local.bin}@${local.version}). Run: ${local.bin} help (after npm link · npm install -g)`)
   if (result.types !== undefined) lines.push(`Types: ${relative(cwd, result.types) || result.types} (createClient<Commands>() from "@obov/mext/client")`)
-  if (result.target) lines.push(targetSummary(result.target, relative(cwd, result.target.dir).split(sep).join("/")))
+  for (const target of result.targets ?? []) lines.push(targetSummary(target, relative(cwd, target.dir).split(sep).join("/")))
   return `${lines.join("\n")}\n`
 }
 
@@ -134,7 +135,7 @@ export function buildHelp(): string {
     "Build commands/ into .mext/ for production (mext start · node .mext/server.js).",
     "",
     "Usage:",
-    `  ${BUILD_PROG} [--target openai [--bundle upload [--archive] | --bundle local]]`,
+    `  ${BUILD_PROG} [--target openai [--bundle upload [--archive] | --bundle local] | --target claude | --target all]`,
     "",
     "Options:",
     ...table([
@@ -142,6 +143,8 @@ export function buildHelp(): string {
       ["--bundle upload", "bundle for ChatGPT > Plugins > Upload plugin: .app.json, no mcp.json (.mext/targets/openai-upload/)"],
       ["--archive", "with --bundle upload: also write .mext/targets/openai-upload.zip"],
       ["--bundle local", "bundle for a personal marketplace (ChatGPT Desktop): mcp.json, no .app.json, name <name>-local (.mext/targets/openai-local/)"],
+      ["--target claude", "write a Claude plugin (Chat · Cowork · Code) to .mext/targets/claude/ (needs plugin in mext.config.ts)"],
+      ["--target all", "write both openai and claude bundles"],
     ]).map((l) => `  ${l}`),
     "",
     "Output (.mext/):",
@@ -162,6 +165,7 @@ export function buildHelp(): string {
       ["targets/openai/", "Agent Plugins bundle (--target openai): plugin.json · mcp.json · skills/ · .app.json · assets"],
       ["targets/openai-upload/", "--bundle upload (+ openai-upload.zip with --archive)"],
       ["targets/openai-local/", "--bundle local (+ openai-local.marketplace.json for ~/.agents/plugins/marketplace.json)"],
+      ["targets/claude/", "Claude plugin (--target claude): .claude-plugin/plugin.json · .mcp.json · skills/ · .claude-plugin/marketplace.json · assets"],
     ]).map((l) => `  ${l}`),
     "",
     "Requires rolldown (npm install --save-dev rolldown). Package imports stay external.",

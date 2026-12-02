@@ -5,6 +5,7 @@ import { redactText } from "../../log.ts"
 
 export default defineCommand({
   description: "Add a todo to my list. Returns the whole list (shown in the todo view)",
+  title: "Add todo",
   input: z.object({ text: z.string().trim().min(1).max(200).describe("What to do") }),
   positional: ["text"],
   examples: [{ text: "Buy milk" }],

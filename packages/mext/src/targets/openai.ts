@@ -1,98 +1,19 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs"
-import { relative, resolve, sep } from "node:path"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { brandImageProblems } from "../brand-images.ts"
 import { appIdFormatMessage, OPENAI_APP_FILE, OPENAI_APP_ID, OPENAI_INTERFACE_PATHS } from "../catalog.ts"
 import type { BuildIssue } from "../errors.ts"
 import { registryLabelFindings } from "../entrypoint-labels.ts"
-import type { Icon } from "../icons.ts"
-import type { Feature } from "../features.ts"
-import { pluginExtensionValues, type PluginConfig } from "../plugin.ts"
-import type { Registry } from "../registry.ts"
-import { collectSkills, SKILLS_DIR, type SkillWarning } from "../skills.ts"
+import { collectSkills, SKILLS_DIR } from "../skills.ts"
 import { ARCHIVE_MAX_BYTES, archiveProblems, zipArchive } from "../zip.ts"
 import { MCP_CONFIG_FILE, MCP_SCHEMA, mcpConfigProblems, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA, pluginManifestProblems, pluginPathProblem } from "./agent-plugins.ts"
+import { emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
 
 /**
  * openai target (specs/extensions.md §5): plugin 설정 · 카탈로그 → Agent Plugins 포터블 plugin 루트 (메모리).
  * plugin.json (extensions = scope plugin 기능 emit 병합) · mcp.json · skills/ · 기능 emit 파일. .codex-plugin 은 만들지 않는다.
  * 쓰기 전 T1 검사 (INVALID_PLUGIN) · Skill 검사 (INVALID_SKILL). mext build --target · mext test --target 이 같은 함수를 쓴다
  */
-
-export const TARGETS = ["openai"] as const
-export type TargetName = (typeof TARGETS)[number]
-/** .mext 기준 산출 폴더 */
-export const TARGETS_DIR = "targets"
-
-/** 출력 namespace → 기본 target (emit 규칙에 target 이 없을 때) */
-const NAMESPACE_TARGETS: Readonly<Record<string, TargetName>> = { "com.openai": "openai" }
-
-/** --target 사용법 오류 (모르는 target · plugin 설정 없음). CLI exit 2 */
-export class TargetUsageError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = "TargetUsageError"
-  }
-}
-
-export interface TargetWarning {
-  /** PLUGIN_TARGET = 기능 emit 경고 (예 apps id 접두). SKILL_* = specs/extensions.md §5.1 */
-  code: "PLUGIN_TARGET" | SkillWarning["code"]
-  message: string
-}
-
-/** 묶음 종류 (specs/extensions.md §5 "묶음 종류"). upload = ChatGPT 업로드 (.app.json), local = 개인 marketplace (mcp.json) */
-export const BUNDLES = ["upload", "local"] as const
-export type BundleKind = (typeof BUNDLES)[number]
-
-export interface TargetBundle {
-  target: TargetName
-  /** 없음 = 선언 그대로 (기본 묶음) */
-  bundle?: BundleKind
-  name: string
-  version?: string
-  /** plugin 루트 기준 posix 경로 → 내용 (경로 정렬) */
-  files: ReadonlyMap<string, Uint8Array>
-  skills: string[]
-  mcp: boolean
-  app: boolean
-  /** --archive: plugin 루트 = ZIP 루트 */
-  archive?: Uint8Array
-  /** bundle local: 개인 marketplace 파일 (~/.agents/plugins/marketplace.json 형식) */
-  marketplace?: Uint8Array
-  /** INVALID_PLUGIN · INVALID_SKILL · INVALID_EXTENSION (entrypoint 표시). 있으면 쓰지 않는다 */
-  issues: BuildIssue[]
-  warnings: TargetWarning[]
-}
-
-export interface TargetInput {
-  /** 프로젝트 루트 (skills/ · 기능 emit 의 복사 원천) */
-  cwd: string
-  plugin: PluginConfig | undefined
-  /** mcp.json 서버 키. 기본 plugin.name (mext.config.ts mcp.name) */
-  serverName?: string | undefined
-  catalog: ReadonlyMap<string, Feature>
-  /** Skill 본문의 명령어 참조 검사 · entrypoint 표시 판정 (없으면 하지 않는다) */
-  registry?: Registry
-  /** mext.config.ts mcp.icons (인라인 값). entrypoint 표시 판정의 서버 아이콘 */
-  serverIcons?: readonly Icon[] | undefined
-  /** 묶음 종류. 없음 = 선언 그대로 */
-  bundle?: BundleKind | undefined
-  /** ZIP 도 만든다 (bundle upload 만) */
-  archive?: boolean | undefined
-}
-
-/** target 이름 확인. 모르는 이름 · plugin 없음 = TargetUsageError */
-export function assertTarget(target: string, plugin: PluginConfig | undefined): asserts target is TargetName {
-  if (!(TARGETS as readonly string[]).includes(target)) throw new TargetUsageError(`unknown target "${target}" (available: ${TARGETS.join(", ")})`)
-  if (plugin === undefined) throw new TargetUsageError(`--target ${target} needs plugin in mext.config.ts (plugin: { name, … })`)
-}
-
-/** --bundle · --archive 조합 확인. 잘못된 값 · --target 없음 · upload 없는 --archive = TargetUsageError */
-export function assertBundle(target: string | undefined, bundle: string | undefined, archive: boolean | undefined): asserts bundle is BundleKind | undefined {
-  if (bundle !== undefined && !(BUNDLES as readonly string[]).includes(bundle)) throw new TargetUsageError(`unknown bundle "${bundle}" (available: ${BUNDLES.join(", ")})`)
-  if (target === undefined && (bundle !== undefined || archive === true)) throw new TargetUsageError(`--${bundle !== undefined ? "bundle" : "archive"} needs --target openai`)
-  if (archive === true && bundle !== "upload") throw new TargetUsageError("--archive needs --bundle upload (the ZIP is for ChatGPT > Plugins > Upload plugin)")
-}
 
 /** 개인 marketplace 이름 (bundle local) */
 export const LOCAL_MARKETPLACE = "mext-local"
@@ -113,36 +34,15 @@ export function openAiTarget(input: TargetInput): TargetBundle {
 
   // scope plugin 기능 emit (카탈로그 id 순). local = 등록 연결 (.app.json) 을 넣지 않는다
   const extensions: Record<string, Record<string, unknown>> = {}
-  const values = pluginExtensionValues(plugin, input.catalog)
-  for (const [id, feature] of input.catalog) {
-    const slash = id.indexOf("/")
-    const value = values[id.slice(0, slash)]?.[id.slice(slash + 1)]
-    if (value === undefined || (bundle === "local" && id === "com.openai/apps")) continue
-    for (const [ns, rule] of Object.entries(feature.emit)) {
-      if (rule.plugin === undefined || (rule.target ?? NAMESPACE_TARGETS[ns]) !== "openai") continue
-      const emitted = rule.plugin(value, { cwd: input.cwd })
-      const into = (extensions[ns] ??= {})
-      for (const [key, v] of Object.entries(emitted.manifest ?? {})) {
-        if (key in into) fail(`${id}: extensions["${ns}"].${key} is already set by another feature`)
-        else into[key] = v
-      }
-      for (const [path, content] of Object.entries(emitted.files ?? {})) {
-        const problem = pluginPathProblem(path)
-        if (problem !== undefined) {
-          fail(`${id}: file ${problem}`)
-          continue
-        }
-        const file = path.slice(2)
-        if (reserved(file)) fail(`${id}: file ${path} is generated by the target`)
-        else if (files.has(file)) fail(`${id}: file ${path} is emitted twice`)
-        else {
-          const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content instanceof Uint8Array ? content : readProjectFile(input.cwd, content.copy, `${id}: `, fail)
-          if (bytes !== undefined) files.set(file, bytes)
-        }
-      }
-      for (const message of emitted.warnings ?? []) warnings.push({ code: "PLUGIN_TARGET", message: `${id}: ${message}` })
-    }
-  }
+  emitPluginFeatures(input, plugin, "openai", {
+    skip: (id) => bundle === "local" && id === "com.openai/apps",
+    into: (ns) => (extensions[ns] ??= {}),
+    where: (ns, key) => `extensions["${ns}"].${key}`,
+    reserved,
+    files,
+    fail,
+    warnings,
+  })
 
   const openai = extensions["com.openai"]
   if (bundle === "local" && isRecord(openai?.interface) && typeof openai.interface.displayName === "string") {
@@ -265,13 +165,8 @@ export function openAiTarget(input: TargetInput): TargetBundle {
   }
 }
 
-/** 산출 폴더 이름 (.mext/targets 기준): openai · openai-upload · openai-local */
-export function targetDirName(bundle: Pick<TargetBundle, "target" | "bundle">): string {
-  return bundle.bundle !== undefined ? `${bundle.target}-${bundle.bundle}` : bundle.target
-}
-
-/** build 출력 (specs/extensions.md §5). dir = 묶음 폴더 (상대 경로). ZIP · marketplace 파일 = 폴더 옆 */
-export function targetSummary(bundle: TargetBundle, dir: string): string {
+/** openai build 출력 (specs/extensions.md §5). dir = 묶음 폴더 (상대 경로). ZIP · marketplace 파일 = 폴더 옆 */
+export function openAiSummary(bundle: TargetBundle, dir: string): string {
   const parts = [
     `${bundle.name}${bundle.version !== undefined ? `@${bundle.version}` : ""}`,
     `${bundle.skills.length} skill${bundle.skills.length === 1 ? "" : "s"}`,
@@ -292,56 +187,4 @@ export function targetSummary(bundle: TargetBundle, dir: string): string {
     )
   }
   return lines.join("\n")
-}
-
-/** 프로젝트 루트 기준 "./" 경로 파일 읽기. 루트 밖 · 심볼릭 링크 · 없음 = fail 후 undefined */
-function readProjectFile(cwd: string, path: string, prefix: string, fail: (message: string) => void): Uint8Array | undefined {
-  const problem = pluginPathProblem(path)
-  if (problem !== undefined) {
-    fail(`${prefix}source ${problem}`)
-    return undefined
-  }
-  const abs = resolve(cwd, path)
-  try {
-    if (lstatSync(abs).isSymbolicLink()) {
-      fail(`${prefix}${path} must not be a symbolic link`)
-      return undefined
-    }
-    const root = realpathSync(cwd)
-    const rel = relative(root, realpathSync(abs))
-    if (rel === "" || rel.startsWith(`..${sep}`) || rel === "..") {
-      fail(`${prefix}${path} resolves outside the project`)
-      return undefined
-    }
-    if (!lstatSync(abs).isFile()) {
-      fail(`${prefix}${path} is not a file`)
-      return undefined
-    }
-    return readFileSync(abs)
-  } catch {
-    fail(`${prefix}${path} not found`)
-    return undefined
-  }
-}
-
-/** 문자열 값 중 "./" · "../" 로 시작하는 것 (경로 값) */
-function pathValues(value: unknown, where: string): Array<[string, string]> {
-  if (typeof value === "string") return value.startsWith("./") || value.startsWith("../") ? [[where, value]] : []
-  if (Array.isArray(value)) return value.flatMap((v, i) => pathValues(v, `${where}[${i}]`))
-  if (typeof value === "object" && value !== null) {
-    return Object.entries(value).flatMap(([k, v]) => pathValues(v, /^[A-Za-z_$][\w$]*$/.test(k) ? `${where}.${k}` : `${where}["${k}"]`))
-  }
-  return []
-}
-
-function pick<T extends object>(value: T, keys: readonly string[]): Record<string, unknown> {
-  return Object.fromEntries(keys.flatMap((k) => (k in value ? [[k, (value as Record<string, unknown>)[k]]] : [])))
-}
-
-function json(value: unknown): Uint8Array {
-  return new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }

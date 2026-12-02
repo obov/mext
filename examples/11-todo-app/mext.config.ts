@@ -66,6 +66,8 @@ export default defineConfig({
     name: "todo",
     version: "0.1.0",
     description: "Todo list with a view",
+    author: { name: "mext examples" },
+    license: "MIT",
     mcp: { url: process.env.TODO_MCP_URL ?? "http://127.0.0.1:3310/mcp" },
     extensions: {
       "com.openai": {
@@ -81,6 +83,12 @@ export default defineConfig({
         // 설치 뒤 Setup = skills/todo-setup/SKILL.md (plugin.json 에는 ./skills/todo-setup/SKILL.md)
         onboardingSkill: "todo-setup",
         ...(appId !== undefined ? { apps: { todo: { id: appId } } } : {}),
+      },
+      // Claude plugin (mext build --target claude → .mext/targets/claude/, README L5). 공통 필드 (name · version · mcp) 는 위와 같다
+      // marketplace = 묶음 폴더가 곧 marketplace (claude plugin marketplace add ./.mext/targets/claude). owner = author
+      "com.anthropic": {
+        displayName: "Todo",
+        marketplace: { name: "mext-todo" },
       },
     },
   },

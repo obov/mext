@@ -1,6 +1,6 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { cp, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -9,7 +9,7 @@ import { Readable } from "node:stream"
 import { runCli, type CliIo } from "@obov/mext"
 import { DEMO_TOKENS as TODO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
 
-// mext test --target openai (specs/extensions.md §6) 단계 3: 산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) ·
+// mext test --target openai · claude · all (specs/extensions.md §6 · §6.1). openai 단계 3: 산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) ·
 // 수동 체크리스트 · exit code. 대상 = 프로젝트 임시 복사본의 mext dev (감사 출처 연결)
 
 const root = join(import.meta.dirname, "..")
@@ -61,8 +61,10 @@ async function startDev(dir: string, env: Record<string, string> = {}): Promise<
 }
 
 type Item = { status: string; message: string; tool?: string; code?: string; traceId?: string; audit?: string }
-type Report = { target: string; url: string; profile: string; ok: boolean; steps: { name: string; status: string; items: Item[] }[]; baseline?: { file: string; ok: boolean; differences: unknown[] } }
+type Report = { target: string; url: string; profile: string; ok: boolean; steps: { name: string; target?: string; status: string; items: Item[] }[]; baseline?: { file: string; ok: boolean; differences: unknown[] } }
 const stepOf = (report: Report, name: string) => report.steps.find((s) => s.name === name)!
+// 실제 claude CLI 시험 = PATH 에 claude 가 있을 때만 (tests/target-claude.test.ts 와 같다)
+const hasClaude = spawnSync("claude", ["--version"], { encoding: "utf8" }).status === 0
 
 describe("examples/11-todo-app (mext dev)", () => {
   let child: ChildProcessWithoutNullStreams
@@ -240,10 +242,133 @@ describe("examples/11-todo-app (mext dev)", () => {
     }
   })
 
+  test("--target claude: 산출물 (loopback warn) · 서버 점검 (모든 도구 디렉터리 요건 pass) · claude 없음 = skip · 수동 체크리스트. fail 없음 = exit 0", async () => {
+    const r = await mextTest(dir, ["--target", "claude", "--json"], { TODO_HOST_TOKEN: TODO_TOKENS.host })
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    const report = JSON.parse(r.stdout) as Report
+    assert.deepEqual([report.target, report.profile, report.ok], ["claude", "host", true])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status, s.target]), [["artifacts", "warn", undefined], ["server", "pass", undefined], ["claude", "skip", undefined], ["manual", "manual", undefined]])
+    const artifacts = stepOf(report, "artifacts").items
+    assert.match(artifacts[0]!.message, /^todo@0\.1\.0: \d+ files \([^)]*\.claude-plugin\/plugin\.json · \.mcp\.json · [^)]*skills\/todo-setup\/SKILL\.md/)
+    assert.ok(artifacts.some((i) => i.status === "warn" && /loopback/.test(i.message)), JSON.stringify(artifacts))
+    // 디렉터리 요건: 모든 도구 title · hint 있음 = pass (위반 warn = 직접 구현 서버 시험)
+    const server = stepOf(report, "server").items
+    assert.deepEqual(server.filter((i) => i.status === "warn"), [])
+    for (const tool of ["todos.list", "todos.import", "todos.add", "todos.clear-done", "todos.remove", "todos.toggle", "settings.read", "settings.update"]) {
+      assert.ok(server.some((i) => i.status === "pass" && i.tool === tool && i.message === "claude: title · annotations"), tool)
+    }
+    assert.deepEqual(stepOf(report, "claude").items, [{ status: "info", message: "claude not found on PATH" }])
+    const manual = stepOf(report, "manual").items.map((i) => i.message)
+    assert.ok(manual.includes("Claude Code: claude --plugin-dir <bundle> loads /todo:todo-setup · /todo:todo-triage and /mcp shows plugin:todo:todo connected"), manual.join("\n"))
+    assert.ok(manual.some((m) => m.startsWith(".mcp.json: http://127.0.0.1:3310/mcp is loopback")), manual.join("\n"))
+    assert.ok(manual.some((m) => m.startsWith("Marketplace: ")), manual.join("\n"))
+    assert.ok(manual.includes("todos.list: Claude shows the view (MCP App) when the tool is called"), manual.join("\n"))
+    // 텍스트 출력: 단계 번호 · 제목 = claude
+    const text = await mextTest(dir, ["--target", "claude", "--no-claude"], { TODO_HOST_TOKEN: TODO_TOKENS.host })
+    assert.equal(text.code, 0)
+    assert.match(text.stdout, /^mext test --target claude: http:\/\/127\.0\.0\.1:\d+\/mcp as host\n\n1\. artifacts {2}warn\n/)
+    assert.match(text.stdout, /\n3\. claude plugin validate {2}skip\n {2}info {2}--no-claude\n/)
+    assert.match(text.stdout, /\nResult: 0 fail, 1 warn\n$/)
+  })
+
+  test("--target claude: claude 있음 = 임시 폴더의 plugin.json · marketplace.json 을 validate --json (끝나면 지운다). errors = fail · provides 불일치 = fail · JSON 아님 = fail", async () => {
+    const env = { TODO_HOST_TOKEN: TODO_TOKENS.host }
+    const fakeBin = join(tmp, "fake-claude")
+    mkdirSync(fakeBin, { recursive: true })
+    const log = join(tmp, "claude-calls.log")
+    const plugin = (provides: string, extra = "") =>
+      `{"success":true,"manifest":{"errors":[${extra}],"warnings":[]},"provides":${provides},"directory":{"findings":[{"code":"README_MISSING","message":"no README.md","blocking":true},{"code":"ICON_MISSING","message":"no icon","blocking":false}]}}`
+    const good = `{"mcpServers":[{"name":"todo","type":"http"}],"skills":["todo:todo-setup","todo:todo-triage"]}`
+    writeFileSync(
+      join(fakeBin, "claude"),
+      [
+        "#!/bin/sh",
+        `echo "$*" >> "${log}"`,
+        'if [ ! -f "$4" ]; then echo "missing $4" >&2; exit 5; fi',
+        'case "$4" in */marketplace.json) echo \'{"success":true,"manifest":{"errors":[],"warnings":[]},"provides":null,"directory":{"findings":[]}}\'; exit 0;; esac',
+        `if [ "$FAKE_MODE" = "errors" ]; then echo '${plugin(good, '{"path":"version","message":"Invalid semver"}')}'; exit 1; fi`,
+        `if [ "$FAKE_MODE" = "provides" ]; then echo '${plugin('{"mcpServers":[],"skills":["todo:todo-setup"]}')}'; exit 0; fi`,
+        'if [ "$FAKE_MODE" = "text" ]; then echo "Error: unknown option --json" >&2; exit 2; fi',
+        `echo '${plugin(good)}'`,
+        "",
+      ].join("\n"),
+    )
+    chmodSync(join(fakeBin, "claude"), 0o755)
+    const path = `${fakeBin}:/usr/bin:/bin`
+    const ok = await mextTest(dir, ["--target", "claude", "--json"], { ...env, PATH: path })
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr)
+    assert.deepEqual(stepOf(JSON.parse(ok.stdout) as Report, "claude"), {
+      name: "claude",
+      status: "warn",
+      items: [
+        { status: "pass", message: "claude plugin validate .claude-plugin/plugin.json: provides mcp todo http · todo:todo-setup · todo:todo-triage" },
+        { status: "warn", message: "directory: README_MISSING: no README.md" },
+        { status: "info", message: "directory: ICON_MISSING: no icon" },
+        { status: "pass", message: "claude plugin validate .claude-plugin/marketplace.json: passed" },
+      ],
+    })
+    const calls = readFileSync(log, "utf8").trim().split("\n")
+    assert.deepEqual(calls.map((c) => c.replace(/ \S+(\/\.claude-plugin\/\S+)$/, " <tmp>$1")), [
+      "plugin validate --json <tmp>/.claude-plugin/plugin.json",
+      "plugin validate --json <tmp>/.claude-plugin/marketplace.json",
+    ])
+    const root = calls[0]!.split(" ").at(-1)!.replace(/\/\.claude-plugin\/plugin\.json$/, "")
+    assert.equal(existsSync(root), false, "temporary bundle removed")
+
+    const run = async (mode: string) => {
+      const r = await mextTest(dir, ["--target", "claude", "--json"], { ...env, PATH: path, FAKE_MODE: mode })
+      assert.equal(r.code, 1, mode)
+      return stepOf(JSON.parse(r.stdout) as Report, "claude").items.filter((i) => i.status === "fail").map((i) => i.message)
+    }
+    assert.deepEqual(await run("errors"), ["claude plugin validate .claude-plugin/plugin.json: version: Invalid semver"])
+    assert.deepEqual(await run("provides"), ["claude plugin validate .claude-plugin/plugin.json: MCP servers none (bundle: todo http)"])
+    assert.deepEqual(await run("text"), ["claude plugin validate .claude-plugin/plugin.json: exit 2, no JSON report: Error: unknown option --json"])
+  })
+
+  test("--target all: openai 단계 → claude 단계 (단계마다 target, 제목 [target]). --baseline 키 = target/name", async () => {
+    const env = { TODO_HOST_TOKEN: TODO_TOKENS.host }
+    const r = await mextTest(dir, ["--target", "all", "--json", "--no-codex", "--no-claude"], env)
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    const report = JSON.parse(r.stdout) as Report
+    assert.equal(report.target, "all")
+    assert.deepEqual(report.steps.map((s) => `${s.target}/${s.name}`), [
+      "openai/artifacts",
+      "openai/server",
+      "openai/mock-host",
+      "openai/codex",
+      "openai/manual",
+      "claude/artifacts",
+      "claude/server",
+      "claude/claude",
+      "claude/manual",
+    ])
+    writeFileSync(join(dir, "baseline-all.json"), r.stdout)
+    const same = await mextTest(dir, ["--target", "all", "--no-codex", "--no-claude", "--baseline", "baseline-all.json"], env)
+    assert.equal(same.code, 0, same.stdout + same.stderr)
+    assert.match(same.stdout, /^mext test --target all: /)
+    assert.match(same.stdout, /\n\[openai\] 1\. artifacts {2}pass\n/)
+    assert.match(same.stdout, /\n\[claude\] 3\. claude plugin validate {2}skip\n/)
+    assert.match(same.stdout, /\n {2}no differences\n/)
+    // 같은 단계 이름 (artifacts) 이 target 마다 따로 비교된다
+    const changed = structuredClone(report)
+    changed.steps.find((s) => s.target === "claude" && s.name === "artifacts")!.status = "pass"
+    writeFileSync(join(dir, "baseline-all.json"), JSON.stringify(changed))
+    const diff = JSON.parse((await mextTest(dir, ["--target", "all", "--json", "--no-codex", "--no-claude", "--baseline", "baseline-all.json"], env)).stdout) as Report
+    assert.deepEqual(diff.baseline?.differences, [{ kind: "status", step: "claude/artifacts", baseline: "pass", current: "warn" }])
+  })
+
+  test("--target claude: 실제 claude CLI (PATH 에 없으면 skip). validate 만, 사용자 설정 무관", { skip: hasClaude ? false : "claude not on PATH" }, async () => {
+    const r = await mextTest(dir, ["--target", "claude", "--json"], { TODO_HOST_TOKEN: TODO_TOKENS.host, PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" })
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    const items = stepOf(JSON.parse(r.stdout) as Report, "claude").items
+    assert.deepEqual(items.filter((i) => i.status === "fail"), [])
+    assert.ok(items.some((i) => i.status === "pass" && i.message.endsWith("provides mcp todo http · todo:todo-setup · todo:todo-triage")), JSON.stringify(items))
+  })
+
   test("사용법 오류 = exit 2 (--target 없음 · 모르는 target · --as 여러 개 · 모르는 인자). --help = exit 0 · mext help 에 test", async () => {
     const cases: [string[], RegExp][] = [
-      [[], /--target is required \(openai\)/],
-      [["--target", "claude"], /unknown target "claude"/],
+      [[], /--target is required \(openai, claude, all\)/],
+      [["--target", "foo"], /unknown target "foo" \(available: openai, claude, all\)/],
       [["--target", "openai", "--as", "host,viewer"], /--as takes one profile/],
       [["--target", "openai", "--watch"], /unexpected argument "--watch"/],
       [["--target"], /--target requires a value/],
@@ -255,6 +380,7 @@ describe("examples/11-todo-app (mext dev)", () => {
     }
     assert.match((await mextTest(dir, ["--help"])).stdout, /--target openai \[--url <MCP URL>\]/)
     assert.match((await mextTest(dir, ["--help"])).stdout, /\[--baseline <file>\][\s\S]*Any difference fails, improvements included/)
+    assert.match((await mextTest(dir, ["--help"])).stdout, /--target claude \| all [^\n]*\[--no-claude\][\s\S]*Steps \(claude\):[\s\S]*3\. claude plugin validate/)
     const help = await mextTest(dir, ["--help"])
     assert.equal(help.code, 0)
     let out = ""
@@ -421,5 +547,9 @@ export default defineConfig({ tools: "command", state: memoryState(), auth: () =
       ["pass", "com.openai/settings: read {}: 1 setting, 0 groups"],
       ["fail", "com.openai/settings: update { set: { grid: true } }: response values.grid = false"],
     ])
+    // claude 단계 2: title 없는 도구 = warn (디렉터리 요건, specs/extensions.md §6.1). mext 서버 = hint 항상 명시. 모의 호스트 없음 = update 실패 무관
+    const claude = await mextTest(dir, ["--target", "claude", "--json", "--no-claude"])
+    assert.equal(claude.code, 0, claude.stdout + claude.stderr)
+    assert.deepEqual(stepOf(JSON.parse(claude.stdout) as Report, "server").items.map((i) => [i.status, i.tool]), [["info", undefined], ["warn", "fake.read"], ["warn", "fake.update"]])
   })
 })

@@ -20,9 +20,19 @@ mext build --target openai
                  .mext/targets/openai/ = Agent Plugins 1.0 plugin 루트 (plugin.json · mcp.json · skills/ · .app.json · 자산).
                  검사 = INVALID_PLUGIN · INVALID_SKILL (Agent Skills frontmatter), Skill 본문의 없는 명령어 ID = 경고
                  onboardingSkill = Skill 이름 → extensions["com.openai"].onboardingSkill (묶음에 없음 = INVALID_PLUGIN)
+mext build --target claude
+                 .mext/targets/claude/ = Claude plugin (Chat · Cowork · Code): .claude-plugin/plugin.json · .mcp.json (고정 URL http 서버) · skills/ ·
+                 선택 .claude-plugin/marketplace.json (묶음 폴더 = marketplace). Claude 전용 필드 = plugin.extensions["com.anthropic"]
+                 (displayName · icon · documentationUrl · supportUrl · privacyPolicyUrl · termsOfServiceUrl · marketplace).
+                 검사 = 예약 이름 · author.name · Fields 표 밖 키 · bin/ · 파일 한도 INVALID_PLUGIN, loopback URL · icon 디렉터리 규칙 경고.
+                 --target all = openai + claude. defineFeature emit.plugin context 에 plugin (설정 값)
 mext test --target openai
                  산출물 · 서버 점검 · 모의 호스트 (실서버 경로 · 감사 trace) · codex (임시 CODEX_HOME) · 수동 체크리스트
                  --baseline <file> = 저장한 --json 결과와 비교 (url · trace ID 제외), 차이 (개선 포함) = exit 1
+mext test --target claude
+                 산출물 · 서버 점검 (Claude 디렉터리 도구 요건: title · readOnlyHint 또는 destructiveHint · 이름 64자 = warn) ·
+                 claude plugin validate --json (임시 폴더, 사용자 설정 무관. 없으면 · --no-claude = skip) · 수동 체크리스트.
+                 --target all = openai + claude 단계 (단계마다 target, --baseline 키 <target>/<name>)
 title · icons    defineCommand title (도구 title · annotations.title, 없음 = 명령어 ID) · icons (도구 icons), mext.config.ts mcp.icons (serverInfo.icons).
                  MCP Icon 형식. 상대 경로 = data: URI 인라인 (64KB 상한, 없음 · 초과 = 빌드 오류 INVALID_ICON)
 entrypoint 표시  entrypoints 를 선언한 명령어 = title · icons 필수 (ChatGPT 사이드바 · 탭 · 파일 메뉴의 이름 · 아이콘).

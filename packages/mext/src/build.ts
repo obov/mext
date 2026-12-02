@@ -23,7 +23,8 @@ import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typeg
 import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
 import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
 import { featureCatalog } from "./catalog.ts"
-import { assertBundle, assertTarget, openAiTarget, targetDirName, TARGETS_DIR, type BundleKind, type TargetBundle } from "./targets/openai.ts"
+import { assertBundle, assertTarget, targetDirName, TARGETS_DIR, type BundleKind, type TargetBundle } from "./targets/common.ts"
+import { targetBundles } from "./targets/index.ts"
 import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri, uiViewFile } from "./ui.ts"
 import { bundleUiViews } from "./ui-bundle.ts"
 import { mextVersion } from "./version.ts"
@@ -65,9 +66,9 @@ export interface BuildOptions {
   importRolldown?: () => Promise<RolldownModule>
   /** manifest.release 의 MEXT_RELEASE_ID · SOURCE_DATE_EPOCH (meta 설정이 있을 때, specs/http.md §9). 기본 process.env */
   env?: Record<string, string | undefined>
-  /** 클라이언트 plugin 묶음 (specs/extensions.md §5): .mext/targets/<이름>/. 모르는 이름 · plugin 설정 없음 = TargetUsageError */
+  /** 클라이언트 plugin 묶음 (specs/extensions.md §5 · §5.2): openai · claude · all → .mext/targets/<이름>/. 모르는 이름 · plugin 설정 없음 = TargetUsageError */
   target?: string
-  /** 묶음 종류 (upload · local) → .mext/targets/<이름>-<종류>/. target 없음 · 모르는 값 = TargetUsageError */
+  /** 묶음 종류 (upload · local) → .mext/targets/openai-<종류>/. target openai 아님 · 모르는 값 = TargetUsageError */
   bundle?: string
   /** ZIP (.mext/targets/openai-upload.zip). bundle upload 만 */
   archive?: boolean
@@ -112,8 +113,10 @@ export interface BuildResult {
   localBin?: { bin: string; version: string }
   /** 명령어 타입 생성 파일 (config.types 가 있을 때, specs/client.md §4). 절대 경로 */
   types?: string
-  /** --target 묶음. dir = 절대 경로 (.mext/targets/<이름>) */
+  /** --target 묶음 (target 하나일 때). dir = 절대 경로 (.mext/targets/<이름>) */
   target?: TargetBundle & { dir: string }
+  /** --target 묶음 전부 (all = openai · claude 순) */
+  targets?: Array<TargetBundle & { dir: string }>
 }
 
 /** rolldown 을 찾을 수 없음. message 에 설치 명령 */
@@ -147,7 +150,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
 
   const config = await loadConfig(cwd)
   assertBundle(options.target, options.bundle, options.archive)
-  if (options.target !== undefined) assertTarget(options.target, config.plugin)
+  if (options.target !== undefined) assertTarget(options.target, config.plugin, { all: true })
   const commandsDir = resolveCommandsDir(cwd, config)
   const scanned = await collectCommands(commandsDir)
   const { registry, issues: registryIssues } = collectRegistry({ ...scanned, root: commandsDir, ...(config.features ? { features: config.features } : {}) })
@@ -174,10 +177,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   // 화면 번들 (specs/apps.md §9): 검사 단계에서. 번들 실패 = INVALID_UI (다른 issue 와 함께 한 번에)
   const views = await bundleUiViews(registry, { ...uiOptions, rolldown })
   // plugin 묶음 (specs/extensions.md §5): 메모리에서 만들고 검사 (INVALID_PLUGIN · INVALID_SKILL 도 한 번에)
-  const target =
+  const targets =
     options.target !== undefined
-      ? openAiTarget({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons, bundle: options.bundle as BundleKind | undefined, archive: options.archive })
-      : undefined
+      ? targetBundles(options.target, { cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons, bundle: options.bundle as BundleKind | undefined, archive: options.archive })
+      : []
   const issues = [
     ...scanned.issues,
     ...registryIssues,
@@ -195,7 +198,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     // 확장 기능 (specs/extensions.md §4): 도구 _meta 출력 기능 = 자기 도구 필요
     ...featureProjectIssues(registry, { tools: config.tools }),
     ...views.issues,
-    ...(target?.issues ?? []),
+    // all = 두 묶음이 같은 Skill 검사를 한다: 같은 항목은 한 번
+    ...unique(targets.flatMap((t) => t.issues)),
   ]
   if (issues.length > 0) throw new MextBuildError(issues)
 
@@ -250,9 +254,9 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...uiApprovalWarnings(registry).map((message) => ({ code: "UI_APPROVAL" as const, message })),
     ...featureAliasWarnings(registry).map((message) => ({ code: "EXTENSION_ALIAS" as const, message })),
     ...views.warnings.map((message) => ({ code: "UI_EXTERNAL_URL" as const, message })),
-    ...(target?.warnings ?? []),
-    // entrypoint 표시 (specs/extensions.md §3.3): target 없는 빌드 = 묶음 오류 항목만 경고 (--target openai = 오류)
-    ...(target === undefined ? entrypointLabelWarnings(registry).map((message) => ({ code: "ENTRYPOINT_LABEL" as const, message })) : []),
+    ...unique(targets.flatMap((t) => t.warnings)),
+    // entrypoint 표시 (specs/extensions.md §3.3): openai 묶음이 없는 빌드 = 묶음 오류 항목만 경고 (--target openai = 오류)
+    ...(!targets.some((t) => t.target === "openai") ? entrypointLabelWarnings(registry).map((message) => ({ code: "ENTRYPOINT_LABEL" as const, message })) : []),
   ]
   /** 외부 패키지 이름 → 처음 import 한 파일 */
   const externals = new Map<string, string | undefined>()
@@ -411,18 +415,20 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     writeFileSync(join(outDir, file), content)
   }
   if (localBin) chmodSync(join(outDir, LOCAL_BIN_FILE), 0o755)
-  const targetDir = target ? `${TARGETS_DIR}/${targetDirName(target)}` : undefined
   // 묶음 폴더 + 옆 파일 (ZIP · 개인 marketplace)
-  const targetExtras: Array<[string, Uint8Array]> = target
-    ? [...(target.archive ? [[`${targetDir}.zip`, target.archive] as [string, Uint8Array]] : []), ...(target.marketplace ? [[`${targetDir}.marketplace.json`, target.marketplace] as [string, Uint8Array]] : [])]
-    : []
-  if (target) {
+  const written = targets.map((target) => {
+    const targetDir = `${TARGETS_DIR}/${targetDirName(target)}`
+    const extras: Array<[string, Uint8Array]> = [
+      ...(target.archive ? [[`${targetDir}.zip`, target.archive] as [string, Uint8Array]] : []),
+      ...(target.marketplace ? [[`${targetDir}.marketplace.json`, target.marketplace] as [string, Uint8Array]] : []),
+    ]
     for (const [file, content] of target.files) {
-      mkdirSync(dirname(join(outDir, targetDir!, file)), { recursive: true })
-      writeFileSync(join(outDir, targetDir!, file), content)
+      mkdirSync(dirname(join(outDir, targetDir, file)), { recursive: true })
+      writeFileSync(join(outDir, targetDir, file), content)
     }
-    for (const [file, content] of targetExtras) writeFileSync(join(outDir, file), content)
-  }
+    for (const [file, content] of extras) writeFileSync(join(outDir, file), content)
+    return { target, targetDir, extras }
+  })
 
   // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전. 로컬 bin 이면 만들지 않는다
   // 고객 CLI = 원격 실행의 기본 표면 (mcp) 에서 보이는 명령어 · 그 manifestHash (§4 expose). 숨긴 명령어가 없으면 manifest 그대로
@@ -456,8 +462,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...Object.keys(generated),
     BUILD_MANIFEST_FILE,
     ...(cli?.files.map((f) => `${CLI_DIR}/${f}`) ?? []),
-    ...(target ? [...target.files.keys()].map((f) => `${targetDir}/${f}`) : []),
-    ...targetExtras.map(([f]) => f),
+    ...written.flatMap(({ target, targetDir, extras }) => [...[...target.files.keys()].map((f) => `${targetDir}/${f}`), ...extras.map(([f]) => f)]),
   ].sort()
   return {
     outDir,
@@ -467,7 +472,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(cli ? { cli } : {}),
     ...(localBin ? { localBin } : {}),
     ...(typesPath !== undefined ? { types: typesPath } : {}),
-    ...(target ? { target: { ...target, dir: join(outDir, targetDir!) } } : {}),
+    ...(written.length === 1 ? { target: { ...written[0]!.target, dir: join(outDir, written[0]!.targetDir) } } : {}),
+    ...(written.length > 0 ? { targets: written.map(({ target, targetDir }) => ({ ...target, dir: join(outDir, targetDir) })) } : {}),
   }
 }
 
@@ -595,6 +601,17 @@ function buildIdOf(version: string, hash: string, output: readonly RolldownOutpu
     h.update(`${item.fileName}\0${item.code ?? ""}\0`)
   }
   return h.digest("hex").slice(0, 16)
+}
+
+/** 같은 code · message 항목은 한 번 (순서 유지) */
+function unique<T extends { code: string; message: string }>(items: readonly T[]): T[] {
+  const seen = new Set<string>()
+  return items.filter((i) => {
+    const key = `${i.code}\n${i.message}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 function toPosix(path: string): string {
