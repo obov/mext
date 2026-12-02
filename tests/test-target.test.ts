@@ -242,21 +242,19 @@ describe("examples/11-todo-app (mext dev)", () => {
     }
   })
 
-  test("--target claude: 산출물 · 서버 점검 (디렉터리 도구 요건 warn) · claude 없음 = skip · 수동 체크리스트. fail 없음 = exit 0", async () => {
+  test("--target claude: 산출물 (loopback warn) · 서버 점검 (모든 도구 디렉터리 요건 pass) · claude 없음 = skip · 수동 체크리스트. fail 없음 = exit 0", async () => {
     const r = await mextTest(dir, ["--target", "claude", "--json"], { TODO_HOST_TOKEN: TODO_TOKENS.host })
     assert.equal(r.code, 0, r.stdout + r.stderr)
     const report = JSON.parse(r.stdout) as Report
     assert.deepEqual([report.target, report.profile, report.ok], ["claude", "host", true])
-    assert.deepEqual(report.steps.map((s) => [s.name, s.status, s.target]), [["artifacts", "warn", undefined], ["server", "warn", undefined], ["claude", "skip", undefined], ["manual", "manual", undefined]])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status, s.target]), [["artifacts", "warn", undefined], ["server", "pass", undefined], ["claude", "skip", undefined], ["manual", "manual", undefined]])
     const artifacts = stepOf(report, "artifacts").items
     assert.match(artifacts[0]!.message, /^todo@0\.1\.0: \d+ files \([^)]*\.claude-plugin\/plugin\.json · \.mcp\.json · [^)]*skills\/todo-setup\/SKILL\.md/)
     assert.ok(artifacts.some((i) => i.status === "warn" && /loopback/.test(i.message)), JSON.stringify(artifacts))
-    // 디렉터리 요건: title 없는 도구 = warn (claude: 접두). 나머지 = pass
+    // 디렉터리 요건: 모든 도구 title · hint 있음 = pass (위반 warn = 직접 구현 서버 시험)
     const server = stepOf(report, "server").items
-    const warned = [...new Set(server.filter((i) => i.status === "warn").map((i) => i.tool!))]
-    assert.deepEqual(warned, ["todos.add", "todos.clear-done", "todos.remove", "todos.toggle"])
-    assert.ok(server.filter((i) => i.status === "warn").every((i) => i.message.startsWith("claude: title missing")), JSON.stringify(server))
-    for (const tool of ["todos.list", "todos.import", "settings.read", "settings.update"]) {
+    assert.deepEqual(server.filter((i) => i.status === "warn"), [])
+    for (const tool of ["todos.list", "todos.import", "todos.add", "todos.clear-done", "todos.remove", "todos.toggle", "settings.read", "settings.update"]) {
       assert.ok(server.some((i) => i.status === "pass" && i.tool === tool && i.message === "claude: title · annotations"), tool)
     }
     assert.deepEqual(stepOf(report, "claude").items, [{ status: "info", message: "claude not found on PATH" }])
@@ -270,7 +268,7 @@ describe("examples/11-todo-app (mext dev)", () => {
     assert.equal(text.code, 0)
     assert.match(text.stdout, /^mext test --target claude: http:\/\/127\.0\.0\.1:\d+\/mcp as host\n\n1\. artifacts {2}warn\n/)
     assert.match(text.stdout, /\n3\. claude plugin validate {2}skip\n {2}info {2}--no-claude\n/)
-    assert.match(text.stdout, /\nResult: 0 fail, \d+ warn\n$/)
+    assert.match(text.stdout, /\nResult: 0 fail, 1 warn\n$/)
   })
 
   test("--target claude: claude 있음 = 임시 폴더의 plugin.json · marketplace.json 을 validate --json (끝나면 지운다). errors = fail · provides 불일치 = fail · JSON 아님 = fail", async () => {

@@ -4,6 +4,7 @@ import { listFor, ownerOf, remove } from "../../data.ts"
 
 export default defineCommand({
   description: "Remove a todo (from the todo view)",
+  title: "Remove todo",
   input: z.object({ id: z.string().describe("Todo ID") }),
   positional: ["id"],
   scopes: ["todos:write"],

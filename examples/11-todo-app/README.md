@@ -337,9 +337,13 @@ npx mext test --target all --no-codex   # openai 단계 + claude 단계 한 보�
 ```
 
 --plugin-dir = 그 실행만 로드 (설치 · 설정 변경 없음). 설치 = `claude plugin marketplace add ./.mext/targets/claude` → `claude plugin install todo@mext-todo` (사용자 설정에 기록).
-2026-12-01 실측 (claude 2.1.333): 위 세 명령 결과 그대로. Chat · Cowork 설치 (claude.ai Upload plugin · Add marketplace) = 미실측.
-mext test --target claude = 0 fail, 5 warn: loopback URL 1 · title 없는 도구 4 (todos.add · clear-done · remove · toggle, 디렉터리 제출 요건).
+2026-12-01 실측 (claude 2.1.333): 위 세 명령 결과 그대로.
+mext test --target claude = 0 fail, 1 warn (loopback URL). 모든 도구 title · hint 있음 (Claude 디렉터리 제출 요건: todos.add "Add todo" · clear-done ·
+remove · toggle 에도 title).
 validate = provides mcp todo http · todo:todo-setup · todo:todo-triage, directory info ICON_MISSING · PRIVACY_URL_MISSING (사용자 설정 변경 없음).
+2026-12-02 Chat 실측 (L4 터널 주소로 빌드한 zip, Customize > Plugins > Upload plugin): Skill 로드 · 실행. 서버 = plugin 의 Connectors 탭에서 연결해야 호출
+(연결 전 = 요청 0건, Claude 가 "no Todo connector" 응답). 연결 후 Claude-User 요청 = server/discover · tools/list · resources/read ui://todo/todos.list ·
+tools/call todos.list 모두 200, 2026-07-28 판 · io.modelcontextprotocol/ui 선언, OAuth 탐색 없음. Cowork = Chat 과 합쳐져 별도 시험 없음.
 
 ```text
 .claude-plugin/plugin.json        name · displayName "Todo" · version · description · author · license

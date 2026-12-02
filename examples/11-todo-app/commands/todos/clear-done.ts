@@ -4,6 +4,7 @@ import { clearDone, listFor } from "../../data.ts"
 
 export default defineCommand({
   description: "Delete all checked todos from my list (asks for approval)",
+  title: "Clear completed",
   input: z.object({}),
   scopes: ["todos:write"],
   destructive: true,

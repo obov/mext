@@ -4,6 +4,7 @@ import { listFor, ownerOf, toggle } from "../../data.ts"
 
 export default defineCommand({
   description: "Check or uncheck a todo (from the todo view)",
+  title: "Toggle todo",
   input: z.object({
     id: z.string().describe("Todo ID"),
     done: z.boolean().optional().describe("New state. Omit = flip"),
