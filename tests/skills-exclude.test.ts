@@ -27,7 +27,9 @@ function writeProject(name: string, files: Record<string, string>): string {
 describe("Skill 제외 (specs/extensions.md §5.1 · §2.5)", () => {
   const PLUGIN: PluginConfig = { name: "p", version: "1.0.0", author: { name: "A" } }
   const skill = (name: string, body = ""): string => `---\nname: ${name}\ndescription: Does ${name}\n---\n${body}`
-  const bundleOf = (cwd: string, exclude?: string[]) => claudeTarget({ cwd, plugin: PLUGIN, catalog: featureCatalog([]), ...(exclude ? { skills: { exclude } } : {}) })
+  // 제한 파일 경고 (§5.2) = 이 파일의 주제가 아니다 (tests/claude-restricted.test.ts)
+  const VERIFIED: PluginConfig = { ...PLUGIN, extensions: { "com.anthropic": { verifiedOrganization: true } } }
+  const bundleOf = (cwd: string, exclude?: string[]) => claudeTarget({ cwd, plugin: VERIFIED, catalog: featureCatalog([]), ...(exclude ? { skills: { exclude } } : {}) })
   const skillFiles = (bundle: { files: ReadonlyMap<string, Uint8Array> }) => [...bundle.files.keys()].filter((f) => f.startsWith("skills/"))
 
   test("기본 목록: 점 파일 · 폴더 (어느 깊이든) · node_modules · __pycache__ · *.pyc · Skill 루트 evals/ (깊은 evals 는 남는다)", () => {

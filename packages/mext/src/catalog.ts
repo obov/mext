@@ -402,6 +402,19 @@ export const claudeSupportUrl = claudeManifestKey("supportUrl", httpsUrl, "direc
 export const claudePrivacyPolicyUrl = claudeManifestKey("privacyPolicyUrl", httpsUrl, "directory-listing-fields")
 export const claudeTermsOfServiceUrl = claudeManifestKey("termsOfServiceUrl", httpsUrl, "directory-listing-fields")
 
+/**
+ * Anthropic 이 Verified 로 표시한 조직 (specs/extensions.md §3.3 · §5.2 제한 파일). 묶음에 쓰는 것 없음:
+ * true = claude target 의 제한 파일 경고를 끈다
+ */
+export const claudeVerifiedOrganization = defineFeature({
+  id: "com.anthropic/verifiedOrganization",
+  scope: "plugin",
+  status: "vendor",
+  source: "https://claude.ai/directory/manage",
+  declare: z.boolean(),
+  emit: { "com.anthropic": { plugin: () => ({}) } },
+})
+
 /** marketplace 파일 (plugin 루트 = marketplace 루트) */
 export const CLAUDE_MARKETPLACE_FILE = ".claude-plugin/marketplace.json"
 
@@ -488,6 +501,7 @@ export const BUILTIN_FEATURES: readonly Feature[] = [
   claudePrivacyPolicyUrl,
   claudeSupportUrl,
   claudeTermsOfServiceUrl,
+  claudeVerifiedOrganization,
   openAiApps,
   openAiDisplayModes,
   openAiEntrypoints,

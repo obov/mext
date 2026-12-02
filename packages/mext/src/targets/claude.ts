@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs"
-import { extname, resolve } from "node:path"
+import { readFileSync, statSync } from "node:fs"
+import { extname, posix, resolve } from "node:path"
 import { rasterSize } from "../brand-images.ts"
 import { CLAUDE_MARKETPLACE_FILE, claudeMarketplaceNameProblem } from "../catalog.ts"
 import type { BuildIssue } from "../errors.ts"
@@ -160,6 +160,18 @@ export function claudeTarget(input: TargetInput): TargetBundle {
 
   const sorted = new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
   for (const p of claudeFileProblems(sorted)) fail(p)
+  // Claude 디렉터리 제한 파일 (specs/extensions.md §5.2). Verified 조직 = 끈다
+  if ((plugin.extensions?.["com.anthropic"] as { verifiedOrganization?: unknown } | undefined)?.verifiedOrganization !== true) {
+    const executable = new Set(skills.skills.flatMap((s) => s.files.filter((f) => isExecutable(resolve(s.dir, f))).map((f) => `${SKILLS_DIR}/${s.name}/${f}`)))
+    const restricted = claudeRestrictedFiles([...sorted.keys()], executable)
+    if (restricted.length > 0) {
+      const shown = restricted.slice(0, RESTRICTED_SHOWN).join(", ") + (restricted.length > RESTRICTED_SHOWN ? ` and ${restricted.length - RESTRICTED_SHOWN} more` : "")
+      warn(
+        `${restricted.length} file${restricted.length === 1 ? "" : "s"} the Claude directory accepts only from Verified organizations: ${shown}. ` +
+          'Exclude them from the claude bundle (skills.targets.claude.exclude) or from every bundle (skills.exclude); a Verified organization can set extensions["com.anthropic"].verifiedOrganization: true',
+      )
+    }
+  }
   return {
     target: "claude",
     name: plugin.name,
@@ -421,5 +433,37 @@ function parseJson(bytes: Uint8Array): unknown {
     return JSON.parse(new TextDecoder().decode(bytes))
   } catch {
     return undefined
+  }
+}
+
+const RESTRICTED_SHOWN = 5
+/** Claude 디렉터리가 인증 없는 조직에게 받는 확장자 (실측 + 공개 보고 기반 추정, specs/extensions.md §5.2 제한 파일) */
+const CLAUDE_ALLOWED_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"])
+const CLAUDE_ALLOWED_BARE = new Set(["license", "licence", "notice", "copying"])
+/** 허용 확장자여도 패키지 목록 · 빌드 · 지침 파일 이름 = 이름을 바꾸라는 안내 대상 */
+const CLAUDE_RESTRICTED_NAMES = new Set(["package.json", "package-lock.json", "requirements.txt", "claude.md", "agents.md"])
+
+/**
+ * 묶음 파일 중 Claude 디렉터리 제한 파일 후보 (정렬). plugin 루트 생성 파일 (.claude-plugin/ · .mcp.json) 은 보지 않는다.
+ * executable = 실행 비트가 있는 원본의 묶음 경로
+ */
+export function claudeRestrictedFiles(paths: readonly string[], executable: ReadonlySet<string> = new Set()): string[] {
+  return paths
+    .filter((path) => !path.startsWith(".claude-plugin/") && path !== CLAUDE_MCP_FILE)
+    .filter((path) => {
+      const name = posix.basename(path).toLowerCase()
+      const ext = posix.extname(name)
+      if (executable.has(path) || CLAUDE_RESTRICTED_NAMES.has(name)) return true
+      return ext === "" ? !CLAUDE_ALLOWED_BARE.has(name) : !CLAUDE_ALLOWED_EXTENSIONS.has(ext)
+    })
+    .sort()
+}
+
+function isExecutable(path: string): boolean {
+  if (process.platform === "win32") return false
+  try {
+    return (statSync(path).mode & 0o111) !== 0
+  } catch {
+    return false
   }
 }
