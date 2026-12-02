@@ -3,7 +3,7 @@ import { extname, resolve } from "node:path"
 import { rasterSize } from "../brand-images.ts"
 import { CLAUDE_MARKETPLACE_FILE, claudeMarketplaceNameProblem } from "../catalog.ts"
 import type { BuildIssue } from "../errors.ts"
-import { collectSkills, SKILLS_DIR } from "../skills.ts"
+import { collectSkills, SKILLS_DIR, skillsOptionsFor } from "../skills.ts"
 import { pluginPathProblem } from "./agent-plugins.ts"
 import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
 
@@ -108,7 +108,7 @@ export function claudeTarget(input: TargetInput): TargetBundle {
   )
 
   // Skill 먼저 묶는다: plugin.json 경로 값이 skills/ 를 가리킬 수 있다
-  const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), exclude: input.skills?.exclude })
+  const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), ...skillsOptionsFor(input.skills, "claude") })
   for (const skill of skills.skills) {
     for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
   }

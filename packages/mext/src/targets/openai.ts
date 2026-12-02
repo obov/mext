@@ -5,7 +5,7 @@ import { appIdFormatMessage, OPENAI_APP_FILE, OPENAI_APP_ID, OPENAI_INTERFACE_PA
 import type { BuildIssue } from "../errors.ts"
 import type { PluginConfig } from "../plugin.ts"
 import { registryLabelFindings } from "../entrypoint-labels.ts"
-import { collectSkills, SKILLS_DIR } from "../skills.ts"
+import { collectSkills, SKILLS_DIR, skillsOptionsFor } from "../skills.ts"
 import { ARCHIVE_MAX_BYTES, archiveProblems, zipArchive } from "../zip.ts"
 import { MCP_CONFIG_FILE, MCP_SCHEMA, mcpConfigProblems, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA, pluginManifestProblems, pluginPathProblem } from "./agent-plugins.ts"
 import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
@@ -76,7 +76,7 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     ...(Object.keys(extensions).length > 0 ? { extensions } : {}),
   }
   // Skill 먼저 묶는다: extensions 경로 값이 skills/ 를 가리킬 수 있다 (onboardingSkill)
-  const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), exclude: input.skills?.exclude })
+  const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), ...skillsOptionsFor(input.skills, "openai") })
   for (const skill of skills.skills) {
     for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
   }
