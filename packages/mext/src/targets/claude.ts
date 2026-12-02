@@ -5,7 +5,7 @@ import { CLAUDE_MARKETPLACE_FILE, claudeMarketplaceNameProblem } from "../catalo
 import type { BuildIssue } from "../errors.ts"
 import { collectSkills, SKILLS_DIR } from "../skills.ts"
 import { pluginPathProblem } from "./agent-plugins.ts"
-import { emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
+import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
 
 /**
  * claude target (specs/extensions.md §5.2): plugin 설정 · 카탈로그 → Claude plugin 루트 (메모리).
@@ -56,6 +56,8 @@ const MANIFEST_KEYS = [
 const COMMON_KEYS = ["name", "version", "description", "author", "homepage", "repository", "license", "keywords"]
 const STRING_KEYS = ["displayName", "version", "description", "homepage", "repository", "license", "icon", "documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"]
 
+/** Claude 디렉터리 README 최소 단어 수 (claude plugin validate --profile directory) */
+const README_MIN_WORDS = 40
 /** Chat · Cowork plugin 한도 (claude.com docs plugins/platform-support) */
 const MAX_FILES = 5000
 const MAX_BYTES = 200 * 1000 * 1000
@@ -109,6 +111,13 @@ export function claudeTarget(input: TargetInput): TargetBundle {
   const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), exclude: input.skills?.exclude })
   for (const skill of skills.skills) {
     for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
+  }
+
+  // README · LICENSE (Claude 디렉터리 제출 요건). README 40 단어 미만 = 경고 (specs/extensions.md §5.2)
+  const readme = addPluginDocFiles(input, plugin, files, fail)
+  if (readme !== undefined) {
+    const words = new TextDecoder().decode(readme).split(/\s+/).filter((w) => w !== "").length
+    if (words < README_MIN_WORDS) warn(`README.md (plugin.readme ${plugin.readme}): ${words} word${words === 1 ? "" : "s"}; the Claude directory needs at least ${README_MIN_WORDS} words`)
   }
 
   for (const p of claudeManifestProblems(manifest)) fail(p)

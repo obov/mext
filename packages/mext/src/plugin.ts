@@ -14,6 +14,10 @@ export interface PluginConfig {
   repository?: string
   license?: string
   keywords?: string[]
+  /** "./" 프로젝트 파일 → 모든 묶음의 plugin 루트 README.md (Claude 디렉터리 = 40 단어 이상, specs/extensions.md §2.2) */
+  readme?: string
+  /** "./" 프로젝트 파일 → 모든 묶음의 plugin 루트 LICENSE (license = SPDX 문자열은 따로) */
+  licenseFile?: string
   /** 공개 MCP 엔드포인트 → mcp.json (streamable-http). 없음 = mcp.json 없음 */
   mcp?: { url: string }
   /** 클라이언트 전용 설정 (scope plugin 기능). 이름 = 벤더 문서 그대로 */
@@ -30,7 +34,7 @@ export interface PluginExtensions {
 /** Agent Plugins 1.0 plugin.schema.json name 패턴 */
 export const PLUGIN_NAME = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
 
-const PLUGIN_KEYS = ["name", "version", "description", "author", "homepage", "repository", "license", "keywords", "mcp", "extensions"]
+const PLUGIN_KEYS = ["name", "version", "description", "author", "homepage", "repository", "license", "keywords", "readme", "licenseFile", "mcp", "extensions"]
 /** .codex-plugin 형식의 최상위 키 = plugin.extensions["com.openai"] 로 옮긴다 */
 const OPENAI_TOP_KEYS = ["interface", "apps", "skills", "mcpServers", "hooks", "onboardingSkill"]
 /** Claude plugin.json 전용 키 = plugin.extensions["com.anthropic"] 로 옮긴다 */
@@ -59,6 +63,10 @@ export function pluginConfigProblem(value: unknown, catalog: ReadonlyMap<string,
     const extra = Object.keys(a).filter((k) => !["name", "email", "url"].includes(k))
     if (extra.length > 0) return `plugin.author: unknown key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")} (name · email · url)`
     for (const [k, v] of Object.entries(a)) if (typeof v !== "string") return `plugin.author.${k} must be a string`
+  }
+  for (const key of ["readme", "licenseFile"]) {
+    const v = p[key]
+    if (v !== undefined && (typeof v !== "string" || !/^\.\/[^\\]+$/.test(v) || v.split("/").includes(".."))) return `plugin.${key} must be a "./" path to a file in the project (e.g. "./PLUGIN_README.md")`
   }
   if (p.keywords !== undefined && (!Array.isArray(p.keywords) || !p.keywords.every((k) => typeof k === "string"))) return "plugin.keywords must be an array of strings"
   if (p.mcp !== undefined) {

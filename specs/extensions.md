@@ -103,6 +103,11 @@ version · description · homepage · repository · license
                   선택. 문자열 (빈 문자열 = 오류)
 author            선택. { name?, email?, url? } 문자열
 keywords          선택. 문자열 배열
+readme            선택. "./" 프로젝트 파일 → 모든 묶음의 plugin 루트 README.md (Claude 디렉터리 = README 필수, 40 단어 이상)
+licenseFile       선택. "./" 프로젝트 파일 → 모든 묶음의 plugin 루트 LICENSE (Claude 디렉터리 제출 요건. license = SPDX 문자열은 따로)
+                  readme · licenseFile = 묶음 파일만 만든다 (plugin.json 키 아님). 경로 = §5 경로 규칙 (루트 안 · 심볼릭 링크 아님 · 파일),
+                  위반 = INVALID_PLUGIN. 근거 (2026-12-02): claude plugin validate --profile directory 는 묶음에 README 가 없으면
+                  git 저장소 루트의 README 를 대신 읽는다 → 묶음만 올리는 dist 브랜치 · zip 업로드에서는 README_MISSING
 extensions        선택. scope plugin 기능 (§3). 규칙은 §2.1 과 같다 (모르는 namespace · key · 스키마 실패 = 설정 오류)
 mcp               선택. { url } = 이 서버의 공개 MCP 엔드포인트. https (loopback 만 http) → mcp.json 서버 1개 (§5)
                   없음 = mcp.json 없음 (ChatGPT 는 apps 의 등록 매핑으로 서버에 연결한다)
@@ -489,6 +494,7 @@ UI 자원 출력      resourceMeta 규칙 = featureMeta 항목 { …, on: "uiRes
                   ├── mcp.json         plugin.mcp 가 있을 때: { $schema (Agent Plugins mcp 1.0.0), mcpServers: { <mcp.name ?? plugin.name>:
                   │                    { type: "streamable-http", url } } }
                   ├── skills/<이름>/   프로젝트 skills/<이름>/ 폴더 복사 (§5.1 검사 통과 후, 하위 파일 그대로. mext.md §7)
+                  ├── README.md · LICENSE   plugin.readme · licenseFile 이 있을 때 (§2.2, 모든 묶음 종류)
                   ├── .app.json        com.openai/apps 선언 시
                   └── assets …         com.openai/interface 경로 필드의 파일
 포터블만          .codex-plugin/plugin.json · .mcp.json (점 접두) 은 만들지 않는다. extensions["com.openai"] 가 있으면 .codex-plugin 은 무시된다 (OpenAI 문서)
@@ -502,13 +508,19 @@ build 출력        한 줄 "Plugin (openai): .mext/targets/openai/ (<name>@<ver
 
 ```text
 명령              mext build --target openai [--bundle upload | --bundle local] [--archive]
-                  --bundle · --archive 는 --target openai 와만. --archive 는 --bundle upload 와만. 그 외 = 사용법 오류 (exit 2)
+                  mext build --target openai --bundle portal [--archive]
+                  --bundle · --archive 는 --target openai 와만. --archive 는 --bundle upload · portal 과만. 그 외 = 사용법 오류 (exit 2)
 기본 (없음)       선언 그대로 (지금 동작). .app.json 과 mcp.json 이 함께 = 경고 PLUGIN_TARGET ("--bundle upload · --bundle local")
 upload            ChatGPT Plugins > Upload plugin (개인 · 작업공간 업로드) 용. .mext/targets/openai-upload/
                   .app.json 있음 (apps 선언 시) · mcp.json 없음 (plugin.mcp 무시: 업로드 묶음의 MCP 설정 = 승인된 조직만, mcp_configuration_excluded)
                   apps 없음 = skills 만 묶음 (경고 없음). skills 0개 = INVALID_PLUGIN (archive_plugin_files_missing)
                   apps id 형식 위반 = INVALID_PLUGIN (§3.3 com.openai/apps)
                   --archive = .mext/targets/openai-upload.zip (ZIP 루트 = plugin 루트, 점 파일 포함)
+portal            ChatGPT 공개 디렉터리 제출 (OpenAI 개발자 포털 Create plugin > Skills only) 용. .mext/targets/openai-portal/
+                  .app.json 없음 · mcp.json 없음 (app_configuration_excluded · mcp_configuration_excluded). apps · plugin.mcp 선언 =
+                  묶지 않고 경고 PLUGIN_TARGET ("… excluded from a Skills only submission"). With MCP 제출 = §9 후속
+                  --archive = .mext/targets/openai-portal.zip (upload 와 같은 ZIP 형식 · 업로드 규칙 F3)
+                  제출 규칙 (P1) = 아래. 위반 = INVALID_PLUGIN. build 출력 둘째 줄 "Submit: OpenAI developer portal > Create plugin > Skills only"
 local             개인 marketplace (ChatGPT Desktop 로컬 설치) 시험용. .mext/targets/openai-local/
                   mcp.json 있음 (plugin.mcp 필수, 없음 = INVALID_PLUGIN) · .app.json 없음 (apps 선언 무시)
                   이름 = <plugin.name>-local (업로드한 같은 이름 plugin 과 설치 · 캐시 · 설정 키가 겹치지 않게), interface.displayName = "<값> (local)"
@@ -518,8 +530,18 @@ local             개인 marketplace (ChatGPT Desktop 로컬 설치) 시험용. 
 업로드 규칙 (F3)  submission-errors "ZIP structure and limit errors" · "Plugin root errors" 사본. --bundle upload 에서 검사, 위반 = INVALID_PLUGIN
                   항목 5,000 이하 · 항목 100 MiB 이하 · 풀었을 때 512 MiB 이하 · 경로 20 단 이하 · 앞뒤 공백 없음 ·
                   대소문자 · 유니코드 정규화 (NFC) 후 중복 없음. 압축 100 MB 이하 = --archive 에서
+제출 규칙 (P1)    developers.openai.com plugins/deploy/submission · submission-errors "Final directory submission" · "Listing and interface"
+                  · "Plugin content" 사본 (2026-12-02 확인). --bundle portal 에서 검사
+                  skills 1개 이상 (plugin_runtime_surface_missing) · version = semver x.y.z[-pre][+build] (plugin_version) ·
+                  description · author.name 있음 (plugin_description_missing · plugin_author_*) · keywords 25개 이하
+                  interface.displayName 30자 · shortDescription 30자 (둘 다 필수) · longDescription 필수 · 4000자 · category 필수 ·
+                  logo · composerIcon 필수 (plugin_logo_path_missing · plugin_composer_icon_path_missing) · developerName 80자
+                  (없어도 됨: 포털이 인증된 개발자 이름으로 바꾼다, developer_name_defaulted) · capabilities 20개 · 각 120자 ·
+                  defaultPrompt 3개 · 각 128자 · 서로 다름 · @ 언급 없음 (plugin_default_prompt_mention · _duplicate) · URL 필드 1024자
+                  글자 수 = 유니코드 코드 포인트. 문자 종류 (character_unsupported) = 검사하지 않는다 (규칙 원문 없음)
+                  기본 묶음 · upload = 지금처럼 길이를 검사하지 않는다 (§3.3 "길이 한도")
 ZIP 형식          항목 = 파일만 (경로 순), deflate (작아질 때) · 아니면 저장, 시각 1980-01-01 고정, UTF-8 이름. 같은 입력 = 같은 바이트
-포털 제출         공개 디렉터리 포털 (Skills only ZIP · With MCP) 묶음 = 다른 규칙 (app_configuration_excluded: ZIP 에 apps 금지). §9 후속
+포털 제출         Skills only = --bundle portal (위). With MCP (원격 서버 + 인증 설정 · 도메인 검증 · 시험 케이스) = §9 후속
 ```
 
 검사 (T1). 산출물을 쓰기 전에 하고, 위반 = 빌드 오류 `INVALID_PLUGIN` (설정 실수 · 생성기 버그를 모두 막는다).
@@ -605,6 +627,7 @@ Claude plugin (code.claude.com plugins-reference · claude.com docs plugins/buil
                   ├── .claude-plugin/marketplace.json   com.anthropic/marketplace 선언 시 (§3.3)
                   ├── .mcp.json        plugin.mcp 가 있을 때: { mcpServers: { <mcp.name ?? plugin.name>: { type: "http", url } } }
                   ├── skills/<이름>/   §5.1 그대로
+                  ├── README.md · LICENSE   plugin.readme · licenseFile 이 있을 때 (§2.2)
                   └── assets …         com.anthropic/icon 파일
 만들지 않음       bin/ (Chat · Cowork 가 plugin 설치를 거부) · hooks · agents · commands · userConfig · stdio MCP 서버 (Chat 이 무시) ·
                   $schema (Claude 공식 스키마 URL 없음) · .mcp.json headers (설치하는 모든 사람에게 가는 파일, 비밀 값 금지)
@@ -633,6 +656,8 @@ name              Agent Plugins 패턴 (§2.2) 통과 후 Claude 예약 규칙 (
 파일              bin/ 아래 파일 = INVALID_PLUGIN (Chat · Cowork "Can't be installed"). 파일 5,000 이하 · 합계 200 MB 이하
                   (Chat · Cowork plugin 한도, platform-support) 밖 = INVALID_PLUGIN
 icon              §3.3 com.anthropic/icon 디렉터리 규칙 = 경고
+README.md         plugin.readme 의 단어 (공백으로 나눈 토큰) 40개 미만 = 경고 ("Claude directory needs at least 40 words").
+                  readme 없음 = 경고 없음 (지금 묶음 유지. claude plugin validate --profile directory 가 README_MISSING 으로 알린다)
 marketplace.json  name · 예약 이름 (§3.3) · owner.name · plugins[0] = { name: plugin.json name, source: "./" } (불일치 = INVALID_PLUGIN) ·
                   description 없음 = 경고 (validate 경고와 같은 내용)
 claude CLI        mext build 는 실행하지 않는다. mext test --target claude 단계 3 (§6.1) · 저장소 시험 (tests/target-claude.test.ts) =
@@ -819,14 +844,16 @@ Skill 기본 제외 (§5.1)                skills/ 안 점 파일 · node_module
 claude 실제 설치 시험   Chat · Cowork 업로드 · marketplace 추가 자동화 (계정 작업). 지금 = 수동 체크리스트 (§6.1 단계 4)
 Claude 전용 구성        userConfig · hooks · agents · commands · channels · dependencies · defaultEnabled. Chat 이 무시하거나 (agents · hooks)
                        비밀 값을 받는 구성이라 쓰임새가 생기면 com.anthropic 기능으로. 프로젝트 features 는 지금도 Fields 표 키를 낼 수 있다
-Claude 디렉터리 제출   README (40 단어 이상) · LICENSE · claude plugin validate --profile directory. 지금 = license 를 plugin 설정에 두는 것까지
+Claude 디렉터리 제출   README · LICENSE = plugin.readme · licenseFile (§2.2). 남은 것 = mext test 의 validate --profile directory 실행 ·
+                       claude 묶음 zip (Chat Upload plugin · Release 첨부, 지금 = 사용자가 폴더를 압축)
 extended forms         OpenAI 확장 중 서버 handler 가 필요한 나머지. 쓰임새가 생기면
 settings 감사          settings update 의 감사 이벤트 (지금 = 명령어가 아니라 감사 · instrumentation 없음). settings 를 명령어로 만들지 여부와 함께
 settings 저장 위치     state.store 외 저장소 (도입 프로젝트 DB) 주입. 지금 = state 재사용 (ttl 400일)
 file path _meta        file entrypoint 화면발 호출의 _meta["openai/resource"].path 를 handler 가 읽는 API
 hooks                  com.openai plugin 기능. hooks 플러그인은 공개 디렉터리 대상 아님 (OpenAI 문서)
-포털 제출 묶음         공개 디렉터리 포털 (With MCP = 원격 서버 + 인증 설정, Skills only ZIP = apps 금지). mcp.json 인증 표기 (§5) 를
-                       실제 해석기 기준으로 다시 정한 뒤 (Codex 가 extensions 를 받는 버전 · OAuth 서버의 발견 동작 실측)
+포털 With MCP 제출     원격 서버 1개 (mcp.json) + 포털 연결 · 인증 설정 (mcp.json auth: provided · dcr · cimd) · 도메인 검증 ·
+                       시험 케이스 (positive 5 · negative 3). mcp.json 인증 표기 (§5) 를 실제 해석기 기준으로 다시 정한 뒤
+                       (Skills only = --bundle portal, §5). mext test --target openai 의 portal 묶음 검사도 함께
 skills.include         기본 제외 (§5.1) 를 되돌리는 패턴 (점 파일이 필요한 Skill). 쓰임새가 생기면
 제외 참조 확장         펜스 코드 블록 안 경로 · SKILL.md 외 Markdown 의 참조 검사 (§5.1). 오탐이 많아 지금은 하지 않는다
 plugin.mcp.headers     mcp.json 서버 headers (Codex 가 받는 키). 정적 값이 모든 설치자에게 가므로 비밀 값 금지 규칙과 함께

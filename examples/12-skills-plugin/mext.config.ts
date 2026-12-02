@@ -11,12 +11,18 @@ export default defineConfig({
     description: "Write release notes from a list of merged changes",
     author: { name: "mext examples" },
     license: "MIT",
+    // 묶음 루트 README.md · LICENSE (모든 target). Claude 디렉터리 = README 40 단어 이상 (specs/extensions.md §2.2)
+    readme: "./PLUGIN_README.md",
+    licenseFile: "./LICENSE",
     extensions: {
       "com.openai": {
         interface: {
+          // --bundle portal (공개 디렉터리 제출) 한도: displayName · shortDescription 30자, longDescription 필수 (specs/extensions.md §5 P1)
           displayName: "Release Notes",
-          shortDescription: "Release notes from merged changes",
+          shortDescription: "Notes from merged changes",
+          longDescription: "Turns a list of merged pull requests or commits into grouped, user-facing release notes in a consistent style.",
           category: "Productivity",
+          defaultPrompt: ["Write release notes for these merged changes"],
           logo: "./assets/notes.svg",
           composerIcon: "./assets/notes.svg",
         },

@@ -3,11 +3,12 @@ import { resolve } from "node:path"
 import { brandImageProblems } from "../brand-images.ts"
 import { appIdFormatMessage, OPENAI_APP_FILE, OPENAI_APP_ID, OPENAI_INTERFACE_PATHS } from "../catalog.ts"
 import type { BuildIssue } from "../errors.ts"
+import type { PluginConfig } from "../plugin.ts"
 import { registryLabelFindings } from "../entrypoint-labels.ts"
 import { collectSkills, SKILLS_DIR } from "../skills.ts"
 import { ARCHIVE_MAX_BYTES, archiveProblems, zipArchive } from "../zip.ts"
 import { MCP_CONFIG_FILE, MCP_SCHEMA, mcpConfigProblems, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA, pluginManifestProblems, pluginPathProblem } from "./agent-plugins.ts"
-import { emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
+import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
 
 /**
  * openai target (specs/extensions.md §5): plugin 설정 · 카탈로그 → Agent Plugins 포터블 plugin 루트 (메모리).
@@ -32,10 +33,10 @@ export function openAiTarget(input: TargetInput): TargetBundle {
   // local = 업로드한 같은 이름 plugin 과 설치 · 캐시 · 설정 키가 겹치지 않게 (specs/extensions.md §5 묶음 종류)
   const name = bundle === "local" ? `${plugin.name}${LOCAL_SUFFIX}` : plugin.name
 
-  // scope plugin 기능 emit (카탈로그 id 순). local = 등록 연결 (.app.json) 을 넣지 않는다
+  // scope plugin 기능 emit (카탈로그 id 순). local · portal = 등록 연결 (.app.json) 을 넣지 않는다
   const extensions: Record<string, Record<string, unknown>> = {}
   emitPluginFeatures(input, plugin, "openai", {
-    skip: (id) => bundle === "local" && id === "com.openai/apps",
+    skip: (id) => (bundle === "local" || bundle === "portal") && id === "com.openai/apps",
     into: (ns) => (extensions[ns] ??= {}),
     where: (ns, key) => `extensions["${ns}"].${key}`,
     reserved,
@@ -80,6 +81,8 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
   }
 
+  addPluginDocFiles(input, plugin, files, fail)
+
   for (const p of pluginManifestProblems(manifest)) fail(p)
   // extensions 안 경로 값 = 루트 안 · 묶음에 있는 파일
   for (const [where, path] of pathValues(extensions, "extensions")) {
@@ -104,14 +107,22 @@ export function openAiTarget(input: TargetInput): TargetBundle {
   files.set(PLUGIN_MANIFEST_FILE, json(manifest))
 
   // 서버 = { type, url } 만: 인증 표기 (extensions) 는 Codex 해석기가 거부한다 (specs/extensions.md §5 "인증 표기").
-  // upload = mcp.json 을 넣지 않는다 (업로드 묶음의 MCP 설정 = 승인 조직만), local = 필수
-  if (plugin.mcp !== undefined && bundle !== "upload") {
+  // upload · portal = mcp.json 을 넣지 않는다 (업로드 묶음의 MCP 설정 = 승인 조직만), local = 필수
+  if (plugin.mcp !== undefined && bundle !== "upload" && bundle !== "portal") {
     const config = { $schema: MCP_SCHEMA, mcpServers: { [input.serverName ?? plugin.name]: { type: "streamable-http", url: plugin.mcp.url } } }
     for (const p of mcpConfigProblems(config)) fail(p)
     files.set(MCP_CONFIG_FILE, json(config))
   }
   if (bundle === "local" && plugin.mcp === undefined) fail("--bundle local needs plugin.mcp.url in mext.config.ts (the local install connects to the server through mcp.json)")
   if (bundle === "upload" && skills.skills.length === 0) fail("--bundle upload needs at least one skill in skills/ (an uploaded plugin must contain a skill: archive_plugin_files_missing)")
+  // portal = Skills only 제출 (specs/extensions.md §5 제출 규칙 P1). apps · mcp = 묶지 않고 알린다
+  if (bundle === "portal") {
+    const declared = plugin.extensions?.["com.openai"] as Record<string, unknown> | undefined
+    if (declared?.apps !== undefined) warnings.push({ code: "PLUGIN_TARGET", message: "portal: com.openai/apps (.app.json) is excluded from a Skills only submission (app_configuration_excluded). With MCP submissions are not built yet" })
+    if (plugin.mcp !== undefined) warnings.push({ code: "PLUGIN_TARGET", message: "portal: plugin.mcp (mcp.json) is excluded from a Skills only submission (mcp_configuration_excluded). With MCP submissions are not built yet" })
+    if (skills.skills.length === 0) fail("portal: needs at least one skill in skills/ (a public submission must contain a valid skill: plugin_runtime_surface_missing)")
+    for (const p of portalProblems(plugin, openai)) fail(`portal: ${p}`)
+  }
   if (bundle === undefined && files.has(MCP_CONFIG_FILE) && files.has(OPENAI_APP_FILE)) {
     warnings.push({
       code: "PLUGIN_TARGET",
@@ -131,13 +142,13 @@ export function openAiTarget(input: TargetInput): TargetBundle {
   }
 
   const sorted = new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-  // upload = 업로드 규칙 (F3) 사본. ZIP 은 규칙을 통과할 때만
+  // upload · portal = 업로드 규칙 (F3) 사본. ZIP 은 규칙을 통과할 때만
   let archive: Uint8Array | undefined
-  if (bundle === "upload") {
-    for (const p of archiveProblems(sorted)) fail(`upload: ${p}`)
+  if (bundle === "upload" || bundle === "portal") {
+    for (const p of archiveProblems(sorted)) fail(`${bundle}: ${p}`)
     if (input.archive === true && issues.length === 0) {
       archive = zipArchive(sorted)
-      if (archive.byteLength > ARCHIVE_MAX_BYTES) fail(`upload: the ZIP is ${archive.byteLength} bytes (at most 100 MB: archive_too_large)`)
+      if (archive.byteLength > ARCHIVE_MAX_BYTES) fail(`${bundle}: the ZIP is ${archive.byteLength} bytes (at most 100 MB: archive_too_large)`)
     }
   }
   const category = isRecord(openai?.interface) && typeof openai.interface.category === "string" ? openai.interface.category : "Productivity"
@@ -175,8 +186,9 @@ export function openAiSummary(bundle: TargetBundle, dir: string): string {
   ]
   const lines = [`Plugin (${bundle.target}${bundle.bundle !== undefined ? `, ${bundle.bundle}` : ""}): ${dir}/ (${parts.join(", ")})`]
   if (bundle.archive !== undefined) {
-    lines.push(`Archive: ${dir}.zip (${bundle.files.size} files, ${(bundle.archive.byteLength / 1024).toFixed(1)} KB). Upload: ChatGPT > Plugins > Upload plugin`)
-  }
+    const where = bundle.bundle === "portal" ? "Submit: OpenAI developer portal > Create plugin > Skills only" : "Upload: ChatGPT > Plugins > Upload plugin"
+    lines.push(`Archive: ${dir}.zip (${bundle.files.size} files, ${(bundle.archive.byteLength / 1024).toFixed(1)} KB). ${where}`)
+  } else if (bundle.bundle === "portal") lines.push("Submit: OpenAI developer portal > Create plugin > Skills only (zip the folder, or build with --archive)")
   if (bundle.marketplace !== undefined) {
     // 홈에 쓰지 않는다: 명령만 안내
     lines.push(
@@ -187,4 +199,56 @@ export function openAiSummary(bundle: TargetBundle, dir: string): string {
     )
   }
   return lines.join("\n")
+}
+
+/** semver 2.0 (submission plugin_version_*: 명시적인 semver) */
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+/** 최종 디렉터리 제출 한도 (developers.openai.com plugins/deploy/submission · submission-errors, 2026-12-02) */
+const PORTAL_LIMITS = { displayName: 30, shortDescription: 30, longDescription: 4000, developerName: 80, capability: 120, capabilities: 20, defaultPrompt: 128, defaultPrompts: 3, url: 1024, keywords: 25 } as const
+const PORTAL_URL_KEYS = ["websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"] as const
+
+/**
+ * ChatGPT 공개 디렉터리 Skills only 제출 규칙 (specs/extensions.md §5 제출 규칙 P1). 위반 메시지 목록 (괄호 = 포털 오류 코드).
+ * 글자 수 = 유니코드 코드 포인트. 문자 종류 (character_unsupported) 는 원문 규칙이 없어 보지 않는다
+ */
+export function portalProblems(plugin: PluginConfig, openai: Record<string, unknown> | undefined): string[] {
+  const out: string[] = []
+  const len = (v: string): number => Array.from(v).length
+  if (plugin.version === undefined || !SEMVER.test(plugin.version)) out.push(`plugin.version must be an explicit semver such as 1.0.0 (got ${plugin.version === undefined ? "none" : JSON.stringify(plugin.version)}: plugin_version_invalid)`)
+  if (plugin.description === undefined) out.push("plugin.description is required (plugin_description_missing)")
+  if (plugin.author?.name === undefined || plugin.author.name.trim() === "") out.push("plugin.author.name is required (plugin_author_name_missing)")
+  if ((plugin.keywords?.length ?? 0) > PORTAL_LIMITS.keywords) out.push(`plugin.keywords: at most ${PORTAL_LIMITS.keywords} (got ${plugin.keywords!.length})`)
+  const iface = isRecord(openai?.interface) ? openai.interface : {}
+  const str = (key: string): string | undefined => (typeof iface[key] === "string" ? (iface[key] as string) : undefined)
+  const limited = (key: "displayName" | "shortDescription" | "longDescription" | "developerName", required: boolean, code: string): void => {
+    const v = str(key)
+    if (v === undefined) {
+      if (required) out.push(`interface.${key} is required (${code}_required)`)
+      return
+    }
+    if (len(v) > PORTAL_LIMITS[key]) out.push(`interface.${key} is ${len(v)} characters (at most ${PORTAL_LIMITS[key]}: ${code}_too_long)`)
+  }
+  limited("displayName", true, "submission_display_name")
+  limited("shortDescription", true, "submission_subtitle")
+  limited("longDescription", true, "submission_description")
+  // 포털이 인증된 개발자 이름으로 바꾼다 (developer_name_defaulted): 없어도 된다
+  limited("developerName", false, "submission_developer_name")
+  if (str("category") === undefined) out.push("interface.category is required (plugin_category_missing)")
+  if (str("logo") === undefined) out.push("interface.logo is required (plugin_logo_path_missing)")
+  if (str("composerIcon") === undefined) out.push("interface.composerIcon is required (plugin_composer_icon_path_missing)")
+  const capabilities = Array.isArray(iface.capabilities) ? (iface.capabilities as string[]) : []
+  if (capabilities.length > PORTAL_LIMITS.capabilities) out.push(`interface.capabilities: at most ${PORTAL_LIMITS.capabilities} (got ${capabilities.length})`)
+  for (const c of capabilities) if (len(c) > PORTAL_LIMITS.capability) out.push(`interface.capabilities: "${c.slice(0, 20)}…" is ${len(c)} characters (at most ${PORTAL_LIMITS.capability}: plugin_capability_invalid)`)
+  const prompts = typeof iface.defaultPrompt === "string" ? [iface.defaultPrompt] : Array.isArray(iface.defaultPrompt) ? (iface.defaultPrompt as string[]) : []
+  if (prompts.length > PORTAL_LIMITS.defaultPrompts) out.push(`interface.defaultPrompt: at most ${PORTAL_LIMITS.defaultPrompts} (got ${prompts.length})`)
+  for (const [i, p] of prompts.entries()) {
+    if (len(p) > PORTAL_LIMITS.defaultPrompt) out.push(`interface.defaultPrompt[${i}] is ${len(p)} characters (at most ${PORTAL_LIMITS.defaultPrompt})`)
+    if (/(^|\s)@\S/.test(p)) out.push(`interface.defaultPrompt[${i}] must not @mention (plugin_default_prompt_mention)`)
+    if (prompts.indexOf(p) !== i) out.push(`interface.defaultPrompt[${i}] repeats an earlier prompt (plugin_default_prompt_duplicate)`)
+  }
+  for (const key of PORTAL_URL_KEYS) {
+    const v = str(key)
+    if (v !== undefined && len(v) > PORTAL_LIMITS.url) out.push(`interface.${key} is ${len(v)} characters (at most ${PORTAL_LIMITS.url})`)
+  }
+  return out
 }

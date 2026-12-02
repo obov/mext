@@ -7,6 +7,7 @@
     "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
     "build": "node --conditions=src ../../packages/mext/src/cli/bin.ts build --target all",
     "build:upload": "node --conditions=src ../../packages/mext/src/cli/bin.ts build --target openai --bundle upload --archive",
+    "build:portal": "node --conditions=src ../../packages/mext/src/cli/bin.ts build --target openai --bundle portal --archive",
     "test:plugin": "node --conditions=src ../../packages/mext/src/cli/bin.ts test --target all",
     "typecheck": "tsc --noEmit"
   },

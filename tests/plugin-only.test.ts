@@ -240,7 +240,7 @@ describe("mext test --target: plugin 전용 프로젝트", () => {
 })
 
 describe("examples/12-skills-plugin", () => {
-  test("mext build --target all = 경고 없음 · 묶음 = SKILL.md · references/ (evals/ · docs/ · .gitignore 없음). claude 가 있으면 validate 통과", async () => {
+  test("mext build --target all = 경고 없음 · 묶음 = README.md · LICENSE · SKILL.md · references/ (evals/ · docs/ · .gitignore 없음). portal 통과. claude 가 있으면 validate 통과", async () => {
     const dir = join(tmp, "example-12")
     cpSync(join(root, "examples/12-skills-plugin"), dir, { recursive: true, filter: (src) => !src.includes(`${sep}.mext`) })
     const r = await mext(dir, ["build", "--target", "all"])
@@ -250,15 +250,31 @@ describe("examples/12-skills-plugin", () => {
     assert.deepEqual(listFiles(join(dir, ".mext")), [
       "targets/claude/.claude-plugin/marketplace.json",
       "targets/claude/.claude-plugin/plugin.json",
+      "targets/claude/LICENSE",
+      "targets/claude/README.md",
       ...skill.map((f) => `targets/claude/${f}`),
+      "targets/openai/LICENSE",
+      "targets/openai/README.md",
       "targets/openai/assets/notes.svg",
       "targets/openai/plugin.json",
       ...skill.map((f) => `targets/openai/${f}`),
     ])
-    if (!hasClaude) return
-    for (const file of [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
-      const v = spawnSync("claude", ["plugin", "validate", join(dir, ".mext/targets/claude", file)], { encoding: "utf8", timeout: 60_000 })
-      assert.equal(v.status, 0, v.stdout + v.stderr)
+    if (hasClaude) {
+      for (const file of [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
+        const v = spawnSync("claude", ["plugin", "validate", join(dir, ".mext/targets/claude", file)], { encoding: "utf8", timeout: 60_000 })
+        assert.equal(v.status, 0, v.stdout + v.stderr)
+      }
     }
+    // 공개 디렉터리 제출 묶음 (제출 규칙 P1 통과)
+    const portal = await mext(dir, ["build", "--target", "openai", "--bundle", "portal", "--archive"])
+    assert.equal(portal.code, 0, portal.stderr)
+    assert.equal(portal.stderr, "")
+    assert.deepEqual(unzipNames(readFileSync(join(dir, ".mext/targets/openai-portal.zip"))), [
+      "LICENSE",
+      "README.md",
+      "assets/notes.svg",
+      "plugin.json",
+      ...skill,
+    ])
   })
 })
