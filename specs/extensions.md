@@ -162,14 +162,22 @@ transport         http · stdio · mext start · server.js · handler.js 가 같
 
 ```ts
 export default defineConfig({
-  skills: { exclude: ["docs/", "tests/", "demo/notes.md"] },
+  skills: {
+    exclude: ["docs/", "tests/", "demo/notes.md"],
+    targets: { claude: { exclude: ["*/scripts/"] } },   // Claude 묶음에서만 더 뺀다
+  },
   plugin: { … },
 })
 ```
 
 ```text
-skills            선택. { exclude?: string[] } (닫힌 키). 그 외 키 · 값 타입 = 설정 오류 (loadConfig)
+skills            선택. { exclude?: string[], targets?: { openai?: { exclude? }, claude?: { exclude? } } } (닫힌 키).
+                  그 외 키 · 값 타입 = 설정 오류 (loadConfig). 메시지 예 "skills.targets: unknown key codex (openai, claude)"
 exclude           패턴 목록. skills/ 기준 posix 경로에 맞춘다 (gitignore 부분 집합, 아래). 기본 제외 목록 (§5.1) 에 더한다
+targets           target 별 추가 제외. 그 target 의 모든 묶음 (openai = 기본 · upload · local · portal) 에서
+                  기본 목록 ∪ exclude ∪ targets.<target>.exclude 를 뺀다 (합집합만, 되돌리기 없음). 패턴 규칙 · 오류 = exclude 와 같다
+                  (메시지 위치 = skills.targets.claude.exclude[0]). 같은 입력 = 같은 묶음 (target 마다 고정 목록)
+                  SKILL_EXCLUDED_REF = 그 묶음에서 빠진 파일 기준. target 전용 패턴에 맞음 = "is excluded from the <target> bundle"
 위치              plugin 아래가 아니라 최상위: skills/ 는 target 공통 계층 (§5.1) 이고, plugin.skills 는 .codex-plugin 형식에서
                   옮기는 실수를 막는 금지 키 (§2.2) 로 남긴다
 패턴              *  = / 아닌 0자 이상 · ** = 0개 이상의 경로 단 · ? = / 아닌 1자 · 끝 / = 폴더만
@@ -180,6 +188,18 @@ exclude           패턴 목록. skills/ 기준 posix 경로에 맞춘다 (gitig
                   "*/docs/"         Skill 루트의 docs 폴더만
                   "demo/notes.md"   demo Skill 의 한 파일
                   "draft-skill"     Skill 폴더 전체 (묶지 않는다, 경고 없음)
+```
+
+target 별 제외 방식 비교 (결정 근거, 2026-12-02). 필요한 경우 = 스크립트를 ChatGPT 묶음에 남기고 Claude 디렉터리 제출 묶음에서만 뺀다 (§5.2 제한 파일).
+
+```text
+                  (a) skills.targets.<target>   (b) extensions["com.anthropic"]    (c) 묶음 종류까지 (upload · portal ·
+                      .exclude  ← 채택              .skills.exclude                    local · claude)
+위치              skills (target 공통 계층) 한     plugin 기능 카탈로그 (emit = 묶음     (a) 와 같은 자리, 키 4개 이상
+                  곳에 모인다                      파일). 파일 선택은 기능이 아니다
+합성              기본 ∪ exclude ∪ target         같다. 단 설정이 두 곳에 흩어진다      openai 안에서도 묶음마다 달라
+                  (한 목록으로 읽힌다)                                                  같은 Skill 이 묶음마다 다르다
+쓰임새            실측 요구 = target 단위          같다                               묶음 단위 요구 없음 (YAGNI)
 ```
 
 ## 3. 기능 카탈로그
@@ -260,6 +280,8 @@ com.anthropic/icon          plugin    vendor     com.anthropic: plugin.json icon
 com.anthropic/documentationUrl · supportUrl · privacyPolicyUrl · termsOfServiceUrl
                             plugin    vendor     com.anthropic: plugin.json 같은 이름 키                      plugins-reference "Directory listing fields"
 com.anthropic/marketplace   plugin    vendor     com.anthropic: .claude-plugin/marketplace.json (항목 1개)    plugins/marketplace-reference
+com.anthropic/verifiedOrganization
+                            plugin    vendor     com.anthropic: 출력 없음 (§5.2 제한 파일 경고 끔)            Claude 디렉터리 Validate (실측)
 ```
 
 entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
@@ -432,7 +454,10 @@ plugin: {
 
 ```text
 displayName       비어 있지 않은 문자열 → plugin.json displayName (UI 표시 이름. name 대신 보인다)
-icon              "./" 경로 (프로젝트 루트 안 · 파일 존재) → plugin.json icon + plugin 루트의 같은 경로로 복사
+icon              "./" 경로 (프로젝트 루트 안 · 파일 존재) → 묶음 .claude-plugin/icon.png (원본 확장자 .jpg · .jpeg = icon.jpg,
+                  그 밖 = icon.<원본 확장자 소문자>) 로 복사 + plugin.json icon = 그 경로 ("./.claude-plugin/icon.png").
+                  원본 경로에는 남기지 않는다 (복사본 하나). 근거 = Claude 디렉터리 Validate 안내 "Icon isn't at .claude-plugin/icon.png …
+                  A JPEG goes to .claude-plugin/icon.jpg, with icon in plugin.json set to that path" (2026-12-02 실측)
                   Claude Code 는 읽지 않는다 (Anthropic 디렉터리 목록용). 디렉터리 규칙 (claude plugin validate 원문 "square PNG or JPEG
                   512 to 2048 px on each side, under 2 MB. SVG and WebP are not accepted") 위반 = 경고 PLUGIN_TARGET (--target claude)
 documentationUrl · supportUrl · privacyPolicyUrl · termsOfServiceUrl
@@ -447,6 +472,8 @@ marketplace       { name, owner?, description? } → .claude-plugin/marketplace.
                   claude-tag-plugins · claude-community · claude-plugins-community · healthcare · anthropic-plugin-directory ·
                   claude-plugin-directory · inline · builtin · skills-dir · synced · claude-plugin-test · claudeai- 접두.
                   사칭 판정 (official-claude-plugins 등) = claude plugin validate 몫 (mext 는 고정 목록만)
+verifiedOrganization
+                  true → 묶음에 쓰는 것 없음. §5.2 제한 파일 경고를 끈다 (Anthropic 이 Verified 로 표시한 조직). false · 없음 = 경고
 서버 · 시험       handler · mockHost 없음 (묶음 출력만)
 ```
 
@@ -516,11 +543,16 @@ upload            ChatGPT Plugins > Upload plugin (개인 · 작업공간 업로
                   apps 없음 = skills 만 묶음 (경고 없음). skills 0개 = INVALID_PLUGIN (archive_plugin_files_missing)
                   apps id 형식 위반 = INVALID_PLUGIN (§3.3 com.openai/apps)
                   --archive = .mext/targets/openai-upload.zip (ZIP 루트 = plugin 루트, 점 파일 포함)
-portal            ChatGPT 공개 디렉터리 제출 (OpenAI 개발자 포털 Create plugin > Skills only) 용. .mext/targets/openai-portal/
+portal            ChatGPT 공개 디렉터리 제출 (OpenAI 개발자 포털, Skills only) 용. .mext/targets/openai-portal/
                   .app.json 없음 · mcp.json 없음 (app_configuration_excluded · mcp_configuration_excluded). apps · plugin.mcp 선언 =
                   묶지 않고 경고 PLUGIN_TARGET ("… excluded from a Skills only submission"). With MCP 제출 = §9 후속
                   --archive = .mext/targets/openai-portal.zip (upload 와 같은 ZIP 형식 · 업로드 규칙 F3)
-                  제출 규칙 (P1) = 아래. 위반 = INVALID_PLUGIN. build 출력 둘째 줄 "Submit: OpenAI developer portal > Create plugin > Skills only"
+                  제출 규칙 (P1) = 아래. 위반 = INVALID_PLUGIN. build 출력 둘째 줄 "Submit: https://platform.openai.com/plugins > Upload new or existing plugin
+                  (requires individual or business verification)" (--archive 없음 = 끝에 " · zip the folder, or build with --archive")
+                  제출 흐름 (developers.openai.com plugins/deploy/submission, 2026-12-02 확인) = 포털 → Upload new or existing plugin →
+                  Developer identity (개인 · 사업자 인증 필수, 인증 전 진행 불가: 실측 "Identity in review") → ZIP 업로드 → 초안
+                  "Metadata & Skills" · "MCPs" 탭 자동 검사 → Submit for review. "Skills only" = 문서 (plugins/deploy/desktop-only) 의
+                  선택지 이름이고 포털 화면 확인 전 (§9 제출 결과 실측)
 local             개인 marketplace (ChatGPT Desktop 로컬 설치) 시험용. .mext/targets/openai-local/
                   mcp.json 있음 (plugin.mcp 필수, 없음 = INVALID_PLUGIN) · .app.json 없음 (apps 선언 무시)
                   이름 = <plugin.name>-local (업로드한 같은 이름 plugin 과 설치 · 캐시 · 설정 키가 겹치지 않게), interface.displayName = "<값> (local)"
@@ -628,7 +660,7 @@ Claude plugin (code.claude.com plugins-reference · claude.com docs plugins/buil
                   ├── .mcp.json        plugin.mcp 가 있을 때: { mcpServers: { <mcp.name ?? plugin.name>: { type: "http", url } } }
                   ├── skills/<이름>/   §5.1 그대로
                   ├── README.md · LICENSE   plugin.readme · licenseFile 이 있을 때 (§2.2)
-                  └── assets …         com.anthropic/icon 파일
+                  └── .claude-plugin/icon.png (또는 icon.jpg)   com.anthropic/icon 파일 (§3.3)
 만들지 않음       bin/ (Chat · Cowork 가 plugin 설치를 거부) · hooks · agents · commands · userConfig · stdio MCP 서버 (Chat 이 무시) ·
                   $schema (Claude 공식 스키마 URL 없음) · .mcp.json headers (설치하는 모든 사람에게 가는 파일, 비밀 값 금지)
 공통 필드         plugin 설정 그대로. author = Claude 는 name 필수 (author 에 name 없음 = INVALID_PLUGIN)
@@ -656,10 +688,32 @@ name              Agent Plugins 패턴 (§2.2) 통과 후 Claude 예약 규칙 (
 파일              bin/ 아래 파일 = INVALID_PLUGIN (Chat · Cowork "Can't be installed"). 파일 5,000 이하 · 합계 200 MB 이하
                   (Chat · Cowork plugin 한도, platform-support) 밖 = INVALID_PLUGIN
 icon              §3.3 com.anthropic/icon 디렉터리 규칙 = 경고
+제한 파일         Claude 디렉터리는 Verified 조직이 아니면 허용 목록 밖 파일 (스크립트 · 프로그램 …) 을 받지 않는다 (blocking
+                  "Files outside the allowed list accepted only from Verified organizations"). 로컬 validate --profile directory 는 잡지 않는다.
+                  묶음 파일 중 아래에 걸리면 경고 PLUGIN_TARGET 하나 (파일 목록 정렬, 5개까지 + "and <n> more") + 대안:
+                    확장자 허용 목록 밖: 허용 = .md .markdown .txt .json .yaml .yml .png .jpg .jpeg .gif .webp .ico
+                                        + 확장자 없는 LICENSE · LICENCE · NOTICE · COPYING (대소문자 무시)
+                    이름이 패키지 목록 · 빌드 · 지침 파일과 같음 (허용 확장자여도): package.json · package-lock.json · requirements.txt ·
+                                        CLAUDE.md · AGENTS.md (Validate 안내 "If a file only shares its name with a package list, a build file,
+                                        or an instruction file, rename it")
+                    원본 파일에 실행 비트 (skills/ 파일, POSIX)
+                  메시지 = "<n> file(s) the Claude directory accepts only from Verified organizations: <목록>. Exclude them from the claude
+                  bundle (skills.targets.claude.exclude) or from every bundle (skills.exclude); a Verified organization can set
+                  extensions["com.anthropic"].verifiedOrganization: true". plugin 루트 생성 파일 (.claude-plugin/ · .mcp.json) 은 보지 않는다
+                  근거 = 실측 + 추정: 2026-12-02 korean-writing-editor 제출 (dist @ 8ba1940) 에서 skills/…/scripts/preservation_check.py 가
+                  blocking. 허용 목록 원문 = 공식 문서 없음. 확장자 목록 = 같은 차단을 받은 공개 저장소들의 보고 (GitHub PR, 2026-12-02 검색)
+                  기반 추정이라 실측이 바뀌면 고친다. 빌드 오류가 아닌 경고 (Verified 조직 · 디렉터리 외 배포 = 문제 없음)
 README.md         plugin.readme 의 단어 (공백으로 나눈 토큰) 40개 미만 = 경고 ("Claude directory needs at least 40 words").
                   readme 없음 = 경고 없음 (지금 묶음 유지. claude plugin validate --profile directory 가 README_MISSING 으로 알린다)
 marketplace.json  name · 예약 이름 (§3.3) · owner.name · plugins[0] = { name: plugin.json name, source: "./" } (불일치 = INVALID_PLUGIN) ·
                   description 없음 = 경고 (validate 경고와 같은 내용)
+디렉터리 안내      Claude 디렉터리 Validate (2026-12-02 실측) 의 조치 불필요 항목 = mext 가 고치지 않는다:
+                  "Unrecognized field in plugin.json" (documentationUrl · supportUrl · privacyPolicyUrl 등 목록용 필드: 원문 "unless it's
+                  a listing field that only the directory reads") · "Field from another tool's manifest: icon" ("No action needed") ·
+                  "Images and fonts passed without a code check" (info)
+제출 브랜치       Claude 디렉터리 제출 = 저장소 + Branch. 기본 브랜치가 개발 프로젝트 (루트에 .claude-plugin/plugin.json 없음) 면
+                  묶음만 커밋한 브랜치 (예 dist = .mext/targets/claude 내용) 를 지정한다. 포털 "Auto-publish passing versions" =
+                  추적 브랜치에 새 커밋이 생겨 검사를 통과하면 자동 공개
 claude CLI        mext build 는 실행하지 않는다. mext test --target claude 단계 3 (§6.1) · 저장소 시험 (tests/target-claude.test.ts) =
                   PATH 에 claude 가 있으면 생성 묶음에 claude plugin validate (plugin.json · marketplace.json) 실행, 없으면 skip
 ```
@@ -693,7 +747,8 @@ mext test         단계 1 (산출물) · codex · claude validate · 수동 체
                   없으면 서버 점검 · 모의 호스트 = skip, 항목 info "plugin-only project (no commands/): no MCP server to check"
                   (mext dev 잠금을 찾지 않는다 · 대상 없음 사용법 오류 없음). 보고서 url · profile = 없음 (사람용 "-")
                   openai 수동 체크리스트 = apps · plugin.mcp 가 없으면 연결 항목 대신 "ChatGPT: upload the plugin (Plugins > Upload plugin);
-                  the skills answer in a chat"
+                  the skills answer in a chat" + "ChatGPT public directory: https://platform.openai.com/plugins > Upload new or existing plugin
+                  (mext build --target openai --bundle portal --archive; requires individual or business verification)"
 그 외 명령        mext run · types · openapi · inspect 등 = 지금과 같다 (명령어가 필요한 명령)
 ```
 
@@ -854,6 +909,8 @@ hooks                  com.openai plugin 기능. hooks 플러그인은 공개 �
 포털 With MCP 제출     원격 서버 1개 (mcp.json) + 포털 연결 · 인증 설정 (mcp.json auth: provided · dcr · cimd) · 도메인 검증 ·
                        시험 케이스 (positive 5 · negative 3). mcp.json 인증 표기 (§5) 를 실제 해석기 기준으로 다시 정한 뒤
                        (Skills only = --bundle portal, §5). mext test --target openai 의 portal 묶음 검사도 함께
+제출 결과 실측         ChatGPT 포털 Metadata & Skills · MCPs 탭 검사 결과와 "Skills only" 선택지 (개발자 인증 후). Claude 디렉터리
+                       제한 파일 허용 목록 원문 (나오면 §5.2 를 사본으로)
 skills.include         기본 제외 (§5.1) 를 되돌리는 패턴 (점 파일이 필요한 Skill). 쓰임새가 생기면
 제외 참조 확장         펜스 코드 블록 안 경로 · SKILL.md 외 Markdown 의 참조 검사 (§5.1). 오탐이 많아 지금은 하지 않는다
 plugin.mcp.headers     mcp.json 서버 headers (Codex 가 받는 키). 정적 값이 모든 설치자에게 가므로 비밀 값 금지 규칙과 함께
