@@ -1,6 +1,7 @@
 # Contributing to mext
 
 Thanks for your interest. Issues and pull requests are welcome in English or Korean.
+This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 Specs (`specs/`), docs and commit history are mostly in Korean; you can write in English.
 
 ## Development setup

@@ -1,0 +1,26 @@
+name: Feature request
+description: New behavior or a change to existing behavior
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Behavior is defined in specs/ (mext · client · http · inspector · apps · extensions). New behavior starts as a spec change,
+        so describe the problem first; the spec wording can be agreed on in the issue. English or Korean is fine.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and why the current behavior is not enough.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behavior you would like (commands, config, output). Alternatives you considered.
+  - type: input
+    id: spec
+    attributes:
+      label: Related spec section
+      placeholder: "specs/extensions.md §5.3"
