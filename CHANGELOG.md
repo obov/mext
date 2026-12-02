@@ -9,6 +9,27 @@
 ### 추가
 
 ```text
+plugin.readme · licenseFile  mext.config.ts plugin.readme · licenseFile ("./" 경로) → 모든 묶음 (openai 기본 · upload · local · portal · claude)
+                      루트 README.md · LICENSE (바이트 그대로, plugin.json 에는 쓰지 않음). claude = README 40 단어 미만 경고
+                      (specs/extensions.md §2.2 · §5.2). 빌드 뒤 cp 로 넣던 우회가 필요 없다
+--bundle portal       mext build --target openai --bundle portal [--archive] → .mext/targets/openai-portal/ (+ .zip).
+                      ChatGPT 공개 디렉터리 Skills only 제출용: .app.json · mcp.json 없음 (선언 = 경고), 제출 규칙 P1
+                      (semver · description · author.name · displayName · shortDescription 30자 · longDescription ≤4000 ·
+                      category · logo · composerIcon · defaultPrompt 3개 · 128자 · @멘션 · 중복 …) 위반 = INVALID_PLUGIN. §5
+예제                  examples/12-skills-plugin: PLUGIN_README.md · LICENSE · build:portal
+```
+
+### 바뀜
+
+```text
+--archive             --bundle upload 또는 portal 과 함께 (이전 = upload 만)
+```
+
+## 0.12.0 — 2026-12-02
+
+### 추가
+
+```text
 plugin 전용 프로젝트   commands/ 없이 skills/ 와 plugin 설정만 있는 프로젝트 (specs/extensions.md §5.3).
                       mext build --target = .mext/targets/** 만 (서버 산출물 · rolldown · dependencies 경고 · 명령어 표 · Start 안내 없음).
                       --target 없음 = 사용법 오류 (exit 2). mext dev · serve = exit 1 + 안내. API = buildPlugin() (PluginBuildResult)

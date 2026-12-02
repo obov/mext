@@ -11,6 +11,7 @@ skills/release-notes/evals/        기본 제외 (Skill 루트 evals/)
 skills/release-notes/docs/         skills.exclude "*/docs/"
 skills/release-notes/.gitignore    기본 제외 (점 파일)
 assets/notes.svg                   ChatGPT 목록 · 입력창 아이콘
+PLUGIN_README.md · LICENSE          plugin.readme · licenseFile → 모든 묶음 루트 README.md · LICENSE (Claude 디렉터리 제출 요건)
 ```
 
 ## 빌드
@@ -22,7 +23,13 @@ npm run build          # mext build --target all
 # Try: claude --plugin-dir .mext/targets/claude · claude plugin validate … · claude plugin marketplace add ./.mext/targets/claude
 
 npm run build:upload   # mext build --target openai --bundle upload --archive → .mext/targets/openai-upload.zip
+npm run build:portal   # mext build --target openai --bundle portal --archive → .mext/targets/openai-portal.zip
+# Archive: .mext/targets/openai-portal.zip (6 files, … KB). Submit: OpenAI developer portal > Create plugin > Skills only
 ```
+
+`build:portal` = ChatGPT 공개 디렉터리 제출 (Skills only) 묶음. .app.json · mcp.json 을 넣지 않고 제출 한도
+(displayName · shortDescription 30자, longDescription · category · logo · composerIcon 필수, defaultPrompt 3개 · 128자 …) 를
+빌드 때 검사한다 (위반 = INVALID_PLUGIN).
 
 `.mext/` 에는 `targets/` 만 생긴다 (manifest.json · server.js · handler.js 없음). rolldown 을 쓰지 않고, dependencies 경고도 없다.
 SKILL.md 가 가리키는 파일을 제외하면 경고한다 (`SKILL_EXCLUDED_REF`). 예: `skills.exclude` 에 `"references/"` 를 넣으면
@@ -36,6 +43,7 @@ npm run test:plugin -- --no-codex   # mext test --target all: 묶음 검사 · c
 claude --plugin-dir .mext/targets/claude     # /release-notes:release-notes
 ```
 
-ChatGPT: Plugins > Upload plugin 에 `.mext/targets/openai-upload.zip`. Claude Chat: Customize > Plugins > Upload plugin (`.mext/targets/claude` 폴더 zip).
+ChatGPT: Plugins > Upload plugin 에 `.mext/targets/openai-upload.zip`. 공개 디렉터리: OpenAI developer portal > Create plugin > Skills only 에 `.mext/targets/openai-portal.zip`.
+Claude 디렉터리 제출 전 확인: `claude plugin validate .mext/targets/claude --profile directory` (README_MISSING 없음). Claude Chat: Customize > Plugins > Upload plugin (`.mext/targets/claude` 폴더 zip).
 
 `mext dev` · `mext serve` = 실행할 서버가 없어 exit 1 (안내 출력). `mext start` = `.mext/manifest.json` 이 없어 "mext build 먼저" 오류.
