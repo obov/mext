@@ -186,9 +186,9 @@ export function openAiSummary(bundle: TargetBundle, dir: string): string {
   ]
   const lines = [`Plugin (${bundle.target}${bundle.bundle !== undefined ? `, ${bundle.bundle}` : ""}): ${dir}/ (${parts.join(", ")})`]
   if (bundle.archive !== undefined) {
-    const where = bundle.bundle === "portal" ? "Submit: OpenAI developer portal > Create plugin > Skills only" : "Upload: ChatGPT > Plugins > Upload plugin"
+    const where = bundle.bundle === "portal" ? PORTAL_SUBMIT : "Upload: ChatGPT > Plugins > Upload plugin"
     lines.push(`Archive: ${dir}.zip (${bundle.files.size} files, ${(bundle.archive.byteLength / 1024).toFixed(1)} KB). ${where}`)
-  } else if (bundle.bundle === "portal") lines.push("Submit: OpenAI developer portal > Create plugin > Skills only (zip the folder, or build with --archive)")
+  } else if (bundle.bundle === "portal") lines.push(`${PORTAL_SUBMIT} · zip the folder, or build with --archive`)
   if (bundle.marketplace !== undefined) {
     // 홈에 쓰지 않는다: 명령만 안내
     lines.push(
@@ -200,6 +200,9 @@ export function openAiSummary(bundle: TargetBundle, dir: string): string {
   }
   return lines.join("\n")
 }
+
+/** 공개 디렉터리 제출 안내 (developers.openai.com plugins/deploy/submission, 2026-12-02) */
+const PORTAL_SUBMIT = "Submit: https://platform.openai.com/plugins > Upload new or existing plugin (requires individual or business verification)"
 
 /** semver 2.0 (submission plugin_version_*: 명시적인 semver) */
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/

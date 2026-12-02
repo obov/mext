@@ -80,7 +80,7 @@ describe("--bundle portal", () => {
     const dir = project("ok")
     const r = await mext(dir, ["build", "--target", "openai", "--bundle", "portal", "--archive"])
     assert.equal(r.code, 0, r.stderr)
-    assert.match(r.stdout, /Plugin \(openai, portal\): \.mext\/targets\/openai-portal\/ \(notes@1\.0\.0, 1 skill[^)]*\)\nArchive: \.mext\/targets\/openai-portal\.zip \(3 files, [\d.]+ KB\)\. Submit: OpenAI developer portal > Create plugin > Skills only\n/)
+    assert.match(r.stdout, /Plugin \(openai, portal\): \.mext\/targets\/openai-portal\/ \(notes@1\.0\.0, 1 skill[^)]*\)\nArchive: \.mext\/targets\/openai-portal\.zip \(3 files, [\d.]+ KB\)\. Submit: https:\/\/platform\.openai\.com\/plugins > Upload new or existing plugin \(requires individual or business verification\)\n/)
     const out = join(dir, ".mext/targets/openai-portal")
     const names = unzipNames(readFileSync(join(dir, ".mext/targets/openai-portal.zip")))
     assert.deepEqual(names, ZIP_NAMES)
@@ -88,7 +88,7 @@ describe("--bundle portal", () => {
     // --archive 없음 = 폴더만 + 안내
     const r2 = await mext(dir, ["build", "--target", "openai", "--bundle", "portal"])
     assert.equal(r2.code, 0, r2.stderr)
-    assert.match(r2.stdout, /Submit: OpenAI developer portal > Create plugin > Skills only \(zip the folder, or build with --archive\)\n/)
+    assert.match(r2.stdout, /Submit: https:\/\/platform\.openai\.com\/plugins > Upload new or existing plugin \(requires individual or business verification\) · zip the folder, or build with --archive\n/)
   })
 
   test("apps · mcp 선언 = 묶지 않고 PLUGIN_TARGET 경고", () => {

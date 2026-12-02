@@ -594,7 +594,10 @@ function manualStep(
   const openai = config.plugin?.extensions?.["com.openai"] ?? {}
   const apps = openai.apps as Record<string, { id?: string }> | undefined
   // 서버 연결 없는 묶음 (Skill 만) = 업로드 · Skill 응답만 확인
-  if (apps === undefined && config.plugin?.mcp === undefined) todo("ChatGPT: upload the plugin (Plugins > Upload plugin); the skills answer in a chat")
+  if (apps === undefined && config.plugin?.mcp === undefined) {
+    todo("ChatGPT: upload the plugin (Plugins > Upload plugin); the skills answer in a chat")
+    todo("ChatGPT public directory: https://platform.openai.com/plugins > Upload new or existing plugin (mext build --target openai --bundle portal --archive; requires individual or business verification)")
+  }
   else todo("ChatGPT: install the plugin and connect the app (apps id · MCP server reachable over https)")
   for (const [alias, app] of Object.entries(apps ?? {})) if (app.id?.startsWith("plugin_")) todo(`apps.${alias}.id starts with "plugin_": check which id form ChatGPT accepts`)
   const iface = openai.interface as Record<string, unknown> | undefined

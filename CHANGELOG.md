@@ -9,6 +9,29 @@
 ### 추가
 
 ```text
+skills.targets        skills: { targets: { openai?: { exclude }, claude?: { exclude } } } = 그 target 의 모든 묶음에서만 더 뺀다
+                      (기본 ∪ exclude ∪ target). SKILL_EXCLUDED_REF = "excluded from the claude bundle" (specs/extensions.md §2.5)
+Claude 제한 파일      claude 묶음에 허용 목록 밖 파일 (.py · .sh · .js … · package.json · CLAUDE.md · 실행 비트) = 경고 1개 + 대안.
+                      Claude 디렉터리는 Verified 조직이 아니면 받지 않는다 (2026-12-02 실측, 로컬 validate 는 못 잡음). §5.2
+verifiedOrganization  extensions["com.anthropic"].verifiedOrganization: true = 제한 파일 경고 끔 (묶음 출력 없음)
+mext test openai      Skill 만 있는 plugin 의 수동 체크리스트에 ChatGPT 공개 디렉터리 제출 안내
+예제                  examples/12-skills-plugin: scripts/ + skills.targets.claude.exclude
+```
+
+### 바뀜
+
+```text
+Claude icon           com.anthropic icon = 원본 경로 대신 묶음 .claude-plugin/icon.png (JPEG = icon.jpg) 로 복사, plugin.json icon 도
+                      그 경로 (디렉터리 권장 위치). 원본 경로 (예 assets/icon.png) 에는 더 없다. 저장소 예제 중 해당 없음
+portal 안내           build 출력 "Submit: https://platform.openai.com/plugins > Upload new or existing plugin (requires individual or
+                      business verification)" (이전 "OpenAI developer portal > Create plugin > Skills only")
+```
+
+## 0.13.0 — 2026-12-02
+
+### 추가
+
+```text
 plugin.readme · licenseFile  mext.config.ts plugin.readme · licenseFile ("./" 경로) → 모든 묶음 (openai 기본 · upload · local · portal · claude)
                       루트 README.md · LICENSE (바이트 그대로, plugin.json 에는 쓰지 않음). claude = README 40 단어 미만 경고
                       (specs/extensions.md §2.2 · §5.2). 빌드 뒤 cp 로 넣던 우회가 필요 없다
