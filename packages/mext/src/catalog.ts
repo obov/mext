@@ -367,20 +367,36 @@ export const openAiSettings = defineFeature({
  */
 const CLAUDE_DOCS = "https://code.claude.com/docs/en/plugins-reference"
 
-function claudeManifestKey<V>(key: string, declare: z.ZodType<V>, anchor: string, copy = false): Feature<V> {
+function claudeManifestKey<V>(key: string, declare: z.ZodType<V>, anchor: string): Feature<V> {
   return defineFeature({
     id: `com.anthropic/${key}`,
     scope: "plugin",
     status: "vendor",
     source: `${CLAUDE_DOCS}#${anchor}`,
     declare,
-    // 경로 값 (icon) = 프로젝트 루트의 같은 경로를 plugin 루트로 복사 (존재 · 루트 안 검사 = target)
-    emit: { "com.anthropic": { plugin: (value) => ({ manifest: { [key]: value }, ...(copy ? { files: { [value as string]: { copy: value as string } } } : {}) }) } },
+    emit: { "com.anthropic": { plugin: (value) => ({ manifest: { [key]: value } }) } },
   })
 }
 
 export const claudeDisplayName = claudeManifestKey("displayName", text, "displayname")
-export const claudeIcon = claudeManifestKey("icon", relativePath, "directory-listing-fields", true)
+/**
+ * 디렉터리 권장 위치 (specs/extensions.md §3.3 com.anthropic/icon): 원본 경로와 상관없이 .claude-plugin/icon.png
+ * (.jpg · .jpeg = icon.jpg, 그 밖 = icon.<확장자 소문자>). 원본 경로에는 남기지 않는다
+ */
+export function claudeIconPath(source: string): string {
+  const ext = /\.([^./]+)$/.exec(source)?.[1]?.toLowerCase()
+  const name = ext === "jpg" || ext === "jpeg" ? "icon.jpg" : ext === undefined ? "icon.png" : `icon.${ext}`
+  return `./.claude-plugin/${name}`
+}
+
+export const claudeIcon = defineFeature({
+  id: "com.anthropic/icon",
+  scope: "plugin",
+  status: "vendor",
+  source: `${CLAUDE_DOCS}#directory-listing-fields`,
+  declare: relativePath,
+  emit: { "com.anthropic": { plugin: (value) => ({ manifest: { icon: claudeIconPath(value) }, files: { [claudeIconPath(value)]: { copy: value } } }) } },
+})
 export const claudeDocumentationUrl = claudeManifestKey("documentationUrl", httpsUrl, "directory-listing-fields")
 export const claudeSupportUrl = claudeManifestKey("supportUrl", httpsUrl, "directory-listing-fields")
 export const claudePrivacyPolicyUrl = claudeManifestKey("privacyPolicyUrl", httpsUrl, "directory-listing-fields")

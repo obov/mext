@@ -131,7 +131,9 @@ export function claudeTarget(input: TargetInput): TargetBundle {
     else if (!files.has(file) && ![...files.keys()].some((f) => f.startsWith(`${file}/`))) fail(`${where} points to ${path}, which is not in the bundle`)
   }
   const icon = typeof manifest.icon === "string" ? files.get(manifest.icon.slice(2)) : undefined
-  if (icon !== undefined) for (const p of claudeIconProblems(manifest.icon as string, icon)) warn(`com.anthropic/icon: ${p}`)
+  // 경고 = 원본 경로 (사용자가 고칠 파일)
+  const iconSource = (plugin.extensions?.["com.anthropic"] as { icon?: unknown } | undefined)?.icon
+  if (icon !== undefined) for (const p of claudeIconProblems(typeof iconSource === "string" ? iconSource : (manifest.icon as string), icon)) warn(`com.anthropic/icon: ${p}`)
   files.set(CLAUDE_MANIFEST_FILE, json(manifest))
 
   // 고정 URL 원격 서버 (Chat · Cowork · Code 모두 로드). headers · 인증 설정 없음 (설치하는 모든 사람에게 가는 파일)
