@@ -5,7 +5,7 @@ import { CLAUDE_MARKETPLACE_FILE, claudeMarketplaceNameProblem } from "../catalo
 import type { BuildIssue } from "../errors.ts"
 import { collectSkills, SKILLS_DIR, skillsOptionsFor } from "../skills.ts"
 import { pluginPathProblem } from "./agent-plugins.ts"
-import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
+import { addPluginDocFiles, emitPluginFeatures, featureNames, isRecord, passthroughEntries, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
 
 /**
  * claude target (specs/extensions.md §5.2): plugin 설정 · 카탈로그 → Claude plugin 루트 (메모리).
@@ -121,6 +121,18 @@ export function claudeTarget(input: TargetInput): TargetBundle {
   }
 
   for (const p of claudeManifestProblems(manifest)) fail(p)
+  // 통로 키 (specs/extensions.md §3.5): 정식 키 뒤 사전순. 아는 키 = 오류 (덮어쓰지 않는다), 그 외 = 경고하고 그대로
+  const builtin = featureNames(input, "com.anthropic")
+  for (const [key, value] of passthroughEntries(input, plugin, "com.anthropic", "manifestExtra")) {
+    const at = `com.anthropic/manifestExtra: "${key}"`
+    if (COMMON_KEYS.includes(key)) fail(`${at} is a known plugin.json key; use plugin.${key}`)
+    else if (builtin.includes(key) || key in emitted) fail(`${at} is a known plugin.json key; use extensions["com.anthropic"].${key}`)
+    else if (MANIFEST_KEYS.includes(key)) fail(`${at} is a known plugin.json key that mext does not build (specs/extensions.md §5.2)`)
+    else {
+      manifest[key] = value
+      warnings.push({ code: "PLUGIN_PASSTHROUGH", message: `${at} is passed through unchecked (not in the Claude Fields table)` })
+    }
+  }
   for (const message of claudeNameWarnings(plugin.name)) warn(message)
   // 경로 값 = 루트 안 · 묶음에 있는 파일 또는 폴더 (Claude 컴포넌트 경로는 "./styles/" 처럼 폴더도 받는다)
   for (const [where, path] of Object.entries(emitted).flatMap(([key, value]) => pathValues(value, `${CLAUDE_MANIFEST_FILE}: ${key}`))) {

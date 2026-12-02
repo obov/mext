@@ -402,6 +402,49 @@ export const claudeSupportUrl = claudeManifestKey("supportUrl", httpsUrl, "direc
 export const claudePrivacyPolicyUrl = claudeManifestKey("privacyPolicyUrl", httpsUrl, "directory-listing-fields")
 export const claudeTermsOfServiceUrl = claudeManifestKey("termsOfServiceUrl", httpsUrl, "directory-listing-fields")
 
+/** JSON 값이 아닌 곳 (경로 + 이유). 통과 = undefined (specs/extensions.md §3.5 값) */
+export function jsonValueProblem(value: unknown, at = "", seen: Set<object> = new Set()): string | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return undefined
+  if (typeof value === "number") return Number.isFinite(value) ? undefined : `${at || "value"}: not a JSON value (${value})`
+  if (typeof value !== "object") return `${at || "value"}: not a JSON value (${typeof value})`
+  if (seen.has(value)) return `${at || "value"}: not a JSON value (circular reference)`
+  const proto = Object.getPrototypeOf(value) as unknown
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return `${at || "value"}: not a JSON value (${(value as object).constructor?.name ?? "object"})`
+  seen.add(value)
+  const entries: Array<[string, unknown]> = Array.isArray(value) ? value.map((v, i) => [`[${i}]`, v]) : Object.entries(value).map(([k, v]) => [`.${k}`, v])
+  for (const [key, v] of entries) {
+    const problem = jsonValueProblem(v, `${at}${key}`, seen)
+    if (problem !== undefined) return problem
+  }
+  seen.delete(value)
+  return undefined
+}
+
+/** 통로 값 { <키>: <JSON 값> } (specs/extensions.md §3.5). 값은 바꾸지 않는다 */
+const passthrough = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
+  for (const [key, v] of Object.entries(value)) {
+    if (key === "") ctx.addIssue({ code: "custom", message: "keys must be non-empty strings", path: [key] })
+    const problem = jsonValueProblem(v, key)
+    if (problem !== undefined) ctx.addIssue({ code: "custom", message: problem, path: [key] })
+  }
+})
+
+/** 통로 기능: 검사 없이 내보낼 키. emit = 없음 (target 이 정식 키 뒤에 병합한다) */
+function passthroughFeature(ns: "com.anthropic" | "com.openai", key: "manifestExtra" | "interfaceExtra"): Feature<Record<string, unknown>> {
+  return defineFeature({
+    id: `${ns}/${key}`,
+    scope: "plugin",
+    status: "vendor",
+    source: "https://github.com/obov/mext/blob/main/specs/extensions.md#35-문서화-전-키-통로-manifestextra--interfaceextra",
+    declare: passthrough,
+    emit: { [ns]: { plugin: () => ({}) } },
+  })
+}
+
+export const claudeManifestExtra = passthroughFeature("com.anthropic", "manifestExtra")
+export const openAiManifestExtra = passthroughFeature("com.openai", "manifestExtra")
+export const openAiInterfaceExtra = passthroughFeature("com.openai", "interfaceExtra")
+
 /**
  * Anthropic 이 Verified 로 표시한 조직 (specs/extensions.md §3.3 · §5.2 제한 파일). 묶음에 쓰는 것 없음:
  * true = claude target 의 제한 파일 경고를 끈다
@@ -502,6 +545,9 @@ export const BUILTIN_FEATURES: readonly Feature[] = [
   claudeSupportUrl,
   claudeTermsOfServiceUrl,
   claudeVerifiedOrganization,
+  claudeManifestExtra,
+  openAiManifestExtra,
+  openAiInterfaceExtra,
   openAiApps,
   openAiDisplayModes,
   openAiEntrypoints,
