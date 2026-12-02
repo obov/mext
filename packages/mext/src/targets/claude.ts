@@ -123,6 +123,7 @@ export function claudeTarget(input: TargetInput): TargetBundle {
   for (const p of claudeManifestProblems(manifest)) fail(p)
   // 통로 키 (specs/extensions.md §3.5): 정식 키 뒤 사전순. 아는 키 = 오류 (덮어쓰지 않는다), 그 외 = 경고하고 그대로
   const builtin = featureNames(input, "com.anthropic")
+  const passed: string[] = []
   for (const [key, value] of passthroughEntries(input, plugin, "com.anthropic", "manifestExtra")) {
     const at = `com.anthropic/manifestExtra: "${key}"`
     if (COMMON_KEYS.includes(key)) fail(`${at} is a known plugin.json key; use plugin.${key}`)
@@ -130,6 +131,7 @@ export function claudeTarget(input: TargetInput): TargetBundle {
     else if (MANIFEST_KEYS.includes(key)) fail(`${at} is a known plugin.json key that mext does not build (specs/extensions.md §5.2)`)
     else {
       manifest[key] = value
+      passed.push(key)
       warnings.push({ code: "PLUGIN_PASSTHROUGH", message: `${at} is passed through unchecked (not in the Claude Fields table)` })
     }
   }
@@ -192,6 +194,7 @@ export function claudeTarget(input: TargetInput): TargetBundle {
     skills: skills.skills.map((s) => s.name),
     mcp: sorted.has(CLAUDE_MCP_FILE),
     app: false,
+    ...(passed.length > 0 ? { passthrough: passed } : {}),
     issues,
     warnings,
   }
@@ -422,7 +425,7 @@ function bundleServers(bundle: Pick<TargetBundle, "files">): string[] {
 }
 
 /** 수동 체크리스트 (specs/extensions.md §6.1 단계 4): Claude 에서만 확인되는 항목 */
-export function claudeManualItems(bundle: Pick<TargetBundle, "name" | "skills" | "files">, mcpUrl: string | undefined, tools: readonly ClaudeTool[]): string[] {
+export function claudeManualItems(bundle: Pick<TargetBundle, "name" | "skills" | "files"> & Partial<Pick<TargetBundle, "passthrough">>, mcpUrl: string | undefined, tools: readonly ClaudeTool[]): string[] {
   const servers = bundleServers(bundle).map((s) => s.split(" ")[0]!)
   const items = [
     `Claude Code: claude --plugin-dir <bundle> loads ${bundle.skills.length > 0 ? bundle.skills.map((s) => `/${bundle.name}:${s}`).join(" · ") : "the plugin"}${servers.length > 0 ? ` and /mcp shows ${servers.map((s) => `plugin:${bundle.name}:${s}`).join(" · ")} connected` : ""}`,
@@ -430,6 +433,7 @@ export function claudeManualItems(bundle: Pick<TargetBundle, "name" | "skills" |
   ]
   if (servers.length > 0) items.push("Chat and Cowork: connect the bundled server on the plugin's Connectors tab (sign-in if the server asks)")
   if (mcpUrl !== undefined && new URL(mcpUrl).protocol === "http:") items.push(`${CLAUDE_MCP_FILE}: ${mcpUrl} is loopback: Chat and Cowork need the public https URL`)
+  if ((bundle.passthrough?.length ?? 0) > 0) items.push(`claude plugin validate reports Unrecognized field for passthrough keys (${bundle.passthrough!.join(", ")}): expected`)
   if (bundle.files.has(CLAUDE_MARKETPLACE_FILE)) items.push("Marketplace: claude plugin marketplace add <repository or folder> lists the plugin (Chat: Add marketplace takes a Git repository URL)")
   for (const tool of tools) {
     // 모델이 부르는 화면 도구만 (app 전용 = 화면 안에서 부른다)

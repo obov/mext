@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { brandImageProblems } from "../brand-images.ts"
-import { appIdFormatMessage, OPENAI_APP_FILE, OPENAI_APP_ID, OPENAI_INTERFACE_PATHS } from "../catalog.ts"
+import { appIdFormatMessage, OPENAI_APP_FILE, OPENAI_APP_ID, OPENAI_INTERFACE_KEYS, OPENAI_INTERFACE_PATHS } from "../catalog.ts"
 import type { BuildIssue } from "../errors.ts"
 import type { PluginConfig } from "../plugin.ts"
 import { registryLabelFindings } from "../entrypoint-labels.ts"
 import { collectSkills, SKILLS_DIR, skillsOptionsFor } from "../skills.ts"
 import { ARCHIVE_MAX_BYTES, archiveProblems, zipArchive } from "../zip.ts"
 import { MCP_CONFIG_FILE, MCP_SCHEMA, mcpConfigProblems, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA, pluginManifestProblems, pluginPathProblem } from "./agent-plugins.ts"
-import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
+import { addPluginDocFiles, emitPluginFeatures, featureNames, isRecord, json, passthroughEntries, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
 
 /**
  * openai target (specs/extensions.md §5): plugin 설정 · 카탈로그 → Agent Plugins 포터블 plugin 루트 (메모리).
@@ -44,6 +44,33 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     fail,
     warnings,
   })
+
+  // 통로 키 (specs/extensions.md §3.5): extensions["com.openai"] · interface 의 정식 키 뒤 사전순. 아는 키 = 오류
+  const builtin = featureNames(input, "com.openai")
+  const extraTop = passthroughEntries(input, plugin, "com.openai", "manifestExtra")
+  const extraInterface = passthroughEntries(input, plugin, "com.openai", "interfaceExtra")
+  if (extraTop.length > 0 || extraInterface.length > 0) {
+    const into = (extensions["com.openai"] ??= {})
+    const emittedKeys = Object.keys(into)
+    for (const [key, value] of extraTop) {
+      const at = `com.openai/manifestExtra: "${key}"`
+      if (builtin.includes(key) || emittedKeys.includes(key)) fail(`${at} is a known com.openai key; use extensions["com.openai"].${key}`)
+      else {
+        into[key] = value
+        warnings.push({ code: "PLUGIN_PASSTHROUGH", message: `${at} is passed through unchecked (not a known com.openai key)` })
+      }
+    }
+    const iface: Record<string, unknown> = isRecord(into.interface) ? { ...into.interface } : {}
+    for (const [key, value] of extraInterface) {
+      const at = `com.openai/interfaceExtra: "${key}"`
+      if (OPENAI_INTERFACE_KEYS.includes(key) || key in iface) fail(`${at} is a known interface key; use extensions["com.openai"].interface.${key}`)
+      else {
+        iface[key] = value
+        warnings.push({ code: "PLUGIN_PASSTHROUGH", message: `${at} is passed through unchecked (not a known interface key)` })
+      }
+    }
+    if (Object.keys(iface).length > 0) into.interface = iface
+  }
 
   const openai = extensions["com.openai"]
   if (bundle === "local" && isRecord(openai?.interface) && typeof openai.interface.displayName === "string") {

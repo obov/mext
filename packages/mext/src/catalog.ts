@@ -46,12 +46,7 @@ const relativePath = z
 /** extensions["com.openai"].interface 의 경로 필드 (plugin 루트로 복사) */
 export const OPENAI_INTERFACE_PATHS = ["composerIcon", "composerIconDark", "logo", "logoDark"] as const
 
-export const openAiInterface = defineFeature({
-  id: "com.openai/interface",
-  scope: "plugin",
-  status: "vendor",
-  source: "https://developers.openai.com/plugins/build/plugins#add-openai-specific-metadata",
-  declare: z.strictObject({
+const openAiInterfaceSchema = z.strictObject({
     displayName: text.optional(),
     shortDescription: text.optional(),
     longDescription: text.optional(),
@@ -69,7 +64,17 @@ export const openAiInterface = defineFeature({
     logoDark: relativePath.optional(),
     capabilities: z.array(text).optional(),
     defaultPrompt: z.union([text, z.array(text)]).optional(),
-  }),
+})
+
+/** com.openai/interface 의 키 (닫힌 목록. 통로 interfaceExtra 의 충돌 판정, specs/extensions.md §3.5) */
+export const OPENAI_INTERFACE_KEYS: readonly string[] = Object.keys(openAiInterfaceSchema.shape)
+
+export const openAiInterface = defineFeature({
+  id: "com.openai/interface",
+  scope: "plugin",
+  status: "vendor",
+  source: "https://developers.openai.com/plugins/build/plugins#add-openai-specific-metadata",
+  declare: openAiInterfaceSchema,
   emit: {
     "com.openai": {
       // 경로 필드 = 프로젝트 루트의 같은 경로를 plugin 루트로 복사 (존재 · 루트 안 검사 = target)

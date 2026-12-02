@@ -56,6 +56,8 @@ export interface TargetBundle {
   /** plugin 루트 기준 posix 경로 → 내용 (경로 정렬) */
   files: ReadonlyMap<string, Uint8Array>
   skills: string[]
+  /** 검사 없이 내보낸 통로 키 (specs/extensions.md §3.5, claude = plugin.json 최상위). 없음 = undefined */
+  passthrough?: string[]
   mcp: boolean
   app: boolean
   /** --archive: plugin 루트 = ZIP 루트 */

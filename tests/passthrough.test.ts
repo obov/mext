@@ -1,16 +1,19 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { claudeTarget, featureCatalog, loadConfig, type PluginConfig } from "@obov/mext"
+import { Readable } from "node:stream"
+import { claudeTarget, featureCatalog, loadConfig, openAiTarget, runCli, type CliIo, type PluginConfig } from "@obov/mext"
 
 // 문서화 전 키 통로 (specs/extensions.md §3.5): com.anthropic/manifestExtra · com.openai/manifestExtra · interfaceExtra
 
+const root = join(import.meta.dirname, "..")
 let tmp: string
 before(() => {
   tmp = mkdtempSync(join(tmpdir(), "mext-passthrough-"))
+  symlinkSync(join(root, "node_modules"), join(tmp, "node_modules"), "dir")
 })
 after(() => rmSync(tmp, { recursive: true, force: true }))
 
@@ -93,5 +96,63 @@ describe("com.anthropic/manifestExtra", () => {
     assert.equal(v.status, 0, v.stdout + v.stderr)
     const report = JSON.parse(v.stdout) as { manifest?: { errors?: unknown[] } }
     assert.deepEqual(report.manifest?.errors ?? [], [])
+  })
+})
+
+describe("com.openai/manifestExtra · interfaceExtra", () => {
+  const LOGO = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>\n'
+  const plugin = (openai: Record<string, unknown>): PluginConfig => ({ ...BASE, extensions: { "com.openai": openai } })
+
+  test("extensions[\"com.openai\"] · interface 의 정식 키 뒤 사전순 (Agent Plugins 최상위 아님). 모든 묶음. 키마다 경고", () => {
+    const dir = writeProject("openai", { "skills/a/SKILL.md": SKILL, "logo.svg": LOGO })
+    const openai = { interface: { displayName: "P", logo: "./logo.svg", composerIcon: "./logo.svg" }, manifestExtra: { "x-zeta": [1], "x-alpha": { a: { b: null } } }, interfaceExtra: { "x-badge": "beta", "x-a": 1 } }
+    for (const bundle of [undefined, "upload", "local", "portal"] as const) {
+      const built = openAiTarget({ cwd: dir, plugin: { ...plugin(openai), ...(bundle === "local" ? { mcp: { url: "https://x.example.com/mcp" } } : {}) }, catalog, ...(bundle ? { bundle } : {}) })
+      const manifest = JSON.parse(text(built.files.get("plugin.json"))) as Record<string, unknown> & { extensions: { "com.openai": Record<string, unknown> & { interface: Record<string, unknown> } } }
+      assert.deepEqual(Object.keys(manifest).filter((k) => k.startsWith("x-")), [], String(bundle))
+      assert.deepEqual(Object.keys(manifest.extensions["com.openai"]), ["interface", "x-alpha", "x-zeta"], String(bundle))
+      assert.deepEqual(Object.keys(manifest.extensions["com.openai"].interface), ["displayName", "composerIcon", "logo", "x-a", "x-badge"], String(bundle))
+      assert.deepEqual(manifest.extensions["com.openai"]["x-alpha"], { a: { b: null } })
+      assert.ok(!built.issues.some((i) => i.message.includes("passthrough") || i.message.includes("x-")), JSON.stringify(built.issues))
+      assert.deepEqual(passthrough(built), [
+        'com.openai/manifestExtra: "x-alpha" is passed through unchecked (not a known com.openai key)',
+        'com.openai/manifestExtra: "x-zeta" is passed through unchecked (not a known com.openai key)',
+        'com.openai/interfaceExtra: "x-a" is passed through unchecked (not a known interface key)',
+        'com.openai/interfaceExtra: "x-badge" is passed through unchecked (not a known interface key)',
+      ])
+    }
+    // interface 선언 없음 = 통로 키만으로 interface
+    const only = openAiTarget({ cwd: dir, plugin: plugin({ interfaceExtra: { "x-badge": "beta" } }), catalog })
+    assert.deepEqual((JSON.parse(text(only.files.get("plugin.json"))) as { extensions: Record<string, unknown> }).extensions, { "com.openai": { interface: { "x-badge": "beta" } } })
+  })
+
+  test("아는 키 = INVALID_PLUGIN: 내장 com.openai 기능 · interface 키", () => {
+    const dir = writeProject("openai-conflict", { "skills/a/SKILL.md": SKILL })
+    const built = openAiTarget({ cwd: dir, plugin: plugin({ interface: { displayName: "P" }, manifestExtra: { apps: {}, interface: {} }, interfaceExtra: { category: "x", displayName: "Q" } }), catalog })
+    assert.deepEqual(built.issues.map((i) => [i.code, i.message]), [
+      ["INVALID_PLUGIN", 'com.openai/manifestExtra: "apps" is a known com.openai key; use extensions["com.openai"].apps'],
+      ["INVALID_PLUGIN", 'com.openai/manifestExtra: "interface" is a known com.openai key; use extensions["com.openai"].interface'],
+      ["INVALID_PLUGIN", 'com.openai/interfaceExtra: "category" is a known interface key; use extensions["com.openai"].interface.category'],
+      ["INVALID_PLUGIN", 'com.openai/interfaceExtra: "displayName" is a known interface key; use extensions["com.openai"].interface.displayName'],
+    ])
+  })
+})
+
+describe("mext test: 통로 = info · claude 체크리스트", () => {
+  test("단계 1 = info (warn 아님), claude 수동 체크리스트에 Unrecognized field 안내", async () => {
+    const dir = writeProject("cli", {
+      "package.json": '{"type":"module"}',
+      "skills/a/SKILL.md": SKILL,
+      "mext.config.ts": `export default { plugin: { name: "p", version: "1.0.0", author: { name: "A" }, extensions: { "com.anthropic": { manifestExtra: { "x-test": { a: 1 } } }, "com.openai": { interfaceExtra: { "x-badge": "beta" } } } } }\n`,
+    })
+    let stdout = ""
+    const io: Partial<CliIo> = { cwd: dir, isTTY: false, env: {}, stdin: Readable.from([]), stdout: { write: (s: string) => (stdout += s) }, stderr: { write: () => true } }
+    const code = await runCli(["test", "--target", "all", "--json", "--no-claude", "--no-codex"], io)
+    assert.equal(code, 0, stdout)
+    const report = JSON.parse(stdout) as { steps: { target: string; name: string; items: { status: string; message: string }[] }[] }
+    const items = (target: string, name: string) => report.steps.find((s) => s.target === target && s.name === name)!.items
+    assert.deepEqual(items("claude", "artifacts").filter((i) => i.message.startsWith("PLUGIN_PASSTHROUGH")).map((i) => i.status), ["info"])
+    assert.deepEqual(items("openai", "artifacts").filter((i) => i.message.startsWith("PLUGIN_PASSTHROUGH")).map((i) => i.status), ["info"])
+    assert.ok(items("claude", "manual").some((i) => i.message === "claude plugin validate reports Unrecognized field for passthrough keys (x-test): expected"))
   })
 })

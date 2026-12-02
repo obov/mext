@@ -250,7 +250,8 @@ async function artifactStep(
   }
   const bundle = generate({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, ...(registry ? { registry } : {}), serverIcons: config.mcp?.icons, skills: config.skills })
   for (const issue of bundle.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.message}` })
-  for (const warning of bundle.warnings) items.push({ status: "warn", message: `${warning.code}: ${warning.message}` })
+  // 통로 키 = 사용자가 고른 출력이라 info (specs/extensions.md §3.5)
+  for (const warning of bundle.warnings) items.push({ status: warning.code === "PLUGIN_PASSTHROUGH" ? "info" : "warn", message: `${warning.code}: ${warning.message}` })
   if (bundle.issues.length > 0) return { step: { name: "artifacts", status: "fail", items } }
   const files = [...bundle.files.keys()]
   items.unshift({ status: "pass", message: `${bundle.name}${bundle.version !== undefined ? `@${bundle.version}` : ""}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.join(" · ")})` })
