@@ -1,0 +1,41 @@
+# 12-skills-plugin
+
+MCP 명령어 없이 Agent Skill 하나를 ChatGPT · Claude plugin 으로 배포한다. `commands/` 가 없는 plugin 전용 프로젝트
+(사양: [specs/extensions.md §5.3](../../specs/extensions.md) · 제외 규칙 §5.1 · §2.5).
+
+```text
+mext.config.ts                     plugin 설정 + skills.exclude
+skills/release-notes/SKILL.md      Skill (본문이 references/style.md 를 가리킨다)
+skills/release-notes/references/   묶음에 들어간다
+skills/release-notes/evals/        기본 제외 (Skill 루트 evals/)
+skills/release-notes/docs/         skills.exclude "*/docs/"
+skills/release-notes/.gitignore    기본 제외 (점 파일)
+assets/notes.svg                   ChatGPT 목록 · 입력창 아이콘
+```
+
+## 빌드
+
+```bash
+npm run build          # mext build --target all
+# Plugin (openai): .mext/targets/openai/ (release-notes@0.1.0, 1 skill)
+# Plugin (claude): .mext/targets/claude/ (release-notes@0.1.0, 1 skill, marketplace.json)
+# Try: claude --plugin-dir .mext/targets/claude · claude plugin validate … · claude plugin marketplace add ./.mext/targets/claude
+
+npm run build:upload   # mext build --target openai --bundle upload --archive → .mext/targets/openai-upload.zip
+```
+
+`.mext/` 에는 `targets/` 만 생긴다 (manifest.json · server.js · handler.js 없음). rolldown 을 쓰지 않고, dependencies 경고도 없다.
+SKILL.md 가 가리키는 파일을 제외하면 경고한다 (`SKILL_EXCLUDED_REF`). 예: `skills.exclude` 에 `"references/"` 를 넣으면
+`warning: skills/release-notes/SKILL.md: references/style.md is excluded from the bundle ("references/")`.
+
+## 확인
+
+```bash
+npm run test:plugin -- --no-codex   # mext test --target all: 묶음 검사 · claude plugin validate (PATH 에 있으면) · 수동 체크리스트
+                                    # 서버 점검 · 모의 호스트 = skip (plugin-only project)
+claude --plugin-dir .mext/targets/claude     # /release-notes:release-notes
+```
+
+ChatGPT: Plugins > Upload plugin 에 `.mext/targets/openai-upload.zip`. Claude Chat: Customize > Plugins > Upload plugin (`.mext/targets/claude` 폴더 zip).
+
+`mext dev` · `mext serve` = 실행할 서버가 없어 exit 1 (안내 출력). `mext start` = `.mext/manifest.json` 이 없어 "mext build 먼저" 오류.

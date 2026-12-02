@@ -238,3 +238,27 @@ describe("mext test --target: plugin 전용 프로젝트", () => {
     }
   })
 })
+
+describe("examples/12-skills-plugin", () => {
+  test("mext build --target all = 경고 없음 · 묶음 = SKILL.md · references/ (evals/ · docs/ · .gitignore 없음). claude 가 있으면 validate 통과", async () => {
+    const dir = join(tmp, "example-12")
+    cpSync(join(root, "examples/12-skills-plugin"), dir, { recursive: true, filter: (src) => !src.includes(`${sep}.mext`) })
+    const r = await mext(dir, ["build", "--target", "all"])
+    assert.equal(r.code, 0, r.stderr)
+    assert.equal(r.stderr, "")
+    const skill = ["skills/release-notes/SKILL.md", "skills/release-notes/references/style.md"]
+    assert.deepEqual(listFiles(join(dir, ".mext")), [
+      "targets/claude/.claude-plugin/marketplace.json",
+      "targets/claude/.claude-plugin/plugin.json",
+      ...skill.map((f) => `targets/claude/${f}`),
+      "targets/openai/assets/notes.svg",
+      "targets/openai/plugin.json",
+      ...skill.map((f) => `targets/openai/${f}`),
+    ])
+    if (!hasClaude) return
+    for (const file of [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
+      const v = spawnSync("claude", ["plugin", "validate", join(dir, ".mext/targets/claude", file)], { encoding: "utf8", timeout: 60_000 })
+      assert.equal(v.status, 0, v.stdout + v.stderr)
+    }
+  })
+})

@@ -6,7 +6,26 @@
 
 ## 미릴리스
 
-없음.
+### 추가
+
+```text
+plugin 전용 프로젝트   commands/ 없이 skills/ 와 plugin 설정만 있는 프로젝트 (specs/extensions.md §5.3).
+                      mext build --target = .mext/targets/** 만 (서버 산출물 · rolldown · dependencies 경고 · 명령어 표 · Start 안내 없음).
+                      --target 없음 = 사용법 오류 (exit 2). mext dev · serve = exit 1 + 안내. API = buildPlugin() (PluginBuildResult)
+mext test --target     plugin 전용 프로젝트 + --url · MEXT_URL 없음 = 서버 점검 · 모의 호스트 skip ("plugin-only project"), url · profile 없음
+skills.exclude         mext.config.ts skills: { exclude: [패턴] } (skills/ 기준, gitignore 부분 집합: * · ** · ? · 끝 / = 폴더). §2.5
+SKILL_EXCLUDED_REF     SKILL.md 본문의 상대 링크 · 인라인 코드 경로가 묶음에서 빠진 파일 · 폴더를 가리키면 빌드 경고
+예제                  examples/12-skills-plugin (Skill 하나를 ChatGPT · Claude plugin 으로)
+```
+
+### 바뀜
+
+```text
+Skill 기본 제외        skills/<이름>/ 아래 점 파일 · 폴더 (.gitignore · .DS_Store · .env …) · node_modules/ · __pycache__/ · *.pyc ·
+                      Skill 루트 evals/ 가 묶음 · 업로드 ZIP 에서 빠진다 (이전 = 전부 복사). 그 외 파일만 있던 묶음 = 바이트 단위로 같다.
+                      제외된 폴더는 읽지 않는다 (그 아래 심볼릭 링크 = 오류 아님)
+mext build 출력        명령어 0개 = 명령어 표 없음 (머리줄만 남던 표)
+```
 
 ## 0.9.0 ~ 0.11.0 — 2026-12-01 ~ 2026-12-02
 
