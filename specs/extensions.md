@@ -606,12 +606,20 @@ portal            ChatGPT 공개 디렉터리 제출 (OpenAI 개발자 포털, S
                   .app.json 없음 · mcp.json 없음 (app_configuration_excluded · mcp_configuration_excluded). apps · plugin.mcp 선언 =
                   묶지 않고 경고 PLUGIN_TARGET ("… excluded from a Skills only submission"). With MCP 제출 = §9 후속
                   --archive = .mext/targets/openai-portal.zip (upload 와 같은 ZIP 형식 · 업로드 규칙 F3)
-                  제출 규칙 (P1) = 아래. 위반 = INVALID_PLUGIN. build 출력 둘째 줄 "Submit: https://platform.openai.com/plugins > Upload new or existing plugin
-                  (requires individual or business verification)" (--archive 없음 = 끝에 " · zip the folder, or build with --archive")
-                  제출 흐름 (developers.openai.com plugins/deploy/submission, 2026-12-02 확인) = 포털 → Upload new or existing plugin →
-                  Developer identity (개인 · 사업자 인증 필수, 인증 전 진행 불가: 실측 "Identity in review") → ZIP 업로드 → 초안
-                  "Metadata & Skills" · "MCPs" 탭 자동 검사 → Submit for review. "Skills only" = 문서 (plugins/deploy/desktop-only) 의
-                  선택지 이름이고 포털 화면 확인 전 (§9 제출 결과 실측)
+                  제출 규칙 (P1) = 아래. 위반 = INVALID_PLUGIN. build 출력 둘째 줄 "Submit: https://platform.openai.com/plugins > Upload new or
+                  existing plugin > Submit for review (requires individual or business verification; a draft takes a new ZIP with Upload new
+                  version)" (--archive 없음 = 끝에 " · zip the folder, or build with --archive")
+                  제출 흐름 (developers.openai.com plugins/deploy/submission, 2026-12-02 확인 + 같은 날 실측) = 포털 → Upload new or existing
+                  plugin → Developer identity (개인 · 사업자 인증 필수, 인증 전 진행 불가: 실측 "Identity in review") → ZIP 업로드 → 초안
+                  (Review status "Needs attention" · Publication "Not published", 탭 "Metadata & Skills" · "MCPs" 자동 검사 Findings) →
+                  고친 ZIP = "Upload new version" (문서 이름 "Upload plugin to fix issues") → "Submit for review"
+스킬만 제출 중단  실측 (2026-12-02, korean-writing-editor 1.0.3 초안 Findings, blocking): "We are not accepting more skills-only submissions
+                  at this time." 문서 (submission · submission-errors) 에는 없다. --bundle portal 빌드마다 경고 PLUGIN_TARGET:
+                  "portal: OpenAI is not accepting skills-only submissions (observed 2026-12-02); use --bundle upload for personal or
+                  workspace install (ChatGPT > Plugins > Upload plugin)". 오류가 아니다 (재개 시점 모름). 끄는 방법 없음:
+                  재개가 실측되면 경고를 지운다 (§9 스킬만 제출 재개)
+카테고리 확인     실측 (같은 초안, info): "We couldn't confirm the selected category. Review the category and make sure the listing clearly
+                  explains the plugin's main purpose." 포털의 내용 판단이라 mext 는 검사하지 않는다 (longDescription 이 주 목적을 설명하게)
 local             개인 marketplace (ChatGPT Desktop 로컬 설치) 시험용. .mext/targets/openai-local/
                   mcp.json 있음 (plugin.mcp 필수, 없음 = INVALID_PLUGIN) · .app.json 없음 (apps 선언 무시)
                   이름 = <plugin.name>-local (업로드한 같은 이름 plugin 과 설치 · 캐시 · 설정 키가 겹치지 않게), interface.displayName = "<값> (local)"
@@ -628,7 +636,11 @@ local             개인 marketplace (ChatGPT Desktop 로컬 설치) 시험용. 
                   interface.displayName 30자 · shortDescription 30자 (둘 다 필수) · longDescription 필수 · 4000자 · category 필수 ·
                   logo · composerIcon 필수 (plugin_logo_path_missing · plugin_composer_icon_path_missing) · developerName 80자
                   (없어도 됨: 포털이 인증된 개발자 이름으로 바꾼다, developer_name_defaulted) · capabilities 20개 · 각 120자 ·
-                  defaultPrompt 3개 · 각 128자 · 서로 다름 · @ 언급 없음 (plugin_default_prompt_mention · _duplicate) · URL 필드 1024자
+                  defaultPrompt 3개 · 각 128자 · 서로 다름 · @ 언급 없음 (plugin_default_prompt_mention · _duplicate) · URL 필드 1024자 ·
+                  interface.termsOfServiceURL 필수 (실측: 초안 Findings blocking "Terms of service URL is required.", 2026-12-02.
+                  문서 submission-errors 는 URL 을 "Required for remote MCP submissions; optional for ZIP uploads, for skills-only plugins"
+                  라 적지만 포털이 막았다 → 실측을 따른다. 메시지 "interface.termsOfServiceURL is required (the portal blocks without it)")
+                  privacyPolicyURL · websiteURL · supportURL = 필수 아님 (문서 = skills-only 선택, 실측에서 막히지 않음. 막히면 더한다)
                   글자 수 = 유니코드 코드 포인트. 문자 종류 (character_unsupported) = 검사하지 않는다 (규칙 원문 없음)
                   기본 묶음 · upload = 지금처럼 길이를 검사하지 않는다 (§3.3 "길이 한도")
 ZIP 형식          항목 = 파일만 (경로 순), deflate (작아질 때) · 아니면 저장, 시각 1980-01-01 고정, UTF-8 이름. 같은 입력 = 같은 바이트
@@ -774,6 +786,8 @@ marketplace.json  name · 예약 이름 (§3.3) · owner.name · plugins[0] = { 
 제출 브랜치       Claude 디렉터리 제출 = 저장소 + Branch. 기본 브랜치가 개발 프로젝트 (루트에 .claude-plugin/plugin.json 없음) 면
                   묶음만 커밋한 브랜치 (예 dist = .mext/targets/claude 내용) 를 지정한다. 포털 "Auto-publish passing versions" =
                   추적 브랜치에 새 커밋이 생겨 검사를 통과하면 자동 공개
+                  제출 시 "The connected GitHub account can't push to this repository" = 저장소 admin 이어도 claude.ai 의 저장소 접근 확인
+                  (실측: desktop app 에서 저장소 검증 후 해소, 2026-12-02) 이 필요하다. mext 범위 밖 (기록만)
 claude CLI        mext build 는 실행하지 않는다. mext test --target claude 단계 3 (§6.1) · 저장소 시험 (tests/target-claude.test.ts) =
                   PATH 에 claude 가 있으면 생성 묶음에 claude plugin validate (plugin.json · marketplace.json) 실행, 없으면 skip
 ```
@@ -808,7 +822,8 @@ mext test         단계 1 (산출물) · codex · claude validate · 수동 체
                   (mext dev 잠금을 찾지 않는다 · 대상 없음 사용법 오류 없음). 보고서 url · profile = 없음 (사람용 "-")
                   openai 수동 체크리스트 = apps · plugin.mcp 가 없으면 연결 항목 대신 "ChatGPT: upload the plugin (Plugins > Upload plugin);
                   the skills answer in a chat" + "ChatGPT public directory: https://platform.openai.com/plugins > Upload new or existing plugin
-                  (mext build --target openai --bundle portal --archive; requires individual or business verification)"
+                  (mext build --target openai --bundle portal --archive; requires individual or business verification). OpenAI is not accepting
+                  skills-only submissions (observed 2026-12-02)" (§5 스킬만 제출 중단)
 그 외 명령        mext run · types · openapi · inspect 등 = 지금과 같다 (명령어가 필요한 명령)
 ```
 
@@ -974,8 +989,10 @@ hooks                  com.openai plugin 기능. hooks 플러그인은 공개 �
 classification         Claude 디렉터리 plugin.json classification 정식 지원 (지금 = §3.5 통로). 포털이 제출 뒤 자동으로 채운 값의 형식을
                        실측한 뒤 com.anthropic 기능으로
 통로 범위 확장         marketplace.json · .mcp.json · 도구 _meta 의 문서화 전 키 통로 (지금 = plugin.json · interface 만, §3.5). 쓰임새가 생기면
-제출 결과 실측         ChatGPT 포털 Metadata & Skills · MCPs 탭 검사 결과와 "Skills only" 선택지 (개발자 인증 후). Claude 디렉터리
-                       제한 파일 허용 목록 원문 (나오면 §5.2 를 사본으로)
+제출 결과 실측         Claude 디렉터리 제한 파일 허용 목록 원문 (나오면 §5.2 를 사본으로). ChatGPT 포털 privacyPolicyURL 등 다른 URL 이
+                       skills-only 에서 막히는지 (막히면 P1 에 더한다)
+스킬만 제출 재개       OpenAI 가 skills-only 공개 제출을 다시 받는지 실측 (2026-12-02 = 중단). 재개되면 --bundle portal 경고 (§5 스킬만 제출 중단)
+                       를 지운다
 skills.include         기본 제외 (§5.1) 를 되돌리는 패턴 (점 파일이 필요한 Skill). 쓰임새가 생기면
 제외 참조 확장         펜스 코드 블록 안 경로 · SKILL.md 외 Markdown 의 참조 검사 (§5.1). 오탐이 많아 지금은 하지 않는다
 plugin.mcp.headers     mcp.json 서버 headers (Codex 가 받는 키). 정적 값이 모든 설치자에게 가므로 비밀 값 금지 규칙과 함께
