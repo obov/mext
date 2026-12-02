@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0](https://github.com/obov/mext/compare/v0.14.0...v0.15.0) (2026-12-02)
+
+
+### Features
+
+* **extensions:** ChatGPT 포털 실측 반영 (이용약관 URL 필수 · 스킬만 제출 중단 경고) ([ac66c76](https://github.com/obov/mext/commit/ac66c7642b280368c7e06e6fa5a6c6d7160e5054))
+* **extensions:** portal 이용약관 URL 필수 · 스킬만 제출 중단 경고 · 제출 흐름 문구 ([3522225](https://github.com/obov/mext/commit/3522225c1ed53a48fff750e50388421f57354ac2))
+
 ## [0.14.0](https://github.com/obov/mext/compare/v0.13.0...v0.14.0) (2026-12-02)
 
 
