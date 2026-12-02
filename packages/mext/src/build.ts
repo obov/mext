@@ -83,6 +83,7 @@ export interface BuildWarning {
    * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9).
    * EXTENSION_ALIAS = 확장 기능의 deprecated 별칭 선언 (specs/extensions.md §2.1).
    * PLUGIN_TARGET · SKILL_FORMAT · SKILL_COMMAND_REF · SKILL_EXCLUDED_REF = --target 묶음 (specs/extensions.md §5 · §5.1).
+   * PLUGIN_PASSTHROUGH = 검사 없이 내보낸 통로 키 (specs/extensions.md §3.5).
    * ENTRYPOINT_LABEL = entrypoint 명령어의 title · icons 누락 · 형식 (target 없는 빌드, --target openai = 오류. specs/extensions.md §3.3)
    */
   code:
@@ -94,6 +95,7 @@ export interface BuildWarning {
     | "UI_EXTERNAL_URL"
     | "EXTENSION_ALIAS"
     | "PLUGIN_TARGET"
+    | "PLUGIN_PASSTHROUGH"
     | "ENTRYPOINT_LABEL"
     | "SKILL_FORMAT"
     | "SKILL_COMMAND_REF"

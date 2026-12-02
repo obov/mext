@@ -32,8 +32,11 @@ export class TargetUsageError extends Error {
 }
 
 export interface TargetWarning {
-  /** PLUGIN_TARGET = 기능 emit 경고 (예 apps id 접두). SKILL_* = specs/extensions.md §5.1 */
-  code: "PLUGIN_TARGET" | SkillWarning["code"]
+  /**
+   * PLUGIN_TARGET = 기능 emit 경고 (예 apps id 접두). PLUGIN_PASSTHROUGH = 검사 없이 내보낸 통로 키 (specs/extensions.md §3.5).
+   * SKILL_* = specs/extensions.md §5.1
+   */
+  code: "PLUGIN_TARGET" | "PLUGIN_PASSTHROUGH" | SkillWarning["code"]
   message: string
 }
 
@@ -53,6 +56,8 @@ export interface TargetBundle {
   /** plugin 루트 기준 posix 경로 → 내용 (경로 정렬) */
   files: ReadonlyMap<string, Uint8Array>
   skills: string[]
+  /** 검사 없이 내보낸 통로 키 (specs/extensions.md §3.5, claude = plugin.json 최상위). 없음 = undefined */
+  passthrough?: string[]
   mcp: boolean
   app: boolean
   /** --archive: plugin 루트 = ZIP 루트 */
@@ -154,6 +159,18 @@ export function emitPluginFeatures(input: TargetInput, plugin: PluginConfig, tar
       for (const message of emitted.warnings ?? []) sink.warnings.push({ code: "PLUGIN_TARGET", message: `${id}: ${message}` })
     }
   }
+}
+
+/** 통로 키 (specs/extensions.md §3.5): 선언 값의 [키, 값] 사전순 (UTF-16 코드 단위). 없음 · 빈 객체 = [] */
+export function passthroughEntries(input: TargetInput, plugin: PluginConfig, ns: string, key: string): Array<[string, unknown]> {
+  const value = pluginExtensionValues(plugin, input.catalog)[ns]?.[key]
+  if (!isRecord(value)) return []
+  return Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
+/** 카탈로그의 그 namespace 기능 이름 (id 의 / 뒤) */
+export function featureNames(input: TargetInput, ns: string): string[] {
+  return [...input.catalog.keys()].filter((id) => id.startsWith(`${ns}/`)).map((id) => id.slice(ns.length + 1))
 }
 
 /** plugin.readme · licenseFile → plugin 루트 파일 이름 (specs/extensions.md §2.2) */
