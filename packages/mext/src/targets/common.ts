@@ -5,7 +5,7 @@ import type { Feature } from "../features.ts"
 import type { Icon } from "../icons.ts"
 import { pluginExtensionValues, type PluginConfig } from "../plugin.ts"
 import type { Registry } from "../registry.ts"
-import type { SkillWarning } from "../skills.ts"
+import type { SkillsConfig, SkillWarning } from "../skills.ts"
 import { pluginPathProblem } from "./agent-plugins.ts"
 
 /**
@@ -76,6 +76,8 @@ export interface TargetInput {
   bundle?: BundleKind | undefined
   /** ZIP 도 만든다 (bundle upload 만) */
   archive?: boolean | undefined
+  /** mext.config.ts skills (제외 패턴, specs/extensions.md §2.5) */
+  skills?: SkillsConfig | undefined
 }
 
 /** target 이름 확인 (all = all 허용 시). 모르는 이름 · plugin 없음 = TargetUsageError */

@@ -1,0 +1,5 @@
+{
+  "cases": [
+    { "input": "feat: CSV export\nfix: digest time zone\nci: cache npm", "expect": ["Added", "Fixed"], "notExpect": ["cache npm"] }
+  ]
+}

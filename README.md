@@ -193,6 +193,15 @@ mext test --target claude   산출물 (메모리) · 서버 점검 (Claude 디�
 mext build --target all      openai + claude 를 한 번에. mext test --target all = openai 단계 + claude 단계 한 보고서 (제목 [target], --baseline 키 target/name)
 ```
 
+Skill 만 배포하는 프로젝트는 `commands/` 없이 `skills/` 와 `plugin` 설정만 둔다 (plugin 전용, [specs/extensions.md §5.3](specs/extensions.md) · 예제 [12-skills-plugin](examples/12-skills-plugin/README.md)).
+
+```text
+mext build --target all      .mext/targets/ 만 (서버 산출물 · rolldown · dependencies 경고 없음). --target 없음 = 사용법 오류
+mext test --target all       서버 점검 · 모의 호스트 = skip (--url 을 주면 그 서버를 점검). mext dev · serve = exit 1 (서버 없음)
+묶음에서 빠지는 파일         기본 = 점 파일 · node_modules/ · __pycache__/ · *.pyc · Skill 루트 evals/. 더하기 = mext.config.ts skills: { exclude: ["*/docs/", "tests/"] }
+                             SKILL.md 가 가리키는 파일 (링크 · `경로`) 이 빠지면 경고 SKILL_EXCLUDED_REF
+```
+
 ## 고객 CLI
 
 `mext.config.ts` 에 `cli` 를 두면 `mext build` 가 `.mext/cli/` (의존성 없는 npm 패키지, 실행 파일 하나) 를 만든다. 핸들러 · 서버 코드 없음, 원격 실행만.
@@ -414,6 +423,7 @@ examples/08-actions        호출자 (ctx.caller) · expose · authorize · 승�
 examples/09-http-api       HTTP API: 쿠키 세션 · 버전 2개 · 변환 파일 · OpenAPI · 타입 client HTTP 모드 · @obov/mext/action 웹 앱 한 장
 examples/10-apps           MCP Apps: 화면 명령어 (ui) · 화면 전용 명령어 (authorize) · 도메인 상태 승인 · 공식 Inspector --app-info
 examples/11-todo-app       MCP Apps 호스트 실측: 할 일 화면 · 화면 전용 명령어 · needsApproval 경로 · 감사 · 요청 기록 프록시
+examples/12-skills-plugin  plugin 전용 (commands/ 없음): Skill 하나를 ChatGPT · Claude plugin 으로 · skills.exclude
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.

@@ -6,7 +6,7 @@ import type { AuditEvent } from "../audit.ts"
 import { declaredEntrypoints, entrypointLabelFindings, iconLabel, serverIconFindings, type LabelFinding, type LabelTool } from "../entrypoint-labels.ts"
 import type { Icon } from "../icons.ts"
 import { featureCatalog } from "../catalog.ts"
-import { loadConfig, resolveCommandsDir, type MextConfig } from "../config.ts"
+import { isPluginOnlyProject, loadConfig, resolveCommandsDir, type MextConfig } from "../config.ts"
 import { MextBuildError } from "../errors.ts"
 import type { Feature, MockHostAction } from "../features.ts"
 import { otherSettingValue, settingsReadProblems, settingsServerFindings } from "../settings.ts"
@@ -160,17 +160,28 @@ async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   // all 도 받는다 (assertTarget 의 좁힘은 사본에만)
   const requested: string = flags.target!
   assertTarget(requested, config.plugin, { all: true })
+  const names: readonly TargetName[] = flags.target === TARGET_ALL ? TARGETS : [flags.target as TargetName]
+  const catalog = featureCatalog(config.features ?? [])
+  // plugin 전용 프로젝트 (specs/extensions.md §5.3): --url · MEXT_URL 이 없으면 점검할 서버가 없다 (mext dev 잠금을 찾지 않는다)
+  const pluginOnly = isPluginOnlyProject(io.cwd, config)
+  if (pluginOnly && flags.url === undefined && (io.env.MEXT_URL ?? "") === "") {
+    const steps: TestStep[] = []
+    for (const name of names) {
+      const own = name === "openai" ? await openAiSteps(flags, io, config, catalog, undefined) : await claudeSteps(flags, io, config, catalog, undefined)
+      steps.push(...(names.length > 1 ? own.map((step) => ({ ...step, target: name })) : own))
+    }
+    return { target: flags.target!, ok: steps.every((s) => s.status !== "fail"), steps }
+  }
   const profiles = loadProfiles(io.cwd, { ...(flags.profiles !== undefined ? { file: flags.profiles } : {}), env: io.env })
   const target = resolveTarget({ ...(flags.url !== undefined ? { url: flags.url } : {}), env: io.env, cwd: io.cwd })
   const audit = resolveAudit(target, io.cwd)
   const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit.available ? { audit: audit.source } : {}) })
-  const catalog = featureCatalog(config.features ?? [])
   try {
     const profile = inspector.profile(flags.as).name
-    const names: readonly TargetName[] = flags.target === TARGET_ALL ? TARGETS : [flags.target as TargetName]
+    const server: ServerTarget = { inspector, profile, url: target.url }
     const steps: TestStep[] = []
     for (const name of names) {
-      const own = name === "openai" ? await openAiSteps(flags, io, config, catalog, inspector, profile, target.url) : await claudeSteps(flags, io, config, catalog, inspector, profile, target.url)
+      const own = name === "openai" ? await openAiSteps(flags, io, config, catalog, server) : await claudeSteps(flags, io, config, catalog, server)
       steps.push(...(names.length > 1 ? own.map((step) => ({ ...step, target: name })) : own))
     }
     return { target: flags.target!, url: target.url, profile, ok: steps.every((s) => s.status !== "fail"), steps }
@@ -179,21 +190,35 @@ async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   }
 }
 
+/** 시험 대상 서버. 없음 = plugin 전용 프로젝트 (서버 점검 · 모의 호스트 skip) */
+interface ServerTarget {
+  inspector: Inspector
+  profile: string
+  url: string
+}
+
+/** plugin 전용 프로젝트의 서버 단계 skip 이유 (specs/extensions.md §5.3) */
+const PLUGIN_ONLY_SKIP = "plugin-only project (no commands/): no MCP server to check"
+
 /** openai 단계 (specs/extensions.md §6) */
-async function openAiSteps(flags: Flags, io: CliIo, config: MextConfig, catalog: ReadonlyMap<string, Feature>, inspector: Inspector, profile: string, url: string): Promise<TestStep[]> {
-  const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, url, openAiTarget, "mcp.json")
-  const { step: server, tools, resources, serverIcons, capabilities } = await serverStep(inspector, profile, catalog)
-  const { step: mock, settingsRead } = tools
-    ? await mockHostStep(inspector, profile, catalog, tools, resources, capabilities)
-    : { step: skipped("mock-host", "server checks could not list tools") }
+async function openAiSteps(flags: Flags, io: CliIo, config: MextConfig, catalog: ReadonlyMap<string, Feature>, target: ServerTarget | undefined): Promise<TestStep[]> {
+  const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, target?.url, openAiTarget, "mcp.json")
+  const { step: server, tools, resources, serverIcons, capabilities } = target
+    ? await serverStep(target.inspector, target.profile, catalog)
+    : { step: skipped("server", PLUGIN_ONLY_SKIP), tools: undefined, resources: new Map<string, ViewResource>(), serverIcons: undefined, capabilities: undefined }
+  const { step: mock, settingsRead } = !target
+    ? { step: skipped("mock-host", PLUGIN_ONLY_SKIP), settingsRead: undefined }
+    : tools
+      ? await mockHostStep(target.inspector, target.profile, catalog, tools, resources, capabilities)
+      : { step: skipped("mock-host", "server checks could not list tools") }
   const codex = !flags.codex ? skipped("codex", "--no-codex") : bundle === undefined ? skipped("codex", "artifacts failed") : await codexStep(bundle, io.env)
   return [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources, serverIcons, settingsRead)]
 }
 
 /** claude 단계 (specs/extensions.md §6.1). 모의 호스트 없음 (Claude 벤더 도구 확장 없음) */
-async function claudeSteps(flags: Flags, io: CliIo, config: MextConfig, catalog: ReadonlyMap<string, Feature>, inspector: Inspector, profile: string, url: string): Promise<TestStep[]> {
-  const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, url, claudeTarget, ".mcp.json")
-  const { step: server, tools } = await claudeServerStep(inspector, profile)
+async function claudeSteps(flags: Flags, io: CliIo, config: MextConfig, catalog: ReadonlyMap<string, Feature>, target: ServerTarget | undefined): Promise<TestStep[]> {
+  const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, target?.url, claudeTarget, ".mcp.json")
+  const { step: server, tools } = target ? await claudeServerStep(target.inspector, target.profile) : { step: skipped("server", PLUGIN_ONLY_SKIP), tools: undefined }
   const claude = !flags.claude ? skipped("claude", "--no-claude") : bundle === undefined ? skipped("claude", "artifacts failed") : await claudeValidateStep(bundle, io.env)
   const manual: TestStep = {
     name: "manual",
@@ -209,27 +234,28 @@ async function artifactStep(
   cwd: string,
   config: MextConfig,
   catalog: ReadonlyMap<string, Feature>,
-  url: string,
+  url: string | undefined,
   generate: (input: TargetInput) => TargetBundle,
   mcpFile: string,
 ): Promise<{ step: TestStep; bundle?: TargetBundle }> {
   const items: TestItem[] = []
   let registry: Registry | undefined
   try {
-    registry = await loadRegistry(resolveCommandsDir(cwd, config), { features: config.features })
+    // plugin 전용 프로젝트 = Registry 없음 (명령어 참조 · entrypoint 판정 없음, specs/extensions.md §5.3)
+    if (!isPluginOnlyProject(cwd, config)) registry = await loadRegistry(resolveCommandsDir(cwd, config), { features: config.features })
   } catch (error) {
     if (!(error instanceof MextBuildError)) throw error
     for (const issue of error.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.id ? `${issue.id}: ` : ""}${issue.message}` })
     return { step: { name: "artifacts", status: "fail", items } }
   }
-  const bundle = generate({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry, serverIcons: config.mcp?.icons })
+  const bundle = generate({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, ...(registry ? { registry } : {}), serverIcons: config.mcp?.icons, skills: config.skills })
   for (const issue of bundle.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.message}` })
   for (const warning of bundle.warnings) items.push({ status: "warn", message: `${warning.code}: ${warning.message}` })
   if (bundle.issues.length > 0) return { step: { name: "artifacts", status: "fail", items } }
   const files = [...bundle.files.keys()]
   items.unshift({ status: "pass", message: `${bundle.name}${bundle.version !== undefined ? `@${bundle.version}` : ""}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.join(" · ")})` })
   // mcp.json 의 서버 = 시험 대상과 다를 수 있다 (배포 주소 · 터널). 표시만
-  if (config.plugin?.mcp && config.plugin.mcp.url !== url) items.push({ status: "info", message: `${mcpFile} url ${config.plugin.mcp.url} (testing ${url})` })
+  if (config.plugin?.mcp && url !== undefined && config.plugin.mcp.url !== url) items.push({ status: "info", message: `${mcpFile} url ${config.plugin.mcp.url} (testing ${url})` })
   return { step: { name: "artifacts", status: statusOf(items), items }, bundle }
 }
 
@@ -566,8 +592,10 @@ function manualStep(
   const items: TestItem[] = []
   const todo = (message: string): void => void items.push({ status: "todo", message })
   const openai = config.plugin?.extensions?.["com.openai"] ?? {}
-  todo("ChatGPT: install the plugin and connect the app (apps id · MCP server reachable over https)")
   const apps = openai.apps as Record<string, { id?: string }> | undefined
+  // 서버 연결 없는 묶음 (Skill 만) = 업로드 · Skill 응답만 확인
+  if (apps === undefined && config.plugin?.mcp === undefined) todo("ChatGPT: upload the plugin (Plugins > Upload plugin); the skills answer in a chat")
+  else todo("ChatGPT: install the plugin and connect the app (apps id · MCP server reachable over https)")
   for (const [alias, app] of Object.entries(apps ?? {})) if (app.id?.startsWith("plugin_")) todo(`apps.${alias}.id starts with "plugin_": check which id form ChatGPT accepts`)
   const iface = openai.interface as Record<string, unknown> | undefined
   if (iface) todo("Directory submission limits: displayName · shortDescription lengths (upload and directory limits differ)")
@@ -778,6 +806,7 @@ export function testHelp(): string {
     "--target all runs the openai steps, then the claude steps, in one report (each step has a target).",
     "",
     "Server: --url > MEXT_URL > this project's mext dev. Profiles: inspect/profiles.json (--as).",
+    "Plugin-only project (no commands/): without --url or MEXT_URL the server and mock-host steps are skipped.",
     "Baseline: --baseline <file> compares with a saved --json report (save: --json > <file>). Any difference fails, improvements included.",
     "  The url and trace IDs are not compared. Save the baseline in the same environment (--no-codex in CI).",
     "Exit: 0 = no fail · 1 = a step failed · 2 = usage. Rejections (PERMISSION_DENIED · APPROVAL_REQUIRED …) and warnings are not failures.",

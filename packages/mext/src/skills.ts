@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { join, relative, resolve, sep } from "node:path"
+import { join, posix, relative, resolve, sep } from "node:path"
 import type { BuildIssue } from "./errors.ts"
 import type { Registry } from "./registry.ts"
 
@@ -22,8 +22,11 @@ export interface SkillEntry {
 }
 
 export interface SkillWarning {
-  /** SKILL_FORMAT = 명세 밖 필드 · SKILL.md 없는 폴더. SKILL_COMMAND_REF = 본문의 없는 명령어 ID */
-  code: "SKILL_FORMAT" | "SKILL_COMMAND_REF"
+  /**
+   * SKILL_FORMAT = 명세 밖 필드 · SKILL.md 없는 폴더. SKILL_COMMAND_REF = 본문의 없는 명령어 ID.
+   * SKILL_EXCLUDED_REF = 본문이 가리키는 경로가 제외됨 (specs/extensions.md §5.1)
+   */
+  code: "SKILL_FORMAT" | "SKILL_COMMAND_REF" | "SKILL_EXCLUDED_REF"
   message: string
 }
 
@@ -32,6 +35,91 @@ export interface SkillCollection {
   /** INVALID_SKILL */
   issues: BuildIssue[]
   warnings: SkillWarning[]
+}
+
+/** mext.config.ts skills (specs/extensions.md §2.5) */
+export interface SkillsConfig {
+  /** 묶음에서 뺄 패턴 (skills/ 기준 posix 경로, gitignore 부분 집합). 기본 제외 목록에 더한다 */
+  exclude?: readonly string[]
+}
+
+/**
+ * 기본 제외 목록 (끌 수 없다, specs/extensions.md §5.1): 점 파일 · 폴더, 의존성 · 캐시, Skill 루트 evals/ (skill-creator 평가 파일).
+ * skill-creator package_skill.py 의 제외 (__pycache__ · node_modules · *.pyc · .DS_Store · 루트 evals) + 점 파일 전반
+ */
+export const DEFAULT_SKILL_EXCLUDE: readonly string[] = [".*", "node_modules/", "__pycache__/", "*.pyc", "*/evals/"]
+
+/** 제외 패턴 하나 (컴파일) */
+interface ExcludePattern {
+  source: string
+  /** 끝 / = 폴더만 */
+  dirOnly: boolean
+  /** / 있음 = skills/ 기준 경로 전체, 없음 = 이름 하나 */
+  anchored: boolean
+  regex: RegExp
+}
+
+/** 패턴 형식 오류 (설정 오류 메시지). 통과 = undefined */
+export function skillPatternProblem(pattern: unknown): string | undefined {
+  if (typeof pattern !== "string" || pattern.trim() === "") return "must be a non-empty string"
+  if (/[![\]\\]/.test(pattern)) return "! (negation), [ ] and \\ are not supported"
+  if (pattern !== pattern.trim()) return "must not start or end with spaces"
+  const body = pattern.replace(/^\//, "").replace(/\/$/, "")
+  if (body === "") return "must name a path"
+  if (body.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) return "must not contain empty, . or .. segments"
+  return undefined
+}
+
+/** mext.config.ts skills 검사. 통과 = undefined */
+export function skillsConfigProblem(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "skills must be an object ({ exclude: [pattern, …] })"
+  const extra = Object.keys(value).filter((k) => k !== "exclude")
+  if (extra.length > 0) return `skills: unknown key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")} (exclude)`
+  const exclude = (value as { exclude?: unknown }).exclude
+  if (exclude === undefined) return undefined
+  if (!Array.isArray(exclude)) return "skills.exclude must be an array of patterns"
+  for (const [i, pattern] of exclude.entries()) {
+    const problem = skillPatternProblem(pattern)
+    if (problem !== undefined) return `skills.exclude[${i}] ${typeof pattern === "string" && pattern !== "" ? `"${pattern}" ` : ""}${problem}`
+  }
+  return undefined
+}
+
+function compilePattern(source: string): ExcludePattern {
+  const dirOnly = source.endsWith("/")
+  const body = source.replace(/^\//, "").replace(/\/$/, "")
+  const anchored = source.startsWith("/") || body.includes("/")
+  let re = ""
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (ch === "*" && body[i + 1] === "*") {
+      const slashAfter = body[i + 2] === "/"
+      const slashBefore = i === 0 || body[i - 1] === "/"
+      if (slashBefore && slashAfter) {
+        re += "(?:.*/)?"
+        i += 2
+      } else if (slashBefore && i + 2 === body.length) {
+        re = re.endsWith("/") ? `${re.slice(0, -1)}(?:/.*)?` : `${re}.*`
+        i += 1
+      } else {
+        re += ".*"
+        i += 1
+      }
+    } else if (ch === "*") re += "[^/]*"
+    else if (ch === "?") re += "[^/]"
+    else re += ch.replace(/[.+^${}()|]/g, "\\$&")
+  }
+  return { source, dirOnly, anchored, regex: new RegExp(`^${re}$`) }
+}
+
+/** skills/ 기준 경로 (path) 가 제외 패턴에 맞으면 그 패턴. isDir = path 가 폴더 */
+function matchExclude(patterns: readonly ExcludePattern[], path: string, isDir: boolean): string | undefined {
+  const name = path.slice(path.lastIndexOf("/") + 1)
+  for (const p of patterns) {
+    if (p.dirOnly && !isDir) continue
+    if (p.regex.test(p.anchored ? path : name)) return p.source
+  }
+  return undefined
 }
 
 /** Agent Skills name: 1 ~ 64자, a-z 0-9 -, 양끝 - 없음, -- 없음 */
@@ -140,8 +228,9 @@ export function unknownCommandRefs(body: string, registry: Registry): string[] {
  * 프로젝트 skills/ 수집 · 검사. 없음 = 빈 결과. registry = 명령어 참조 경고 (없으면 하지 않는다).
  * 심볼릭 링크 · 루트 밖 경로 = INVALID_SKILL (복사하지 않는다)
  */
-export function collectSkills(cwd: string, options: { registry?: Registry } = {}): SkillCollection {
+export function collectSkills(cwd: string, options: { registry?: Registry; exclude?: readonly string[] | undefined } = {}): SkillCollection {
   const root = resolve(cwd, SKILLS_DIR)
+  const patterns = [...DEFAULT_SKILL_EXCLUDE, ...(options.exclude ?? [])].map(compilePattern)
   const result: SkillCollection = { skills: [], issues: [], warnings: [] }
   let entries
   try {
@@ -161,9 +250,17 @@ export function collectSkills(cwd: string, options: { registry?: Registry } = {}
       continue
     }
     if (!entry.isDirectory()) continue
+    // 폴더 자체가 제외 = 묶지 않는다 (경고 없음)
+    if (matchExclude(patterns, entry.name, true) !== undefined) continue
     const dir = join(root, entry.name)
-    const files = walk(dir, where, result.issues)
-    if (files === undefined) continue
+    const tree = walk(dir, where, entry.name, patterns, result.issues)
+    if (tree === undefined) continue
+    const { files } = tree
+    const skillFileExcluded = tree.excluded.get(SKILL_FILE)
+    if (skillFileExcluded !== undefined) {
+      result.issues.push(issue(`${where}/${SKILL_FILE} cannot be excluded (matches "${skillFileExcluded}")`))
+      continue
+    }
     if (!files.includes(SKILL_FILE)) {
       result.warnings.push({ code: "SKILL_FORMAT", message: `${where} has no ${SKILL_FILE} (not packaged)` })
       continue
@@ -184,34 +281,110 @@ export function collectSkills(cwd: string, options: { registry?: Registry } = {}
         result.warnings.push({ code: "SKILL_COMMAND_REF", message: `${where}/${SKILL_FILE}: \`${id}\` is not a command (renamed or removed?)` })
       }
     }
+    for (const [ref, pattern] of excludedRefs(parsed.body, tree)) {
+      result.warnings.push({ code: "SKILL_EXCLUDED_REF", message: `${where}/${SKILL_FILE}: ${ref} is excluded from the bundle ("${pattern}")` })
+    }
     result.skills.push({ name: entry.name, dir, files })
   }
   return result
 }
 
-/** 폴더 하위 파일 (posix, 정렬). 심볼릭 링크 · 루트 밖 = issue 후 undefined */
-function walk(dir: string, where: string, issues: BuildIssue[]): string[] | undefined {
+/** Skill 폴더 읽기 결과. files = 묶을 파일 · excluded = 제외된 파일 · 폴더 (폴더 기준 경로 → 패턴) · dirs = 묶이는 쪽에서 본 폴더 */
+interface SkillTree {
+  files: string[]
+  excluded: Map<string, string>
+  dirs: Set<string>
+}
+
+/**
+ * 폴더 하위 파일 (posix, 정렬). 제외 패턴에 맞는 파일 · 폴더는 읽지 않는다 (그 아래 심볼릭 링크 검사 없음).
+ * 묶이는 쪽의 심볼릭 링크 · 루트 밖 = issue 후 undefined
+ */
+function walk(dir: string, where: string, skill: string, patterns: readonly ExcludePattern[], issues: BuildIssue[]): SkillTree | undefined {
   const real = realpathSync(dir)
-  const out: string[] = []
+  const tree: SkillTree = { files: [], excluded: new Map(), dirs: new Set() }
   let ok = true
   const visit = (current: string): void => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const abs = join(current, entry.name)
       const rel = relative(dir, abs).split(sep).join("/")
+      const pattern = matchExclude(patterns, `${skill}/${rel}`, entry.isDirectory())
+      if (pattern !== undefined) {
+        tree.excluded.set(rel, pattern)
+        continue
+      }
       if (entry.isSymbolicLink()) {
         issues.push(issue(`${where}/${rel} must not be a symbolic link`))
         ok = false
-      } else if (entry.isDirectory()) visit(abs)
-      else if (entry.isFile()) {
+      } else if (entry.isDirectory()) {
+        tree.dirs.add(rel)
+        visit(abs)
+      } else if (entry.isFile()) {
         if (!realpathSync(abs).startsWith(real + sep)) {
           issues.push(issue(`${where}/${rel} resolves outside the skill folder`))
           ok = false
-        } else out.push(rel)
+        } else tree.files.push(rel)
       }
     }
   }
   visit(dir)
-  return ok ? out.sort() : undefined
+  tree.files.sort()
+  return ok ? tree : undefined
+}
+
+/**
+ * SKILL.md 본문이 가리키는 경로 중 제외된 것 → [경로, 패턴] (본문 순서, 중복 없음). specs/extensions.md §5.1 "제외 참조".
+ * 상대 링크 · 인라인 코드 (펜스 코드 블록 밖). 제외된 파일 · 폴더 아래, 또는 묶이는 파일이 없고 제외된 것만 있는 폴더
+ */
+export function excludedRefs(body: string, tree: Pick<SkillTree, "files" | "excluded" | "dirs">): Array<[string, string]> {
+  const out = new Map<string, string>()
+  const text = withoutFences(body)
+  const candidates: string[] = []
+  for (const m of text.matchAll(/!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) candidates.push(m[1]!.replace(/[#?].*$/, ""))
+  for (const m of text.matchAll(/`([^`\s]+)`/g)) candidates.push(m[1]!)
+  for (const raw of candidates) {
+    if (raw === "" || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw) || raw.startsWith("/") || raw.startsWith("#")) continue
+    if (!/^[\w.@~+-][\w./@~+-]*$/.test(raw)) continue
+    let path: string
+    try {
+      path = posix.normalize(decodeURI(raw)).replace(/\/$/, "")
+    } catch {
+      continue
+    }
+    if (path === "." || path === ".." || path.startsWith("../")) continue
+    const pattern = excludedPattern(path, tree)
+    if (pattern !== undefined && !out.has(path)) out.set(path, pattern)
+  }
+  return [...out]
+}
+
+function excludedPattern(path: string, tree: Pick<SkillTree, "files" | "excluded" | "dirs">): string | undefined {
+  // 제외된 파일 · 폴더 자신 또는 그 아래
+  for (let at = path; ; ) {
+    const hit = tree.excluded.get(at)
+    if (hit !== undefined) return hit
+    const slash = at.lastIndexOf("/")
+    if (slash < 0) break
+    at = at.slice(0, slash)
+  }
+  // 묶이는 파일이 없는 폴더 (안의 것이 모두 제외)
+  if (tree.dirs.has(path) && !tree.files.some((f) => f.startsWith(`${path}/`))) {
+    for (const [excluded, pattern] of tree.excluded) if (excluded.startsWith(`${path}/`)) return pattern
+  }
+  return undefined
+}
+
+/** 펜스 코드 블록 (``` · ~~~) 줄을 뺀 본문 */
+function withoutFences(body: string): string {
+  const out: string[] = []
+  let fence: string | undefined
+  for (const line of body.split(/\r?\n/)) {
+    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    if (fence === undefined && m) fence = m[1]![0]!.repeat(m[1]!.length)
+    else if (fence !== undefined && m && m[1]!.startsWith(fence)) fence = undefined
+    else if (fence === undefined) out.push(line)
+  }
+  return out.join("\n")
 }
 
 function issue(message: string): BuildIssue {

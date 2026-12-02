@@ -19,6 +19,7 @@ import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
 import { routeOptionsProblem, type RouteOptions } from "./route.ts"
 import { stateProblem, type MextState } from "./state.ts"
+import { skillsConfigProblem, type SkillsConfig } from "./skills.ts"
 
 /** mext.config.ts 의 default export */
 export interface MextConfig {
@@ -105,6 +106,8 @@ export interface MextConfig {
   plugin?: PluginConfig
   /** 프로젝트 기능 (defineFeature 결과, specs/extensions.md §2.3). 내장 카탈로그에 더한다 */
   features?: readonly Feature[]
+  /** skills/ 묶음 규칙 (specs/extensions.md §2.5). exclude = 기본 제외 목록에 더하는 패턴 */
+  skills?: SkillsConfig
 }
 
 /** onStart · onClose 의 두 번째 인자 */
@@ -202,7 +205,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta", "plugin", "features"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta", "plugin", "features", "skills"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -237,6 +240,18 @@ export async function loadConfig(cwd: string = process.cwd()): Promise<MextConfi
 export function resolveCommandsDir(cwd: string, config: MextConfig): string {
   return resolve(cwd, config.commandsDir ?? "commands")
 }
+
+/**
+ * plugin 전용 프로젝트 (specs/extensions.md §5.3): plugin 설정 있음 · commandsDir · resourcesDir · promptsDir · routesDir 폴더 없음 ·
+ * cli · api 설정 없음. 서버 산출물 · 서버 실행이 없는 프로젝트
+ */
+export function isPluginOnlyProject(cwd: string, config: MextConfig): boolean {
+  if (config.plugin === undefined || config.cli !== undefined || config.api !== undefined) return false
+  return [resolveCommandsDir, resolveResourcesDir, resolvePromptsDir, resolveRoutesDir].every((dir) => !existsSync(dir(cwd, config)))
+}
+
+/** plugin 전용 프로젝트에서 서버 명령 (mext dev · serve) 이 내는 안내 (specs/extensions.md §5.3) */
+export const PLUGIN_ONLY_MESSAGE = "no commands/: this project only builds plugin bundles (mext build --target all · mext test --target all)"
 
 /** resources/ 절대 경로 */
 export function resolveResourcesDir(cwd: string, config: MextConfig): string {
@@ -485,6 +500,10 @@ function validateConfig(value: unknown): MextConfig {
     if (problem !== undefined) fail(problem)
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)
+  if (c.skills !== undefined) {
+    const problem = skillsConfigProblem(c.skills)
+    if (problem !== undefined) fail(problem)
+  }
   if (c.mcp !== undefined) validateMcp(c.mcp, fail)
   // 확장 기능 (specs/extensions.md §2.2 · §2.3): features = defineFeature 배열 (내장 · 서로 중복 없음) → plugin.extensions 검사 카탈로그
   if (c.features !== undefined && !Array.isArray(c.features)) fail("features must be an array of defineFeature results")

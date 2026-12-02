@@ -758,6 +758,8 @@ tasks 확장 조건 (§12.6) 이 맞으면 동기 응답 대신 task 로 실행�
 ## 7. Skill
 
 Command 는 Skill 에 의존하지 않는다. Skill 은 CLI · MCP 명령어 ID 를 참조만 한다. CLI · MCP 는 Skill 없이 동작한다.
+Skill 은 Command 없이도 배포된다: commands/ 없이 skills/ 와 plugin 설정만 있는 프로젝트 = plugin 전용 (specs/extensions.md §5.3).
+묶음에 넣는 파일 · 제외 규칙 (skills.exclude) = specs/extensions.md §5.1 · §2.5.
 
 ## 8. examples
 
@@ -817,7 +819,8 @@ engines        @obov/mext · 고객 CLI package.json engines = { node, bun }
 
 ```text
 mext dev [--stdio]       개발. 런타임 스캔 + 파일 감시. HTTP 기본
-mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번에 출력, 성공 시 명령어 표 (ID · 안전성 · scopes)
+mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번에 출력, 성공 시 명령어 표 (ID · 안전성 · scopes. 명령어 0개 = 표 없음)
+                         plugin 전용 프로젝트 (commands/ 없음, specs/extensions.md §5.3) = --target 묶음만 (서버 산출물 · 번들 없음)
 mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 · TypeScript 없음. .mext/ 없음 = "mext build 먼저" 오류
                          HTTP 포트 · 호스트 = --port · --host > PORT · HOST > mext.config.ts server
 mext serve [--stdio]     운영 (빌드 없이). 소스 (commands/ · resources/ · prompts/ · routes/ · mext.config.ts · instrumentation.ts) 를 시작 시 1회 스캔 · import
@@ -884,7 +887,7 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 └── cli-errors.js        로컬 bin 의 cli.errors 번들
 ```
 
-도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 예외 = 화면 (ui.entry) 이 있는 프로젝트의 mext dev · mext serve (화면 번들, specs/apps.md §9). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고.
+도입 프로젝트 코드 번들 = rolldown. `@obov/mext` 의 선택 peer dependency, `mext build` 에서만 필요 (없으면 설치 안내 오류). 예외 = 화면 (ui.entry) 이 있는 프로젝트의 mext dev · mext serve (화면 번들, specs/apps.md §9). 패키지 import 는 외부로 남기고 도입 프로젝트 `dependencies` 에 없으면 경고 (서버 산출물을 만들지 않는 plugin 전용 빌드 = 번들이 없어 경고 없음).
 고객 CLI 만 의존성 전부 번들.
 help · tools/list · UNKNOWN_COMMAND · 권한 거부는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import (입력 검증은 모듈의 Zod 스키마).
 handler.js 초기화 (manifest 검증 · instrumentation register · config) = 첫 요청에서 1회. 실패 = 500 + JSON-RPC 오류, 다음 요청에서 재시도.

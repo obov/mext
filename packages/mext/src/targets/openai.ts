@@ -75,7 +75,7 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     ...(Object.keys(extensions).length > 0 ? { extensions } : {}),
   }
   // Skill 먼저 묶는다: extensions 경로 값이 skills/ 를 가리킬 수 있다 (onboardingSkill)
-  const skills = collectSkills(input.cwd, input.registry ? { registry: input.registry } : {})
+  const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), exclude: input.skills?.exclude })
   for (const skill of skills.skills) {
     for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
   }
