@@ -58,7 +58,7 @@ test("dist bin: examples/01 mext run --json = src 실행 결과, @obov/mext = di
   assert.match(resolved.stdout.trim(), /\/packages\/mext\/dist\/index\.js$/)
 })
 
-test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
+test("npm pack: .d.ts 외 .ts 없음 · dist · package.json · LICENSE · README.md", async () => {
   await built
   const { stdout } = await exec("npm", ["pack", "--dry-run", "--json", "--ignore-scripts", "-w", "@obov/mext"], {
     cwd: root,
@@ -70,8 +70,8 @@ test("npm pack: .d.ts 외 .ts 없음 · dist · package.json", async () => {
     paths.filter((p) => p.endsWith(".ts") && !p.endsWith(".d.ts")),
     [],
   )
-  assert.ok(paths.every((p) => p === "package.json" || p.startsWith("dist/")), paths.join("\n"))
-  for (const p of ["package.json", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/action/index.js", "dist/action/index.d.ts", "dist/react/index.js", "dist/react/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html", "dist/inspect/apps-panel.js"]) assert.ok(paths.includes(p), p)
+  assert.ok(paths.every((p) => ["package.json", "LICENSE", "README.md"].includes(p) || p.startsWith("dist/")), paths.join("\n"))
+  for (const p of ["package.json", "LICENSE", "README.md", "dist/index.js", "dist/index.d.ts", "dist/cli/bin.js", "dist/client/index.js", "dist/client/index.d.ts", "dist/action/index.js", "dist/action/index.d.ts", "dist/react/index.js", "dist/react/index.d.ts", "dist/inspect/index.js", "dist/inspect/ui.html", "dist/inspect/apps-panel.js"]) assert.ok(paths.includes(p), p)
 })
 
 // Release PR (release-please-config.json) 이 함께 올리는 파일. 하나라도 빠지면 다음 Release PR 병합 후 검증에서 실패

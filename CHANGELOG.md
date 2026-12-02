@@ -1,11 +1,22 @@
 # 변경 기록
 
 `@obov/mext` 릴리스별 변경. 사양 원본: [specs/mext.md](specs/mext.md) · [specs/client.md](specs/client.md) · [specs/inspector.md](specs/inspector.md). 0.5.0 이전 = git log.
-이 파일 = 사람이 정리한 요약. 커밋 단위 기록 = [packages/mext/CHANGELOG.md](packages/mext/CHANGELOG.md) (release-please 가 Release PR 에서 생성).
+이 파일 = 사람이 정리한 요약 (여러 버전을 한 절로 묶기도 한다). 버전별 · 커밋 단위 기록 = [packages/mext/CHANGELOG.md](packages/mext/CHANGELOG.md)
+(release-please 가 Release PR 에서 생성, 0.6.0 이후 모든 버전). English: per-version notes are in packages/mext/CHANGELOG.md.
 
 ## 미릴리스
 
-모두 선택 기능. 릴리스 (v0.8.0 까지) 사용자에게 깨지는 변경 없음.
+없음.
+
+## 0.9.0 ~ 0.11.0 — 2026-12-01 ~ 2026-12-02
+
+모두 선택 기능. 0.8.0 사용자에게 깨지는 변경 없음.
+
+```text
+0.9.0   기능 카탈로그 · --target openai · mext test --target openai · MCP Apps (화면 · inspector) · entrypoints · title · icons
+0.10.0  structured settings · mext test --baseline · 화면 시나리오 (ui 단계 · Playwright 드라이버)
+0.11.0  --target claude · all (mext build · mext test)
+```
 
 ### 추가
 
@@ -56,12 +67,26 @@ mext inspect     ui Host 탭 = openai/deepLink · file entrypoint 모의 열기 
                  Playwright 드라이버 = packages/mext-ui-playwright (private, 설치된 Chrome · MEXT_UI_BROWSER)
 ```
 
-### main 에만 있던 기능의 변경 (v0.8.0 이후 · 릴리스 전)
+### 0.9.0 개발 중 바뀐 것 (릴리스된 적 없는 동작, 0.8.0 사용자 영향 없음)
 
 ```text
 entrypoints      선언 위치 = extensions: { "com.openai": { entrypoints } }. ui.entrypoints = deprecated 별칭 (같은 출력 + 빌드 경고 EXTENSION_ALIAS)
                  도구 _meta.ui.entrypoints (MCP Apps draft 키, ext-apps PR #847) 출력 중단. _meta["openai/ui"].entrypoints 만 (ChatGPT 가 읽는 키)
                  사양이 되면 같은 선언으로 draft 키를 다시 낸다 (specs/apps.md §5.1). @obov/mext export uiToolMetaKeys 제거
+```
+
+## 0.7.0 ~ 0.8.0 — 2026-11-12
+
+모두 선택 기능. 깨지는 변경 없음.
+
+```text
+0.7.0   client.subscribe (자원 갱신 구독) · mext serve (빌드 없는 운영 서버) · route 단위 인증 · Origin 검사 · route 기본값 ·
+        본문 상한 (server.maxBodyBytes) · Host 검사 (server.allowedHosts) · 명령어 결과 콘텐츠 (image · audio · resourceLink) ·
+        CLI 입력 z.unknown · z.any = JSON 문자열 플래그
+0.7.1   Node 22 에서 조기 거부 (413 · 403) 뒤 요청 본문이 오면 서버 프로세스가 죽는 문제 수정
+0.7.2   조기 거부 뒤 keep-alive 연결이 멈추는 문제 수정 (node:http 어댑터)
+0.8.0   HTTP API (api 설정: 버전 · 변환 파일 · OpenAPI 3.1 · mext api snapshot · diff · check · bump · /health · 루트 메타) ·
+        타입 client HTTP 모드 · @obov/mext/action · @obov/mext/react · defineCommand ui (MCP Apps 1단계, INVALID_UI)
 ```
 
 ## 0.6.0 — 2026-11-12
