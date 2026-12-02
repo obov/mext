@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.0](https://github.com/obov/mext/compare/v0.10.0...v0.11.0) (2026-12-02)
+
+
+### Features
+
+* **extensions:** mext build --target claude · all (Claude plugin 묶음 · 검사) ([3c56043](https://github.com/obov/mext/commit/3c5604374bae5e83729dbd00c090f9eaeff63fd7))
+* **extensions:** mext build --target claude · all (Claude plugin 묶음) ([ab4a245](https://github.com/obov/mext/commit/ab4a2454834a037c623056565147bf81f67bf093))
+* **extensions:** mext test --target claude · all ([03feef2](https://github.com/obov/mext/commit/03feef2fd7d0b4d5cf21d290cc56aa5e4556b121))
+
 ## [0.10.0](https://github.com/obov/mext/compare/v0.9.0...v0.10.0) (2026-12-01)
 
 
