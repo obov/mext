@@ -1,5 +1,6 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, relative, sep } from "node:path"
@@ -18,6 +19,9 @@ before(() => {
   symlinkSync(join(root, "node_modules"), join(tmp, "node_modules"), "dir")
 })
 after(() => rmSync(tmp, { recursive: true, force: true }))
+
+// 실제 claude CLI 시험 = PATH 에 claude 가 있을 때만 (tests/target-claude.test.ts 와 같다)
+const hasClaude = spawnSync("claude", ["--version"], { encoding: "utf8" }).status === 0
 
 let copies = 0
 function copyFixture(): string {
@@ -182,5 +186,55 @@ describe("mext build: plugin 전용 프로젝트 (commands/ 없음)", () => {
     const r = await mext(dir, ["build", "--target", "claude"])
     assert.equal(r.code, 0, r.stderr)
     assert.equal(r.stderr, 'warning: skills/a/SKILL.md: docs/x.md is excluded from the bundle ("docs/")\n')
+  })
+})
+
+describe("mext test --target: plugin 전용 프로젝트", () => {
+  test("--target all: 산출물 pass · 서버 점검 · 모의 호스트 skip (이유) · url 없음 · exit 0", async () => {
+    const dir = copyFixture()
+    const r = await mext(dir, ["test", "--target", "all", "--json", "--no-codex", "--no-claude"])
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    const report = JSON.parse(r.stdout) as { url?: string; profile?: string; ok: boolean; steps: { name: string; target: string; status: string; items: { status: string; message: string }[] }[] }
+    assert.equal(report.url, undefined)
+    assert.equal(report.profile, undefined)
+    assert.deepEqual(report.steps.map((s) => `${s.target}/${s.name}:${s.status}`), [
+      "openai/artifacts:warn",
+      "openai/server:skip",
+      "openai/mock-host:skip",
+      "openai/codex:skip",
+      "openai/manual:manual",
+      "claude/artifacts:pass",
+      "claude/server:skip",
+      "claude/claude:skip",
+      "claude/manual:manual",
+    ])
+    const skip = { status: "info", message: "plugin-only project (no commands/): no MCP server to check" }
+    assert.deepEqual(report.steps.find((s) => s.target === "openai" && s.name === "server")?.items, [skip])
+    assert.deepEqual(report.steps.find((s) => s.target === "claude" && s.name === "server")?.items, [skip])
+    assert.deepEqual(report.steps[0]?.items, [
+      { status: "pass", message: "demo-plugin@1.0.0: 3 files (plugin.json · skills/demo/SKILL.md · skills/demo/references/guide.md)" },
+      { status: "warn", message: `PLUGIN_TARGET: ${LOGO_WARNING.slice("warning: ".length, -1)}` },
+    ])
+    assert.equal(report.steps.find((s) => s.target === "openai" && s.name === "manual")?.items[0]?.message, "ChatGPT: upload the plugin (Plugins > Upload plugin); the skills answer in a chat")
+    const human = await mext(dir, ["test", "--target", "claude", "--no-claude"])
+    assert.match(human.stdout, /^mext test --target claude: - as -\n/)
+  })
+
+  test("claude plugin validate (PATH 에 claude 가 있을 때): 생성 묶음 통과", { skip: hasClaude ? false : "claude not on PATH" }, async () => {
+    const dir = copyFixture()
+    const r = await mext(dir, ["test", "--target", "claude", "--json"], { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" })
+    assert.equal(r.code, 0, r.stdout + r.stderr)
+    const items = (JSON.parse(r.stdout) as { steps: { name: string; items: { status: string; message: string }[] }[] }).steps.find((s) => s.name === "claude")!.items
+    assert.deepEqual(items.filter((i) => i.status === "fail"), [])
+    assert.ok(items.some((i) => i.status === "pass" && i.message.endsWith("provides demo-plugin:demo")), JSON.stringify(items))
+  })
+
+  test("빌드 묶음에 claude plugin validate (PATH 에 claude 가 있을 때)", { skip: hasClaude ? false : "claude not on PATH" }, async () => {
+    const dir = copyFixture()
+    assert.equal((await mext(dir, ["build", "--target", "claude"])).code, 0)
+    for (const file of [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
+      const v = spawnSync("claude", ["plugin", "validate", join(dir, ".mext/targets/claude", file)], { encoding: "utf8", timeout: 60_000 })
+      assert.equal(v.status, 0, v.stdout + v.stderr)
+    }
   })
 })
