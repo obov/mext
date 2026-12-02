@@ -5,7 +5,7 @@
 > It also covers a typed client, a versioned HTTP API (OpenAPI), MCP Apps tool views with an inspector, and client plugin bundles (`mext build --target openai | claude`).
 >
 > Install: `npm install @obov/mext zod` (Node >= 22.18 or Bun >= 1.4). Quick start: [packages/mext/README.md](packages/mext/README.md).
-> The rest of this README, the specs and commit messages are in Korean. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) (English). Security: [SECURITY.md](SECURITY.md). License: [MIT](LICENSE).
+> The rest of this README, the specs and commit messages are in Korean. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) (English). Code of Conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Security: [SECURITY.md](SECURITY.md). License: [MIT](LICENSE).
 
 파일 기반 CLI + MCP 프레임워크. `commands/` 에 명령어 파일을 쓰면 같은 명령어가 CLI 와 MCP 서버 (Streamable HTTP · stdio, MCP 2026-07-28) 로 함께 노출된다.
 이름 = MCP + Next (Next.js 식 파일 기반 라우팅 · `dev` → `build` → `start`).
