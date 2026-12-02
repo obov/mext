@@ -11,4 +11,7 @@ description: Write user-facing release notes from a list of merged pull requests
 4. Write one line per change in the user's words: what they can do now, not how it was built.
 5. Follow the format and tone in [the style guide](references/style.md).
 
+If you can run code and the input is Conventional Commit subjects, `scripts/group_changes.py` (stdin → grouped list)
+does steps 2 and 3. Without it, group by hand.
+
 End with a one-line summary of the release.

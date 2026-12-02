@@ -154,7 +154,7 @@ export function buildHelp(): string {
     ...table([
       ["--target openai", "also write a client plugin bundle to .mext/targets/openai/ (needs plugin in mext.config.ts)"],
       ["--bundle upload", "bundle for ChatGPT > Plugins > Upload plugin: .app.json, no mcp.json (.mext/targets/openai-upload/)"],
-      ["--bundle portal", "bundle for the ChatGPT public directory (OpenAI developer portal, Skills only): no .app.json, no mcp.json, submission limits checked (.mext/targets/openai-portal/)"],
+      ["--bundle portal", "bundle for the ChatGPT public directory (https://platform.openai.com/plugins, Skills only): no .app.json, no mcp.json, submission limits checked (.mext/targets/openai-portal/)"],
       ["--archive", "with --bundle upload or portal: also write .mext/targets/openai-<bundle>.zip"],
       ["--bundle local", "bundle for a personal marketplace (ChatGPT Desktop): mcp.json, no .app.json, name <name>-local (.mext/targets/openai-local/)"],
       ["--target claude", "write a Claude plugin (Chat · Cowork · Code) to .mext/targets/claude/ (needs plugin in mext.config.ts)"],

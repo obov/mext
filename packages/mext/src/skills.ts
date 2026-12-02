@@ -37,10 +37,16 @@ export interface SkillCollection {
   warnings: SkillWarning[]
 }
 
+/** target 별 추가 제외를 받는 target */
+export const SKILL_TARGETS = ["openai", "claude"] as const
+export type SkillTarget = (typeof SKILL_TARGETS)[number]
+
 /** mext.config.ts skills (specs/extensions.md §2.5) */
 export interface SkillsConfig {
   /** 묶음에서 뺄 패턴 (skills/ 기준 posix 경로, gitignore 부분 집합). 기본 제외 목록에 더한다 */
   exclude?: readonly string[]
+  /** target 별 추가 제외 (그 target 의 모든 묶음). 기본 ∪ exclude ∪ targets.<target>.exclude */
+  targets?: { readonly [T in SkillTarget]?: { exclude?: readonly string[] } }
 }
 
 /**
@@ -72,17 +78,44 @@ export function skillPatternProblem(pattern: unknown): string | undefined {
 
 /** mext.config.ts skills 검사. 통과 = undefined */
 export function skillsConfigProblem(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return "skills must be an object ({ exclude: [pattern, …] })"
-  const extra = Object.keys(value).filter((k) => k !== "exclude")
-  if (extra.length > 0) return `skills: unknown key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")} (exclude)`
-  const exclude = (value as { exclude?: unknown }).exclude
-  if (exclude === undefined) return undefined
-  if (!Array.isArray(exclude)) return "skills.exclude must be an array of patterns"
-  for (const [i, pattern] of exclude.entries()) {
-    const problem = skillPatternProblem(pattern)
-    if (problem !== undefined) return `skills.exclude[${i}] ${typeof pattern === "string" && pattern !== "" ? `"${pattern}" ` : ""}${problem}`
+  if (!isPlainObject(value)) return "skills must be an object ({ exclude: [pattern, …], targets: { claude: { exclude } } })"
+  const extra = Object.keys(value).filter((k) => k !== "exclude" && k !== "targets")
+  if (extra.length > 0) return `skills: unknown key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")} (exclude, targets)`
+  const problem = excludeProblem(value.exclude, "skills.exclude")
+  if (problem !== undefined || value.targets === undefined) return problem
+  if (!isPlainObject(value.targets)) return "skills.targets must be an object ({ openai?: { exclude }, claude?: { exclude } })"
+  const unknown = Object.keys(value.targets).filter((k) => !(SKILL_TARGETS as readonly string[]).includes(k))
+  if (unknown.length > 0) return `skills.targets: unknown key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} (${SKILL_TARGETS.join(", ")})`
+  for (const target of SKILL_TARGETS) {
+    const entry = value.targets[target]
+    if (entry === undefined) continue
+    if (!isPlainObject(entry)) return `skills.targets.${target} must be an object ({ exclude: [pattern, …] })`
+    const keys = Object.keys(entry).filter((k) => k !== "exclude")
+    if (keys.length > 0) return `skills.targets.${target}: unknown key${keys.length === 1 ? "" : "s"}: ${keys.join(", ")} (exclude)`
+    const p = excludeProblem(entry.exclude, `skills.targets.${target}.exclude`)
+    if (p !== undefined) return p
   }
   return undefined
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function excludeProblem(exclude: unknown, at: string): string | undefined {
+  if (exclude === undefined) return undefined
+  if (!Array.isArray(exclude)) return `${at} must be an array of patterns`
+  for (const [i, pattern] of exclude.entries()) {
+    const problem = skillPatternProblem(pattern)
+    if (problem !== undefined) return `${at}[${i}] ${typeof pattern === "string" && pattern !== "" ? `"${pattern}" ` : ""}${problem}`
+  }
+  return undefined
+}
+
+/** collectSkills 의 target 선택 (skills 설정 → 공통 exclude + target 전용 exclude) */
+export function skillsOptionsFor(config: SkillsConfig | undefined, target: SkillTarget): { exclude?: readonly string[]; target?: { name: SkillTarget; exclude: readonly string[] } } {
+  const only = config?.targets?.[target]?.exclude
+  return { ...(config?.exclude !== undefined ? { exclude: config.exclude } : {}), ...(only !== undefined && only.length > 0 ? { target: { name: target, exclude: only } } : {}) }
 }
 
 function compilePattern(source: string): ExcludePattern {
@@ -228,9 +261,15 @@ export function unknownCommandRefs(body: string, registry: Registry): string[] {
  * 프로젝트 skills/ 수집 · 검사. 없음 = 빈 결과. registry = 명령어 참조 경고 (없으면 하지 않는다).
  * 심볼릭 링크 · 루트 밖 경로 = INVALID_SKILL (복사하지 않는다)
  */
-export function collectSkills(cwd: string, options: { registry?: Registry; exclude?: readonly string[] | undefined } = {}): SkillCollection {
+export function collectSkills(
+  cwd: string,
+  options: { registry?: Registry; exclude?: readonly string[] | undefined; target?: { name: SkillTarget; exclude: readonly string[] } | undefined } = {},
+): SkillCollection {
   const root = resolve(cwd, SKILLS_DIR)
-  const patterns = [...DEFAULT_SKILL_EXCLUDE, ...(options.exclude ?? [])].map(compilePattern)
+  const common = [...DEFAULT_SKILL_EXCLUDE, ...(options.exclude ?? [])]
+  // target 전용 패턴 = 뒤에 (같은 경로는 공통 패턴이 먼저 맞아 "the bundle" 로 알린다)
+  const targetOnly = new Set((options.target?.exclude ?? []).filter((p) => !common.includes(p)))
+  const patterns = [...common, ...targetOnly].map(compilePattern)
   const result: SkillCollection = { skills: [], issues: [], warnings: [] }
   let entries
   try {
@@ -282,7 +321,8 @@ export function collectSkills(cwd: string, options: { registry?: Registry; exclu
       }
     }
     for (const [ref, pattern] of excludedRefs(parsed.body, tree)) {
-      result.warnings.push({ code: "SKILL_EXCLUDED_REF", message: `${where}/${SKILL_FILE}: ${ref} is excluded from the bundle ("${pattern}")` })
+      const bundle = targetOnly.has(pattern) ? `the ${options.target!.name} bundle` : "the bundle"
+      result.warnings.push({ code: "SKILL_EXCLUDED_REF", message: `${where}/${SKILL_FILE}: ${ref} is excluded from ${bundle} ("${pattern}")` })
     }
     result.skills.push({ name: entry.name, dir, files })
   }

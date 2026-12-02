@@ -9,6 +9,8 @@ skills/release-notes/SKILL.md      Skill (본문이 references/style.md 를 가�
 skills/release-notes/references/   묶음에 들어간다
 skills/release-notes/evals/        기본 제외 (Skill 루트 evals/)
 skills/release-notes/docs/         skills.exclude "*/docs/"
+skills/release-notes/scripts/      ChatGPT 묶음에만: skills.targets.claude.exclude "*/scripts/" (Claude 디렉터리는 Verified 조직이
+                                   아니면 스크립트를 받지 않는다)
 skills/release-notes/.gitignore    기본 제외 (점 파일)
 assets/notes.svg                   ChatGPT 목록 · 입력창 아이콘
 PLUGIN_README.md · LICENSE          plugin.readme · licenseFile → 모든 묶음 루트 README.md · LICENSE (Claude 디렉터리 제출 요건)
@@ -18,13 +20,15 @@ PLUGIN_README.md · LICENSE          plugin.readme · licenseFile → 모든 묶
 
 ```bash
 npm run build          # mext build --target all
+# warning: skills/release-notes/SKILL.md: scripts/group_changes.py is excluded from the claude bundle ("*/scripts/")
+#   (의도한 경고: SKILL.md 는 스크립트가 없으면 손으로 묶으라고 안내한다)
 # Plugin (openai): .mext/targets/openai/ (release-notes@0.1.0, 1 skill)
 # Plugin (claude): .mext/targets/claude/ (release-notes@0.1.0, 1 skill, marketplace.json)
 # Try: claude --plugin-dir .mext/targets/claude · claude plugin validate … · claude plugin marketplace add ./.mext/targets/claude
 
 npm run build:upload   # mext build --target openai --bundle upload --archive → .mext/targets/openai-upload.zip
 npm run build:portal   # mext build --target openai --bundle portal --archive → .mext/targets/openai-portal.zip
-# Archive: .mext/targets/openai-portal.zip (6 files, … KB). Submit: OpenAI developer portal > Create plugin > Skills only
+# Archive: .mext/targets/openai-portal.zip (7 files, … KB). Submit: https://platform.openai.com/plugins > Upload new or existing plugin (requires individual or business verification)
 ```
 
 `build:portal` = ChatGPT 공개 디렉터리 제출 (Skills only) 묶음. .app.json · mcp.json 을 넣지 않고 제출 한도
@@ -43,7 +47,7 @@ npm run test:plugin -- --no-codex   # mext test --target all: 묶음 검사 · c
 claude --plugin-dir .mext/targets/claude     # /release-notes:release-notes
 ```
 
-ChatGPT: Plugins > Upload plugin 에 `.mext/targets/openai-upload.zip`. 공개 디렉터리: OpenAI developer portal > Create plugin > Skills only 에 `.mext/targets/openai-portal.zip`.
+ChatGPT: Plugins > Upload plugin 에 `.mext/targets/openai-upload.zip`. 공개 디렉터리: https://platform.openai.com/plugins > Upload new or existing plugin 에 `.mext/targets/openai-portal.zip` (개인 · 사업자 인증 필요).
 Claude 디렉터리 제출 전 확인: `claude plugin validate .mext/targets/claude --profile directory` (README_MISSING 없음). Claude Chat: Customize > Plugins > Upload plugin (`.mext/targets/claude` 폴더 zip).
 
 `mext dev` · `mext serve` = 실행할 서버가 없어 exit 1 (안내 출력). `mext start` = `.mext/manifest.json` 이 없어 "mext build 먼저" 오류.

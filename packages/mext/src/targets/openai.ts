@@ -5,7 +5,7 @@ import { appIdFormatMessage, OPENAI_APP_FILE, OPENAI_APP_ID, OPENAI_INTERFACE_PA
 import type { BuildIssue } from "../errors.ts"
 import type { PluginConfig } from "../plugin.ts"
 import { registryLabelFindings } from "../entrypoint-labels.ts"
-import { collectSkills, SKILLS_DIR } from "../skills.ts"
+import { collectSkills, SKILLS_DIR, skillsOptionsFor } from "../skills.ts"
 import { ARCHIVE_MAX_BYTES, archiveProblems, zipArchive } from "../zip.ts"
 import { MCP_CONFIG_FILE, MCP_SCHEMA, mcpConfigProblems, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA, pluginManifestProblems, pluginPathProblem } from "./agent-plugins.ts"
 import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
@@ -76,7 +76,7 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     ...(Object.keys(extensions).length > 0 ? { extensions } : {}),
   }
   // Skill 먼저 묶는다: extensions 경로 값이 skills/ 를 가리킬 수 있다 (onboardingSkill)
-  const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), exclude: input.skills?.exclude })
+  const skills = collectSkills(input.cwd, { ...(input.registry ? { registry: input.registry } : {}), ...skillsOptionsFor(input.skills, "openai") })
   for (const skill of skills.skills) {
     for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
   }
@@ -186,9 +186,9 @@ export function openAiSummary(bundle: TargetBundle, dir: string): string {
   ]
   const lines = [`Plugin (${bundle.target}${bundle.bundle !== undefined ? `, ${bundle.bundle}` : ""}): ${dir}/ (${parts.join(", ")})`]
   if (bundle.archive !== undefined) {
-    const where = bundle.bundle === "portal" ? "Submit: OpenAI developer portal > Create plugin > Skills only" : "Upload: ChatGPT > Plugins > Upload plugin"
+    const where = bundle.bundle === "portal" ? PORTAL_SUBMIT : "Upload: ChatGPT > Plugins > Upload plugin"
     lines.push(`Archive: ${dir}.zip (${bundle.files.size} files, ${(bundle.archive.byteLength / 1024).toFixed(1)} KB). ${where}`)
-  } else if (bundle.bundle === "portal") lines.push("Submit: OpenAI developer portal > Create plugin > Skills only (zip the folder, or build with --archive)")
+  } else if (bundle.bundle === "portal") lines.push(`${PORTAL_SUBMIT} · zip the folder, or build with --archive`)
   if (bundle.marketplace !== undefined) {
     // 홈에 쓰지 않는다: 명령만 안내
     lines.push(
@@ -200,6 +200,9 @@ export function openAiSummary(bundle: TargetBundle, dir: string): string {
   }
   return lines.join("\n")
 }
+
+/** 공개 디렉터리 제출 안내 (developers.openai.com plugins/deploy/submission, 2026-12-02) */
+const PORTAL_SUBMIT = "Submit: https://platform.openai.com/plugins > Upload new or existing plugin (requires individual or business verification)"
 
 /** semver 2.0 (submission plugin_version_*: 명시적인 semver) */
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/

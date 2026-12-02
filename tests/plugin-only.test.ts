@@ -216,6 +216,7 @@ describe("mext test --target: plugin 전용 프로젝트", () => {
       { status: "warn", message: `PLUGIN_TARGET: ${LOGO_WARNING.slice("warning: ".length, -1)}` },
     ])
     assert.equal(report.steps.find((s) => s.target === "openai" && s.name === "manual")?.items[0]?.message, "ChatGPT: upload the plugin (Plugins > Upload plugin); the skills answer in a chat")
+    assert.match(report.steps.find((s) => s.target === "openai" && s.name === "manual")?.items[1]?.message ?? "", /^ChatGPT public directory: https:\/\/platform\.openai\.com\/plugins > Upload new or existing plugin/)
     const human = await mext(dir, ["test", "--target", "claude", "--no-claude"])
     assert.match(human.stdout, /^mext test --target claude: - as -\n/)
   })
@@ -240,13 +241,15 @@ describe("mext test --target: plugin 전용 프로젝트", () => {
 })
 
 describe("examples/12-skills-plugin", () => {
-  test("mext build --target all = 경고 없음 · 묶음 = README.md · LICENSE · SKILL.md · references/ (evals/ · docs/ · .gitignore 없음). portal 통과. claude 가 있으면 validate 통과", async () => {
+  test("mext build --target all = 경고 = claude 묶음 scripts/ 제외 참조만 · 묶음 = README.md · LICENSE · SKILL.md · references/ (evals/ · docs/ · .gitignore 없음, scripts/ = openai 만). portal 통과. claude 가 있으면 validate 통과", async () => {
     const dir = join(tmp, "example-12")
     cpSync(join(root, "examples/12-skills-plugin"), dir, { recursive: true, filter: (src) => !src.includes(`${sep}.mext`) })
     const r = await mext(dir, ["build", "--target", "all"])
     assert.equal(r.code, 0, r.stderr)
-    assert.equal(r.stderr, "")
+    // skills.targets.claude.exclude "*/scripts/" (Claude 디렉터리 제한 파일) → claude 묶음만 제외 참조 경고. 제한 파일 경고 없음
+    assert.equal(r.stderr, 'warning: skills/release-notes/SKILL.md: scripts/group_changes.py is excluded from the claude bundle ("*/scripts/")\n')
     const skill = ["skills/release-notes/SKILL.md", "skills/release-notes/references/style.md"]
+    const script = "skills/release-notes/scripts/group_changes.py"
     assert.deepEqual(listFiles(join(dir, ".mext")), [
       "targets/claude/.claude-plugin/marketplace.json",
       "targets/claude/.claude-plugin/plugin.json",
@@ -258,12 +261,17 @@ describe("examples/12-skills-plugin", () => {
       "targets/openai/assets/notes.svg",
       "targets/openai/plugin.json",
       ...skill.map((f) => `targets/openai/${f}`),
+      `targets/openai/${script}`,
     ])
     if (hasClaude) {
       for (const file of [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
         const v = spawnSync("claude", ["plugin", "validate", join(dir, ".mext/targets/claude", file)], { encoding: "utf8", timeout: 60_000 })
         assert.equal(v.status, 0, v.stdout + v.stderr)
       }
+      // 디렉터리 제출 검사: README_MISSING 없음 (plugin.readme)
+      const d = spawnSync("claude", ["plugin", "validate", join(dir, ".mext/targets/claude"), "--profile", "directory"], { encoding: "utf8", timeout: 60_000 })
+      assert.equal(d.status, 0, d.stdout + d.stderr)
+      assert.doesNotMatch(d.stdout + d.stderr, /README_MISSING/)
     }
     // 공개 디렉터리 제출 묶음 (제출 규칙 P1 통과)
     const portal = await mext(dir, ["build", "--target", "openai", "--bundle", "portal", "--archive"])
@@ -275,6 +283,7 @@ describe("examples/12-skills-plugin", () => {
       "assets/notes.svg",
       "plugin.json",
       ...skill,
+      script,
     ])
   })
 })

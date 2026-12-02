@@ -137,7 +137,10 @@ describe("mext build --target claude", () => {
       "termsOfServiceUrl",
     ])
     assert.equal(manifest.displayName, "Full")
-    assert.deepEqual(readFileSync(join(out, "assets/icon.png")), png(512, 512))
+    // icon = 디렉터리 권장 위치 .claude-plugin/icon.png (원본 경로에는 없다, specs/extensions.md §3.3)
+    assert.equal(manifest.icon, "./.claude-plugin/icon.png")
+    assert.deepEqual(readFileSync(join(out, ".claude-plugin/icon.png")), png(512, 512))
+    assert.equal(existsSync(join(out, "assets")), false)
     assert.deepEqual(JSON.parse(readFileSync(join(out, ".claude-plugin/marketplace.json"), "utf8")), {
       name: "full-plugins",
       owner: { name: "A", url: "https://a.example" },
@@ -151,7 +154,7 @@ describe("mext build --target claude", () => {
     const plugin = (await loadConfig(dir)).plugin!
     const one = target(dir, plugin)
     const two = target(dir, plugin)
-    assert.deepEqual([...one.files.keys()], [".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", ".mcp.json", "assets/icon.png", "skills/a-skill/SKILL.md"])
+    assert.deepEqual([...one.files.keys()], [".claude-plugin/icon.png", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", ".mcp.json", "skills/a-skill/SKILL.md"])
     assert.deepEqual([...one.files].map(([k, v]) => [k, Buffer.from(v).toString("hex")]), [...two.files].map(([k, v]) => [k, Buffer.from(v).toString("hex")]))
   })
 
@@ -219,10 +222,17 @@ describe("mext build --target claude", () => {
     ])
     assert.deepEqual(icon("./assets/small.png"), [["PLUGIN_TARGET", "com.anthropic/icon: ./assets/small.png: 256x256px; the Anthropic directory listing needs a square PNG or JPEG, 512 to 2048 px, under 2 MB"]])
     assert.deepEqual(icon("./assets/ok.png"), [])
+    // JPEG = .claude-plugin/icon.jpg (확장자 대소문자 무시) · 그 밖 = icon.<확장자>
+    for (const [source, dest] of [["./assets/Photo.JPEG", ".claude-plugin/icon.jpg"], ["./assets/icon.svg", ".claude-plugin/icon.svg"], ["./assets/ok.png", ".claude-plugin/icon.png"]] as const) {
+      if (source === "./assets/Photo.JPEG") writeFileSync(join(dir, "assets/Photo.JPEG"), png(512, 512))
+      const bundle = target(dir, { name: "p", extensions: { "com.anthropic": { icon: source } } })
+      assert.deepEqual([...bundle.files.keys()].filter((f) => f !== ".claude-plugin/plugin.json"), [dest], source)
+      assert.equal((JSON.parse(Buffer.from(bundle.files.get(".claude-plugin/plugin.json")!).toString()) as { icon: string }).icon, `./${dest}`)
+    }
     // 없는 파일 = 오류 (복사 실패 + 경로 값)
     assert.deepEqual(issuesOf(target(dir, { name: "p", extensions: { "com.anthropic": { icon: "./assets/missing.png" } } })), [
       ["INVALID_PLUGIN", "com.anthropic/icon: ./assets/missing.png not found"],
-      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: icon points to ./assets/missing.png, which is not in the bundle"],
+      ["INVALID_PLUGIN", ".claude-plugin/plugin.json: icon points to ./.claude-plugin/icon.png, which is not in the bundle"],
     ])
   })
 

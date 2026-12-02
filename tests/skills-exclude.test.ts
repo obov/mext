@@ -27,7 +27,9 @@ function writeProject(name: string, files: Record<string, string>): string {
 describe("Skill 제외 (specs/extensions.md §5.1 · §2.5)", () => {
   const PLUGIN: PluginConfig = { name: "p", version: "1.0.0", author: { name: "A" } }
   const skill = (name: string, body = ""): string => `---\nname: ${name}\ndescription: Does ${name}\n---\n${body}`
-  const bundleOf = (cwd: string, exclude?: string[]) => claudeTarget({ cwd, plugin: PLUGIN, catalog: featureCatalog([]), ...(exclude ? { skills: { exclude } } : {}) })
+  // 제한 파일 경고 (§5.2) = 이 파일의 주제가 아니다 (tests/claude-restricted.test.ts)
+  const VERIFIED: PluginConfig = { ...PLUGIN, extensions: { "com.anthropic": { verifiedOrganization: true } } }
+  const bundleOf = (cwd: string, exclude?: string[]) => claudeTarget({ cwd, plugin: VERIFIED, catalog: featureCatalog([]), ...(exclude ? { skills: { exclude } } : {}) })
   const skillFiles = (bundle: { files: ReadonlyMap<string, Uint8Array> }) => [...bundle.files.keys()].filter((f) => f.startsWith("skills/"))
 
   test("기본 목록: 점 파일 · 폴더 (어느 깊이든) · node_modules · __pycache__ · *.pyc · Skill 루트 evals/ (깊은 evals 는 남는다)", () => {
@@ -118,10 +120,47 @@ describe("Skill 제외 (specs/extensions.md §5.1 · §2.5)", () => {
     )
   })
 
+  test("skills.targets: target 전용 패턴은 그 target 의 모든 묶음에만 (기본 ∪ exclude ∪ target). 제외 참조 = 그 묶음 문구", () => {
+    const dir = writeProject("targets", {
+      "skills/a/SKILL.md": skill("a", "Run `scripts/check.py` after editing. See `docs/notes.md`.\n"),
+      "skills/a/scripts/check.py": "x",
+      "skills/a/docs/notes.md": "x",
+      "skills/a/references/r.md": "x",
+    })
+    const skills = { exclude: ["docs/"], targets: { claude: { exclude: ["*/scripts/", "docs/"] } } }
+    const catalog = featureCatalog([])
+    const claude = claudeTarget({ cwd: dir, plugin: PLUGIN, catalog, skills })
+    const refs = (b: { warnings: { code: string; message: string }[] }) => b.warnings.filter((w) => w.code === "SKILL_EXCLUDED_REF").map((w) => w.message)
+    assert.deepEqual(skillFiles(claude), ["skills/a/SKILL.md", "skills/a/references/r.md"])
+    assert.deepEqual(refs(claude), [
+      'skills/a/SKILL.md: scripts/check.py is excluded from the claude bundle ("*/scripts/")',
+      'skills/a/SKILL.md: docs/notes.md is excluded from the bundle ("docs/")',
+    ])
+    for (const bundle of [undefined, "upload", "local", "portal"] as const) {
+      const openai = openAiTarget({ cwd: dir, plugin: { ...PLUGIN, mcp: { url: "https://x.example.com/mcp" } }, catalog, skills, ...(bundle ? { bundle } : {}) })
+      assert.deepEqual(skillFiles(openai), ["skills/a/SKILL.md", "skills/a/references/r.md", "skills/a/scripts/check.py"], bundle)
+      assert.deepEqual(refs(openai), ['skills/a/SKILL.md: docs/notes.md is excluded from the bundle ("docs/")'], bundle)
+    }
+    // openai 전용
+    const only = openAiTarget({ cwd: dir, plugin: PLUGIN, catalog, skills: { targets: { openai: { exclude: ["references/"] } } } })
+    assert.deepEqual(skillFiles(only), ["skills/a/SKILL.md", "skills/a/docs/notes.md", "skills/a/scripts/check.py"])
+    assert.deepEqual(skillFiles(claudeTarget({ cwd: dir, plugin: PLUGIN, catalog, skills: { targets: { openai: { exclude: ["references/"] } } } })), [
+      "skills/a/SKILL.md",
+      "skills/a/docs/notes.md",
+      "skills/a/references/r.md",
+      "skills/a/scripts/check.py",
+    ])
+  })
+
   test("설정 오류 (모양 · 패턴)", async () => {
     const bad: [unknown, RegExp][] = [
       [[], /skills must be an object/],
-      [{ include: [] }, /skills: unknown key: include \(exclude\)/],
+      [{ include: [] }, /skills: unknown key: include \(exclude, targets\)/],
+      [{ targets: [] }, /skills\.targets must be an object/],
+      [{ targets: { codex: {} } }, /skills\.targets: unknown key codex \(openai, claude\)/],
+      [{ targets: { claude: [] } }, /skills\.targets\.claude must be an object/],
+      [{ targets: { claude: { include: [] } } }, /skills\.targets\.claude: unknown key: include \(exclude\)/],
+      [{ targets: { openai: { exclude: ["!x"] } } }, /skills\.targets\.openai\.exclude\[0\] "!x" ! \(negation\)/],
       [{ exclude: "docs/" }, /skills\.exclude must be an array of patterns/],
       [{ exclude: ["!docs"] }, /skills\.exclude\[0\] "!docs" ! \(negation\), \[ \] and \\ are not supported/],
       [{ exclude: ["a/../b"] }, /skills\.exclude\[0\] "a\/\.\.\/b" must not contain empty, \. or \.\. segments/],

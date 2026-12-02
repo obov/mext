@@ -4,7 +4,9 @@ import { defineConfig } from "@obov/mext"
 // mext build --target all → .mext/targets/openai/ · claude/ (서버 산출물 없음)
 export default defineConfig({
   // 기본 제외 (점 파일 · node_modules · __pycache__ · *.pyc · Skill 루트 evals/) 에 더한다. skills/ 기준 패턴 (specs/extensions.md §2.5)
-  skills: { exclude: ["*/docs/"] },
+  // targets.claude = Claude 묶음에서만 더 뺀다: Claude 디렉터리는 Verified 조직이 아니면 스크립트를 받지 않는다 (§5.2 제한 파일).
+  // ChatGPT 묶음 (기본 · upload · portal) 에는 scripts/ 가 남는다
+  skills: { exclude: ["*/docs/"], targets: { claude: { exclude: ["*/scripts/"] } } },
   plugin: {
     name: "release-notes",
     version: "0.1.0",
