@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { relative, resolve } from "node:path"
 import type { AuditEvent } from "../audit.ts"
-import { httpServerOptions, loadConfig, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir, startApp } from "../config.ts"
+import { httpServerOptions, isPluginOnlyProject, loadConfig, PLUGIN_ONLY_MESSAGE, mcpDeclarations, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir, startApp } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
 import { loadPromptSet, withPrompts } from "../prompt.ts"
@@ -29,7 +29,8 @@ import { tapAudit } from "./dev-tap.ts"
 
 /** 자식 → 부모 */
 export type DevChildMessage =
-  | { type: "error"; message: string }
+  /** pluginOnly = plugin 전용 프로젝트 (specs/extensions.md §5.3): 첫 자식이면 mext dev 가 시작하지 않고 끝난다 */
+  | { type: "error"; message: string; pluginOnly?: true }
   /** 감사 tap (spec §10): 호출 1건의 감사 이벤트 */
   | { type: "audit"; event: AuditEvent }
   /** 화면 번들 입력 파일 (절대 경로, specs/apps.md §9). 감시 대상 추가 */
@@ -46,7 +47,6 @@ export type DevChildMessage =
       server: { host?: string; port?: number }
     }
   | { type: "ready"; port: number; commands: number }
-  | { type: "error"; message: string }
 
 /** 부모 → 자식. retire = 새 자식으로 교체됨 (listen 스트림을 닫고 진행 중 요청은 끝까지), shutdown = 종료 */
 export type DevParentMessage = { type: "shutdown" } | { type: "retire" }
@@ -66,6 +66,10 @@ async function main(): Promise<void> {
   // register() = 명령어 · config import 전
   const instrumentation = await loadProjectInstrumentation(cwd)
   const config = await loadConfig(cwd)
+  if (isPluginOnlyProject(cwd, config)) {
+    await send({ type: "error", message: PLUGIN_ONLY_MESSAGE, pluginOnly: true })
+    process.exit(1)
+  }
   const commandsDir = resolveCommandsDir(cwd, config)
   const routesDir = resolveRoutesDir(cwd, config)
   const resourcesDir = resolveResourcesDir(cwd, config)

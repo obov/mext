@@ -241,6 +241,18 @@ export function resolveCommandsDir(cwd: string, config: MextConfig): string {
   return resolve(cwd, config.commandsDir ?? "commands")
 }
 
+/**
+ * plugin 전용 프로젝트 (specs/extensions.md §5.3): plugin 설정 있음 · commandsDir · resourcesDir · promptsDir · routesDir 폴더 없음 ·
+ * cli · api 설정 없음. 서버 산출물 · 서버 실행이 없는 프로젝트
+ */
+export function isPluginOnlyProject(cwd: string, config: MextConfig): boolean {
+  if (config.plugin === undefined || config.cli !== undefined || config.api !== undefined) return false
+  return [resolveCommandsDir, resolveResourcesDir, resolvePromptsDir, resolveRoutesDir].every((dir) => !existsSync(dir(cwd, config)))
+}
+
+/** plugin 전용 프로젝트에서 서버 명령 (mext dev · serve) 이 내는 안내 (specs/extensions.md §5.3) */
+export const PLUGIN_ONLY_MESSAGE = "no commands/: this project only builds plugin bundles (mext build --target all · mext test --target all)"
+
 /** resources/ 절대 경로 */
 export function resolveResourcesDir(cwd: string, config: MextConfig): string {
   return resolve(cwd, config.resourcesDir ?? "resources")

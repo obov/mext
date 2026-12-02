@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url"
 import {
   APP_CLOSE_TIMEOUT_MS,
   CONFIG_FILE,
+  isPluginOnlyProject,
   loadConfig,
+  PLUGIN_ONLY_MESSAGE,
   mcpStdioDeclarations,
   resolveCommandsDir,
   resolveLocalPrincipal,
@@ -108,6 +110,7 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
   try {
     const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
+    if (isPluginOnlyProject(io.cwd, config)) throw new Error(PLUGIN_ONLY_MESSAGE)
     const registry = withPrompts(
       withResources(await loadRegistry(resolveCommandsDir(io.cwd, config), config), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
@@ -200,6 +203,10 @@ async function supervise(args: DevArgs, io: CliIo): Promise<number> {
   const supervisor = new DevSupervisor(cwd, log, createDevAuditHub(auditToken))
   try {
     const first = await supervisor.start()
+    if (supervisor.pluginOnly) {
+      io.stderr.write(formatError(new Error(PLUGIN_ONLY_MESSAGE), DEV_PROG))
+      return EXIT.error
+    }
     const host = args.host ?? first?.host ?? DEFAULT_HOST
     const port = args.port ?? first?.port ?? DEFAULT_PORT
     const url = await supervisor.listen(host, port)
@@ -265,6 +272,8 @@ class DevSupervisor {
   private firstConfig: ((server: { host?: string; port?: number } | undefined) => void) | undefined
   /** 감사 tap: 자식이 넘긴 이벤트 보관 · endpoint */
   private readonly audit: DevAuditHub
+  /** 첫 자식이 plugin 전용 프로젝트를 보고함 (specs/extensions.md §5.3) */
+  pluginOnly = false
 
   constructor(cwd: string, log: (line: string) => void, audit: DevAuditHub) {
     this.cwd = cwd
@@ -324,6 +333,7 @@ class DevSupervisor {
       else if (message.type === "watch") this.onWatch(message.files)
       else if (message.type === "error") {
         failed = true
+        if (message.pluginOnly === true && this.firstConfig) this.pluginOnly = true
         this.onLoadFailed(child, message.message)
       }
     })
@@ -390,6 +400,8 @@ class DevSupervisor {
       this.firstConfig(undefined)
       this.firstConfig = undefined
     }
+    // plugin 전용 프로젝트 = 서버 없음. supervise 가 listen 전에 끝낸다
+    if (this.pluginOnly) return
     if (this.current) {
       this.log(`reload failed; still serving the previous version. Fix the error and save to retry.\n${indent(message)}`)
     } else {

@@ -657,9 +657,11 @@ mext build        --target 필요. 없음 = 사용법 오류 (exit 2) "no comman
                     Plugin (openai): .mext/targets/openai/ (demo-plugin@1.0.0, 1 skill)
                     Plugin (claude): .mext/targets/claude/ (demo-plugin@1.0.0, 1 skill, marketplace.json)
                     Try: claude --plugin-dir .mext/targets/claude · claude plugin validate … · claude plugin marketplace add ./.mext/targets/claude
-                  BuildResult.manifest = 없음 (API: plugin 전용 빌드에서만 비어 있다)
-mext dev · serve  시작 실패 exit 1: "<prog>: no commands/: this project only builds plugin bundles (mext build --target all · mext test --target all)"
-                  (--stdio 포함). 서버를 띄우지 않는다
+                  API = buildPlugin(options) → { outDir, files, warnings, target?, targets } (plugin 전용 프로젝트가 아님 = Error).
+                  buildProject = 서버 빌드 그대로 (BuildResult.manifest 필수 유지, plugin 전용 프로젝트 = COMMANDS_DIR_MISSING)
+mext dev · serve  시작 실패 exit 1: "error: no commands/: this project only builds plugin bundles (mext build --target all · mext test --target all)"
+                  (--stdio 포함). 서버를 띄우지 않는다. mext dev 감독 프로세스는 사용자 코드를 읽지 않으므로 첫 서버 자식이 판정해 알린다
+                  (dev 실행 중 commands/ 를 지운 경우 = 지금처럼 로드 오류, 이전 자식이 계속 처리)
 mext start        지금과 같다 (.mext/ 만 읽는다. manifest.json 없음 = "mext build 먼저" 오류). 소스를 읽어 판정하지 않는다
 mext test         단계 1 (산출물) · codex · claude validate · 수동 체크리스트 = 그대로. 명령어 참조 · entrypoint 판정 = 하지 않는다
   --target        시험 대상 서버: --url · MEXT_URL 이 있으면 지금처럼 그 서버를 점검한다 (plugin.mcp 서버 확인 용도)

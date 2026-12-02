@@ -1,5 +1,6 @@
 import { relative, sep } from "node:path"
-import { buildProject, type BuildOptions, type BuildResult } from "../build.ts"
+import { buildPlugin, buildProject, type BuildOptions, type BuildResult, type PluginBuildResult } from "../build.ts"
+import { isPluginOnlyProject, loadConfig } from "../config.ts"
 import type { BuildManifestCommand } from "../manifest.ts"
 import { runtimeExec } from "../runtime.ts"
 import { BUNDLES, TARGET_ALL, TargetUsageError, TARGETS } from "../targets/common.ts"
@@ -48,9 +49,11 @@ export async function runBuild(argv: readonly string[], io: CliIo, options: Omit
     }
     return usage(`unexpected argument "${tok}"`)
   }
-  let result: BuildResult
+  let result: BuildResult | PluginBuildResult
   try {
-    result = await buildProject({
+    // plugin 전용 프로젝트 (commands/ 없음, specs/extensions.md §5.3) = 묶음만
+    const build = isPluginOnlyProject(io.cwd, await loadConfig(io.cwd)) ? buildPlugin : buildProject
+    result = await build({
       ...options,
       cwd: io.cwd,
       ...(target !== undefined ? { target } : {}),
@@ -63,8 +66,13 @@ export async function runBuild(argv: readonly string[], io: CliIo, options: Omit
     return exitCodeOf(error)
   }
   for (const w of result.warnings) io.stderr.write(`warning: ${w.message}\n`)
-  io.stdout.write(formatBuildSummary(result, io.cwd))
+  io.stdout.write("manifest" in result ? formatBuildSummary(result, io.cwd) : formatPluginSummary(result, io.cwd))
   return EXIT.ok
+}
+
+/** plugin 전용 빌드 출력: 묶음 줄 + 다음 단계 안내만 (specs/extensions.md §5.3) */
+export function formatPluginSummary(result: PluginBuildResult, cwd: string): string {
+  return `${result.targets.map((target) => targetSummary(target, relative(cwd, target.dir).split(sep).join("/"))).join("\n")}\n`
 }
 
 /** 성공 요약 + 명령어 표 (ID · 안전성 · scopes), next build 의 route 표와 같은 역할 */
@@ -77,11 +85,16 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   const lines = [
     `Built ${dir}/ (${n} command${n === 1 ? "" : "s"}, buildId ${manifest.buildId})`,
     "",
-    ...table([
-      ["Command", "Safety", "Scopes", ...(hasUi ? ["UI"] : [])],
-      ...manifest.commands.map((c) => [c.id, safetyOf(c), c.scopes.join(", ") || "-", ...(hasUi ? [uiOf(c)] : [])]),
-    ]).map((l) => `  ${l}`),
-    "",
+    // 명령어 0개 = 표 없음 (머리줄만 남는 표)
+    ...(n > 0
+      ? [
+          ...table([
+            ["Command", "Safety", "Scopes", ...(hasUi ? ["UI"] : [])],
+            ...manifest.commands.map((c) => [c.id, safetyOf(c), c.scopes.join(", ") || "-", ...(hasUi ? [uiOf(c)] : [])]),
+          ]).map((l) => `  ${l}`),
+          "",
+        ]
+      : []),
     ...(manifest.routes?.length
       ? [
           ...table([
@@ -169,6 +182,7 @@ export function buildHelp(): string {
     ]).map((l) => `  ${l}`),
     "",
     "Requires rolldown (npm install --save-dev rolldown). Package imports stay external.",
+    "Without commands/ (skills/ and plugin only): --target writes the plugin bundles only (no server files, no rolldown).",
     "All validation errors are reported at once (exit 1).",
   ]
   return `${lines.join("\n")}\n`

@@ -4,7 +4,7 @@ import { isBuiltin } from "node:module"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
-import { CONFIG_FILE, loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
+import { CONFIG_FILE, isPluginOnlyProject, loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
 import { exposedRegistry } from "./expose.ts"
 import { manifestApi, resolveApi } from "./http/config.ts"
@@ -23,7 +23,7 @@ import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typeg
 import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
 import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
 import { featureCatalog } from "./catalog.ts"
-import { assertBundle, assertTarget, targetDirName, TARGETS_DIR, type BundleKind, type TargetBundle } from "./targets/common.ts"
+import { assertBundle, assertTarget, targetDirName, TargetUsageError, TARGETS_DIR, type BundleKind, type TargetBundle } from "./targets/common.ts"
 import { targetBundles } from "./targets/index.ts"
 import { manifestUi, uiApprovalWarnings, uiProjectIssues, uiUri, uiViewFile } from "./ui.ts"
 import { bundleUiViews } from "./ui-bundle.ts"
@@ -120,6 +120,19 @@ export interface BuildResult {
   targets?: Array<TargetBundle & { dir: string }>
 }
 
+/** plugin 전용 빌드 결과 (specs/extensions.md §5.3): 서버 산출물 없음 · .mext/targets/** 만 */
+export interface PluginBuildResult {
+  /** 산출 폴더 절대 경로 */
+  outDir: string
+  /** outDir 기준 생성 파일 (posix, 정렬) */
+  files: string[]
+  warnings: BuildWarning[]
+  /** 묶음 하나일 때 */
+  target?: TargetBundle & { dir: string }
+  /** 묶음 전부 (all = openai · claude 순) */
+  targets: Array<TargetBundle & { dir: string }>
+}
+
 /** rolldown 을 찾을 수 없음. message 에 설치 명령 */
 export class RolldownUnavailableError extends Error {
   readonly installCommand: string
@@ -140,13 +153,7 @@ export class RolldownUnavailableError extends Error {
  * 4. server.js · handler.js (얇은 생성 파일, 런타임 = @obov/mext/start) · package.json (type module) · manifest.json (마지막)
  */
 export async function buildProject(options: BuildOptions = {}): Promise<BuildResult> {
-  const cwd = resolve(options.cwd ?? process.cwd())
-  const outDir = resolve(cwd, options.outDir ?? BUILD_DIR)
-  // 빌드 전 outDir 을 비우므로 프로젝트 폴더 자체 · 상위는 거부
-  const up = relative(outDir, cwd)
-  if (up === "" || (!up.startsWith("..") && !isAbsolute(up))) {
-    throw new Error(`mext build: outDir must not be the project directory or its parent (${outDir})`)
-  }
+  const { cwd, outDir } = buildPaths(options)
   const rolldown = await requireRolldown(cwd, "mext build", options.importRolldown)
 
   const config = await loadConfig(cwd)
@@ -416,20 +423,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     writeFileSync(join(outDir, file), content)
   }
   if (localBin) chmodSync(join(outDir, LOCAL_BIN_FILE), 0o755)
-  // 묶음 폴더 + 옆 파일 (ZIP · 개인 marketplace)
-  const written = targets.map((target) => {
-    const targetDir = `${TARGETS_DIR}/${targetDirName(target)}`
-    const extras: Array<[string, Uint8Array]> = [
-      ...(target.archive ? [[`${targetDir}.zip`, target.archive] as [string, Uint8Array]] : []),
-      ...(target.marketplace ? [[`${targetDir}.marketplace.json`, target.marketplace] as [string, Uint8Array]] : []),
-    ]
-    for (const [file, content] of target.files) {
-      mkdirSync(dirname(join(outDir, targetDir, file)), { recursive: true })
-      writeFileSync(join(outDir, targetDir, file), content)
-    }
-    for (const [file, content] of extras) writeFileSync(join(outDir, file), content)
-    return { target, targetDir, extras }
-  })
+  const written = writeTargets(outDir, targets)
 
   // 고객 CLI (.mext/cli/, §5): manifest · buildId 확정 후, manifest.json 쓰기 전. 로컬 bin 이면 만들지 않는다
   // 고객 CLI = 원격 실행의 기본 표면 (mcp) 에서 보이는 명령어 · 그 manifestHash (§4 expose). 숨긴 명령어가 없으면 manifest 그대로
@@ -463,7 +457,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...Object.keys(generated),
     BUILD_MANIFEST_FILE,
     ...(cli?.files.map((f) => `${CLI_DIR}/${f}`) ?? []),
-    ...written.flatMap(({ target, targetDir, extras }) => [...[...target.files.keys()].map((f) => `${targetDir}/${f}`), ...extras.map(([f]) => f)]),
+    ...writtenFiles(written),
   ].sort()
   return {
     outDir,
@@ -476,6 +470,83 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(written.length === 1 ? { target: { ...written[0]!.target, dir: join(outDir, written[0]!.targetDir) } } : {}),
     ...(written.length > 0 ? { targets: written.map(({ target, targetDir }) => ({ ...target, dir: join(outDir, targetDir) })) } : {}),
   }
+}
+
+/**
+ * plugin 전용 빌드 (specs/extensions.md §5.3): commands/ 없이 skills/ · plugin 설정만 있는 프로젝트의 --target 묶음.
+ * rolldown · 스캔 · 번들 · 서버 산출물 없음. target 없음 = TargetUsageError. plugin 전용 프로젝트가 아님 = Error (buildProject 를 쓴다)
+ */
+export async function buildPlugin(options: BuildOptions = {}): Promise<PluginBuildResult> {
+  const { cwd, outDir } = buildPaths(options)
+  const config = await loadConfig(cwd)
+  if (!isPluginOnlyProject(cwd, config)) throw new Error("mext build: buildPlugin needs a plugin-only project (plugin settings, no commands/ · resources/ · prompts/ · routes/ · cli · api). Use buildProject")
+  assertBundle(options.target, options.bundle, options.archive)
+  if (options.target === undefined) throw new TargetUsageError(PLUGIN_ONLY_NO_TARGET)
+  assertTarget(options.target, config.plugin, { all: true })
+  const targets = targetBundles(options.target, {
+    cwd,
+    plugin: config.plugin,
+    serverName: config.mcp?.name,
+    catalog: featureCatalog(config.features ?? []),
+    serverIcons: config.mcp?.icons,
+    bundle: options.bundle as BundleKind | undefined,
+    archive: options.archive,
+    skills: config.skills,
+  })
+  const issues = unique(targets.flatMap((t) => t.issues))
+  if (issues.length > 0) throw new MextBuildError(issues)
+  cleanOutDir(outDir)
+  const written = writeTargets(outDir, targets)
+  const all = written.map(({ target, targetDir }) => ({ ...target, dir: join(outDir, targetDir) }))
+  return {
+    outDir,
+    files: writtenFiles(written).sort(),
+    warnings: unique(targets.flatMap((t) => t.warnings)),
+    ...(all.length === 1 ? { target: all[0]! } : {}),
+    targets: all,
+  }
+}
+
+/** plugin 전용 프로젝트의 target 없는 mext build (사용법 오류) */
+export const PLUGIN_ONLY_NO_TARGET = "no commands/: this project only builds plugin bundles. Use --target openai, claude or all"
+
+/** cwd · outDir 절대 경로. 빌드 전 outDir 을 비우므로 프로젝트 폴더 자체 · 상위는 거부 */
+function buildPaths(options: BuildOptions): { cwd: string; outDir: string } {
+  const cwd = resolve(options.cwd ?? process.cwd())
+  const outDir = resolve(cwd, options.outDir ?? BUILD_DIR)
+  const up = relative(outDir, cwd)
+  if (up === "" || (!up.startsWith("..") && !isAbsolute(up))) {
+    throw new Error(`mext build: outDir must not be the project directory or its parent (${outDir})`)
+  }
+  return { cwd, outDir }
+}
+
+interface WrittenTarget {
+  target: TargetBundle
+  targetDir: string
+  extras: Array<[string, Uint8Array]>
+}
+
+/** 묶음 폴더 + 옆 파일 (ZIP · 개인 marketplace) 쓰기 */
+function writeTargets(outDir: string, targets: readonly TargetBundle[]): WrittenTarget[] {
+  return targets.map((target) => {
+    const targetDir = `${TARGETS_DIR}/${targetDirName(target)}`
+    const extras: Array<[string, Uint8Array]> = [
+      ...(target.archive ? [[`${targetDir}.zip`, target.archive] as [string, Uint8Array]] : []),
+      ...(target.marketplace ? [[`${targetDir}.marketplace.json`, target.marketplace] as [string, Uint8Array]] : []),
+    ]
+    for (const [file, content] of target.files) {
+      mkdirSync(dirname(join(outDir, targetDir, file)), { recursive: true })
+      writeFileSync(join(outDir, targetDir, file), content)
+    }
+    for (const [file, content] of extras) writeFileSync(join(outDir, file), content)
+    return { target, targetDir, extras }
+  })
+}
+
+/** outDir 기준 묶음 파일 (정렬 전) */
+function writtenFiles(written: readonly WrittenTarget[]): string[] {
+  return written.flatMap(({ target, targetDir, extras }) => [...[...target.files.keys()].map((f) => `${targetDir}/${f}`), ...extras.map(([f]) => f)])
 }
 
 /**

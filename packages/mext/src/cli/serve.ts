@@ -1,7 +1,9 @@
 import { resolve } from "node:path"
 import {
   httpServerOptions,
+  isPluginOnlyProject,
   loadConfig,
+  PLUGIN_ONLY_MESSAGE,
   mcpDeclarations,
   resolveCommandsDir,
   resolvePromptsDir,
@@ -67,6 +69,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     // register() = 설정 · 명령어 import 전
     const instrumentation = await loadProjectInstrumentation(io.cwd)
     const config = await loadConfig(io.cwd)
+    if (isPluginOnlyProject(io.cwd, config)) throw new Error(PLUGIN_ONLY_MESSAGE)
     const registry = withPrompts(
       withResources(await loadRegistry(resolveCommandsDir(io.cwd, config), config), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
