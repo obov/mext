@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.0](https://github.com/obov/mext/compare/v0.12.0...v0.13.0) (2026-12-02)
+
+
+### Features
+
+* **extensions:** --bundle portal 로 ChatGPT 공개 디렉터리 Skills only 제출 묶음 ([7b53e7d](https://github.com/obov/mext/commit/7b53e7d2c013732d37adf6249b5eeee4e7e0236c))
+* **extensions:** plugin README · LICENSE · ChatGPT 공개 제출 묶음 (--bundle portal) ([91441f9](https://github.com/obov/mext/commit/91441f9de9b0b4822b4416e40bbe6b2333998984))
+* **extensions:** plugin.readme · licenseFile (묶음 루트 README.md · LICENSE) ([3790df2](https://github.com/obov/mext/commit/3790df2d46446f43c0906db623f2ad5fa88a92f3))
+
 ## [0.12.0](https://github.com/obov/mext/compare/v0.11.0...v0.12.0) (2026-12-02)
 
 
