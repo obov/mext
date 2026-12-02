@@ -151,6 +151,30 @@ export function emitPluginFeatures(input: TargetInput, plugin: PluginConfig, tar
   }
 }
 
+/** plugin.readme · licenseFile → plugin 루트 파일 이름 (specs/extensions.md §2.2) */
+export const PLUGIN_DOC_FILES = { readme: "README.md", licenseFile: "LICENSE" } as const
+
+/**
+ * plugin.readme · licenseFile 을 묶음 루트 README.md · LICENSE 로 넣는다 (모든 target · 묶음 종류).
+ * 기능 emit 이 같은 파일을 냈으면 fail. 반환 = README 내용 (없으면 undefined)
+ */
+export function addPluginDocFiles(input: TargetInput, plugin: PluginConfig, files: Map<string, Uint8Array>, fail: (message: string) => void): Uint8Array | undefined {
+  let readme: Uint8Array | undefined
+  for (const [key, file] of Object.entries(PLUGIN_DOC_FILES) as Array<[keyof typeof PLUGIN_DOC_FILES, string]>) {
+    const path = plugin[key]
+    if (path === undefined) continue
+    if (files.has(file)) {
+      fail(`plugin.${key}: ${file} is also emitted by a feature`)
+      continue
+    }
+    const bytes = readProjectFile(input.cwd, path, `plugin.${key}: `, fail)
+    if (bytes === undefined) continue
+    files.set(file, bytes)
+    if (key === "readme") readme = bytes
+  }
+  return readme
+}
+
 /** 프로젝트 루트 기준 "./" 경로 파일 읽기. 루트 밖 · 심볼릭 링크 · 없음 = fail 후 undefined */
 export function readProjectFile(cwd: string, path: string, prefix: string, fail: (message: string) => void): Uint8Array | undefined {
   const problem = pluginPathProblem(path)

@@ -7,7 +7,7 @@ import { registryLabelFindings } from "../entrypoint-labels.ts"
 import { collectSkills, SKILLS_DIR } from "../skills.ts"
 import { ARCHIVE_MAX_BYTES, archiveProblems, zipArchive } from "../zip.ts"
 import { MCP_CONFIG_FILE, MCP_SCHEMA, mcpConfigProblems, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA, pluginManifestProblems, pluginPathProblem } from "./agent-plugins.ts"
-import { emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
+import { addPluginDocFiles, emitPluginFeatures, isRecord, json, pathValues, pick, TargetUsageError, type TargetBundle, type TargetInput, type TargetWarning } from "./common.ts"
 
 /**
  * openai target (specs/extensions.md §5): plugin 설정 · 카탈로그 → Agent Plugins 포터블 plugin 루트 (메모리).
@@ -79,6 +79,8 @@ export function openAiTarget(input: TargetInput): TargetBundle {
   for (const skill of skills.skills) {
     for (const file of skill.files) files.set(`${SKILLS_DIR}/${skill.name}/${file}`, readFileSync(resolve(skill.dir, file)))
   }
+
+  addPluginDocFiles(input, plugin, files, fail)
 
   for (const p of pluginManifestProblems(manifest)) fail(p)
   // extensions 안 경로 값 = 루트 안 · 묶음에 있는 파일
