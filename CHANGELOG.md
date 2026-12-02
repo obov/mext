@@ -9,6 +9,25 @@
 ### 추가
 
 ```text
+portal 실측 경고      --bundle portal 빌드 · mext test openai 체크리스트 = "OpenAI is not accepting skills-only submissions (observed
+                      2026-12-02)" 경고 (오류 아님, 재개가 실측되면 지운다). specs/extensions.md §5 스킬만 제출 중단
+```
+
+### 바뀜
+
+```text
+portal 이용약관 URL   --bundle portal = interface.termsOfServiceURL 필수 (없음 = INVALID_PLUGIN). 포털 실측 blocking
+                      "Terms of service URL is required." (문서는 skills-only 선택이라 적는다). 기본 · upload 묶음 = 그대로
+portal 안내           build 출력 "Submit: https://platform.openai.com/plugins > Upload new or existing plugin > Submit for review
+                      (requires individual or business verification; a draft takes a new ZIP with Upload new version)"
+예제 12               termsOfServiceURL (openai) · termsOfServiceUrl (claude)
+```
+
+## 0.14.0 — 2026-12-02
+
+### 추가
+
+```text
 manifestExtra         문서화 전 plugin.json 키 통로 (specs/extensions.md §3.5). extensions["com.anthropic"].manifestExtra =
                       Claude plugin.json 최상위, extensions["com.openai"].manifestExtra · interfaceExtra = extensions["com.openai"] ·
                       interface. JSON 값만, 정식 키 뒤 사전순, 키마다 경고 PLUGIN_PASSTHROUGH (mext test = info), 아는 키 = INVALID_PLUGIN.

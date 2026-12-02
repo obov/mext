@@ -28,12 +28,16 @@ npm run build          # mext build --target all
 
 npm run build:upload   # mext build --target openai --bundle upload --archive → .mext/targets/openai-upload.zip
 npm run build:portal   # mext build --target openai --bundle portal --archive → .mext/targets/openai-portal.zip
-# Archive: .mext/targets/openai-portal.zip (7 files, … KB). Submit: https://platform.openai.com/plugins > Upload new or existing plugin (requires individual or business verification)
+# warning: portal: OpenAI is not accepting skills-only submissions (observed 2026-12-02); use --bundle upload …
+# Archive: .mext/targets/openai-portal.zip (7 files, … KB). Submit: https://platform.openai.com/plugins > Upload new or existing plugin > Submit for review (…)
 ```
 
 `build:portal` = ChatGPT 공개 디렉터리 제출 (Skills only) 묶음. .app.json · mcp.json 을 넣지 않고 제출 한도
-(displayName · shortDescription 30자, longDescription · category · logo · composerIcon 필수, defaultPrompt 3개 · 128자 …) 를
-빌드 때 검사한다 (위반 = INVALID_PLUGIN).
+(displayName · shortDescription 30자, longDescription · category · logo · composerIcon · termsOfServiceURL 필수,
+defaultPrompt 3개 · 128자 …) 를 빌드 때 검사한다 (위반 = INVALID_PLUGIN).
+
+ChatGPT 공개 제출 현황: OpenAI 가 스킬만 있는 plugin 의 공개 제출을 받지 않는다 ("We are not accepting more skills-only
+submissions at this time.", 2026-12-02 실측). 지금은 `build:upload` 로 개인 · 작업공간 설치만 된다.
 
 `.mext/` 에는 `targets/` 만 생긴다 (manifest.json · server.js · handler.js 없음). rolldown 을 쓰지 않고, dependencies 경고도 없다.
 SKILL.md 가 가리키는 파일을 제외하면 경고한다 (`SKILL_EXCLUDED_REF`). 예: `skills.exclude` 에 `"references/"` 를 넣으면
