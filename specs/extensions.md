@@ -2,7 +2,8 @@
 
 명령어 파일과 `mext.config.ts` 에 클라이언트 (호스트) 확장 기능을 선언하면, mext 가 기능 카탈로그의 정의 (descriptor) 로
 MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시험을 만든다.
-작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features`) 두 곳. target 산출물은 전부 생성물이다.
+작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features` · `skills`) 두 곳.
+명령어 없이 Skill 만 묶는 plugin 전용 프로젝트 = §5.3. target 산출물은 전부 생성물이다.
 범위 = openai target (ChatGPT · Codex plugin) · claude target (Claude Chat · Cowork · Code plugin, §5.2). mext test = 두 target (§6 · §6.1).
 
 ```text
@@ -148,6 +149,32 @@ export default defineConfig({
 mcp.extensions    선택. scope server 기능 (§3). 규칙은 §2.1 과 같다 (모르는 namespace · key · scope 불일치 · 스키마 실패 = 설정 오류)
 검사 시점         loadConfig (TypeError, mext.config.ts: …). 도구 이름과 엮인 검사 = 서버 생성 (mext dev · serve · start · stdio 시작 실패)
 transport         http · stdio · mext start · server.js · handler.js 가 같은 선언을 쓴다 (mext start = 빌드에 묶인 config, 시작 때 정규형 계산)
+```
+
+### 2.5 mext.config.ts `skills`
+
+프로젝트 `skills/` (mext.md §7) 중 묶음에 넣지 않을 파일. target 공통 (§5.1). Skill 원본은 바꾸지 않는다.
+
+```ts
+export default defineConfig({
+  skills: { exclude: ["docs/", "tests/", "demo/notes.md"] },
+  plugin: { … },
+})
+```
+
+```text
+skills            선택. { exclude?: string[] } (닫힌 키). 그 외 키 · 값 타입 = 설정 오류 (loadConfig)
+exclude           패턴 목록. skills/ 기준 posix 경로에 맞춘다 (gitignore 부분 집합, 아래). 기본 제외 목록 (§5.1) 에 더한다
+위치              plugin 아래가 아니라 최상위: skills/ 는 target 공통 계층 (§5.1) 이고, plugin.skills 는 .codex-plugin 형식에서
+                  옮기는 실수를 막는 금지 키 (§2.2) 로 남긴다
+패턴              *  = / 아닌 0자 이상 · ** = 0개 이상의 경로 단 · ? = / 아닌 1자 · 끝 / = 폴더만
+                  / 없는 패턴 (끝 / 제외) = 어느 깊이의 이름이든 (예 "*.log" · "tests/") · / 있는 패턴 = skills/ 기준 고정 (앞 / 는 생략 가능)
+                  폴더에 맞으면 그 아래 전부 제외
+                  ! (부정) · [ ] (문자 집합) · \ · 빈 문자열 · .. 단 = 설정 오류 (결정적 · 단순한 규칙만)
+예                "tests/"          모든 Skill 의 tests 폴더 (어느 깊이든)
+                  "*/docs/"         Skill 루트의 docs 폴더만
+                  "demo/notes.md"   demo Skill 의 한 파일
+                  "draft-skill"     Skill 폴더 전체 (묶지 않는다, 경고 없음)
 ```
 
 ## 3. 기능 카탈로그
@@ -519,7 +546,19 @@ target 과 무관한 모듈 (openai 외 target 이 그대로 쓴다). Skill 을 
 
 ```text
 대상              skills/<폴더>/SKILL.md 가 있는 폴더. SKILL.md 없는 폴더 = 경고 (복사하지 않는다). skills/ 없음 = 출력 없음
-복사              폴더 하위 전부 그대로 (바이트 동일). 심볼릭 링크 · 루트 밖으로 해석되는 경로 = 오류
+                  폴더 자체가 제외 패턴에 맞음 = 묶지 않는다 (경고 없음). 점 접두 폴더 = 지금처럼 건너뛴다
+복사              폴더 하위 중 제외되지 않은 파일 그대로 (바이트 동일). 심볼릭 링크 · 루트 밖으로 해석되는 경로 = 오류
+                  (제외된 경로의 심볼릭 링크도 오류: 검사는 제외 전에 한다)
+제외              기본 제외 목록 + skills.exclude (§2.5). 기본 목록 (끌 수 없다):
+                    .*                점 접두 파일 · 폴더 (어느 깊이든): .gitignore · .DS_Store · .git/ · .env …
+                    node_modules/  __pycache__/  *.pyc
+                    */evals/          Skill 루트의 evals 폴더 (skill-creator 평가 파일)
+                  SKILL.md 가 제외됨 (폴더는 아님) = INVALID_SKILL ("SKILL.md cannot be excluded")
+                  upload ZIP 의 "점 파일 포함" (§5) = plugin 루트의 생성 파일 (.app.json · .claude-plugin/) 기준이고 그대로다
+제외 참조         SKILL.md 본문이 가리키는 경로가 제외됨 = 경고 SKILL_EXCLUDED_REF ("<폴더>/SKILL.md: <경로> is excluded (<패턴>)")
+                  검사 대상 = 상대 링크 [..](경로) · ![..](경로) 와 인라인 코드 `경로` (공백 없는 경로 모양 토큰). 펜스 코드 블록은 보지 않는다
+                  URL (scheme:) · # 앵커 · / 절대 · 폴더 밖 (../) = 보지 않는다. #조각 · ?질의 제거, ./ 정규화
+                  경로 = 제외된 파일, 또는 폴더인데 그 아래 묶이는 파일이 없음 = 경고. 원본에 없는 경로 = 판정 없음 (이 검사의 범위 밖)
 frontmatter       파일 첫 줄 --- 부터 다음 --- 까지. 없음 = 오류
                   읽기 = YAML 부분 집합: key: 값 (평문 · 따옴표 문자열) · metadata 아래 한 단계 들여쓴 key: 값. 그 외 구문 = 오류 (읽지 못함)
 name              필수. 1 ~ 64자 · a-z 0-9 - 만 · 양끝 - 없음 · -- 없음 · 폴더 이름과 같다
@@ -530,8 +569,27 @@ license · allowed-tools   선택. 문자열
 그 외 키          경고 (명세 밖 필드)
 위반              오류 = 빌드 오류 INVALID_SKILL (폴더 · 필드 · 이유) · mext test 단계 1 fail
 명령어 참조       본문의 인라인 코드 `a.b` (점 구분 kebab-case) 중 첫 세그먼트가 Registry 네임스페이스인데 명령어 · 별칭이 아님 = 경고 SKILL_COMMAND_REF
-                  (명령어 이름이 바뀐 뒤 남은 Skill 지침을 찾는다. 판정만, 고치지 않는다)
+                  (명령어 이름이 바뀐 뒤 남은 Skill 지침을 찾는다. 판정만, 고치지 않는다). plugin 전용 프로젝트 (§5.3) = Registry 없음 → 하지 않는다
 ```
+
+제외 방식 비교 (결정 근거, 2026-12-02).
+
+```text
+                  (a) 설정 exclude 만        (b) 폴더 ignore 파일 (.skillignore)   (c) 기본 목록 + (a)  ← 채택
+다른 도구         없음 (mext 설정)           읽는 도구 없음: Agent Skills 명세 ·   기본 목록 = skill-creator package_skill.py 의
+                                             Claude · Codex · skill-creator 모두     제외 (__pycache__ · node_modules · *.pyc ·
+                                             모른다                                  .DS_Store · 루트 evals) + 점 파일 전반
+결정적 출력       설정 = 입력. 같은 입력 =   파일도 입력이라 결정적이지만, ignore     설정 + 코드의 고정 목록. git 상태 · .gitignore ·
+                  같은 바이트                파일 자체를 또 제외해야 한다             환경에 기대지 않는다
+쓰는 사람         .DS_Store 같은 흔한 파일   Skill 마다 파일. 프로젝트 공통 규칙을     흔한 개발 파일은 설정 없이 빠지고, 프로젝트
+                  을 프로젝트마다 적는다     반복한다                                고유 폴더 (docs · tests) 만 적는다
+Agent Skills      명세는 Skill = SKILL.md + 선택 scripts/ · references/ · assets/ · 그 밖 파일 허용, 배포 · 제외 규칙은 정하지 않는다.
+                  제외 = 배포 묶음의 일 (원본 Skill 은 그대로) 이라 명세와 충돌하지 않는다. 묶음 안 Skill 은 여전히 명세를 지킨다
+```
+
+점 파일 기본 제외 (결정). Agent Skills 구조에 점 파일 자리가 없고, macOS .DS_Store · .gitignore · .env 가 사용자에게 가는 묶음에
+섞이는 것이 더 큰 위험이다. 점 파일이 필요한 Skill = 후속 (§9 skills.include).
+
 
 ### 5.2 claude target (`mext build --target claude`)
 
@@ -579,6 +637,37 @@ marketplace.json  name · 예약 이름 (§3.3) · owner.name · plugins[0] = { 
                   description 없음 = 경고 (validate 경고와 같은 내용)
 claude CLI        mext build 는 실행하지 않는다. mext test --target claude 단계 3 (§6.1) · 저장소 시험 (tests/target-claude.test.ts) =
                   PATH 에 claude 가 있으면 생성 묶음에 claude plugin validate (plugin.json · marketplace.json) 실행, 없으면 skip
+```
+
+### 5.3 plugin 전용 프로젝트 (commands 없음)
+
+MCP 명령어 없이 Skill 만 배포하는 프로젝트. 묶음 구성은 지금 규칙 그대로다: openai upload 의 "apps 없음 = skills 만 묶음" (§5),
+claude 의 .mcp.json 선택 (§5.2). 이 절은 서버 산출물이 없는 빌드 · 명령의 동작만 정한다.
+
+```text
+판정              plugin 설정 있음 · commandsDir 폴더 없음 · resourcesDir · promptsDir · routesDir 폴더 없음 · cli · api 설정 없음
+                  하나라도 아니면 지금과 같다 (commandsDir 없음 = COMMANDS_DIR_MISSING). 빈 commands/ 는 plugin 전용이 아니다
+                  plugin 설정 없음 + commands/ 없음 = 지금처럼 COMMANDS_DIR_MISSING
+mext build        --target 필요. 없음 = 사용법 오류 (exit 2) "no commands/: this project only builds plugin bundles. Use --target openai, claude or all"
+                  --target = plugin 묶음만 만든다: .mext/targets/** (+ ZIP · marketplace 옆 파일). 서버 산출물 (manifest.json · server.js ·
+                  handler.js · package.json · config.js · commands/ · chunks/) 을 만들지 않는다. .mext/ 정리 규칙은 같다 (dev/ 외 삭제)
+                  rolldown 을 쓰지 않는다 (번들 없음 → 설치 안내 오류 없음) · UNDECLARED_DEPENDENCY 경고 없음 (외부로 남길 import 가 없다)
+                  ENTRYPOINT_LABEL · SKILL_COMMAND_REF = 명령어가 없어 하지 않는다
+                  출력 = 묶음 줄 + 다음 단계 안내만 ("Built …" 줄 · 명령어 표 · Start: 없음). 예 (--target all):
+                    Plugin (openai): .mext/targets/openai/ (demo-plugin@1.0.0, 1 skill)
+                    Plugin (claude): .mext/targets/claude/ (demo-plugin@1.0.0, 1 skill, marketplace.json)
+                    Try: claude --plugin-dir .mext/targets/claude · claude plugin validate … · claude plugin marketplace add ./.mext/targets/claude
+                  BuildResult.manifest = 없음 (API: plugin 전용 빌드에서만 비어 있다)
+mext dev · serve  시작 실패 exit 1: "<prog>: no commands/: this project only builds plugin bundles (mext build --target all · mext test --target all)"
+                  (--stdio 포함). 서버를 띄우지 않는다
+mext start        지금과 같다 (.mext/ 만 읽는다. manifest.json 없음 = "mext build 먼저" 오류). 소스를 읽어 판정하지 않는다
+mext test         단계 1 (산출물) · codex · claude validate · 수동 체크리스트 = 그대로. 명령어 참조 · entrypoint 판정 = 하지 않는다
+  --target        시험 대상 서버: --url · MEXT_URL 이 있으면 지금처럼 그 서버를 점검한다 (plugin.mcp 서버 확인 용도)
+                  없으면 서버 점검 · 모의 호스트 = skip, 항목 info "plugin-only project (no commands/): no MCP server to check"
+                  (mext dev 잠금을 찾지 않는다 · 대상 없음 사용법 오류 없음). 보고서 url · profile = 없음 (사람용 "-")
+                  openai 수동 체크리스트 = apps · plugin.mcp 가 없으면 연결 항목 대신 "ChatGPT: upload the plugin (Plugins > Upload plugin);
+                  the skills answer in a chat"
+그 외 명령        mext run · types · openapi · inspect 등 = 지금과 같다 (명령어가 필요한 명령)
 ```
 
 ## 6. `mext test --target openai · claude · all`
@@ -717,6 +806,9 @@ mcp.extensions 없음                   capabilities · tools/list = 지금과 �
 mext build (target 없음)              plugin 설정이 있어도 .mext/targets/ 를 만들지 않는다
 --target openai                       claude target 추가 뒤에도 산출물 · 출력 · 오류가 같다 (com.anthropic 선언은 openai 묶음에 들어가지 않는다)
 새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
+commands/ 있는 프로젝트               plugin 전용 판정 (§5.3) 밖: 산출물 · 출력 · 경고가 같다
+Skill 기본 제외 (§5.1)                skills/ 안 점 파일 · node_modules · __pycache__ · *.pyc · 루트 evals/ 가 묶음에서 빠진다 (이전 = 전부 복사).
+                                      그 외 파일만 있던 묶음 = 바이트 단위로 같다
 ```
 
 ## 9. 후속
@@ -733,6 +825,8 @@ file path _meta        file entrypoint 화면발 호출의 _meta["openai/resourc
 hooks                  com.openai plugin 기능. hooks 플러그인은 공개 디렉터리 대상 아님 (OpenAI 문서)
 포털 제출 묶음         공개 디렉터리 포털 (With MCP = 원격 서버 + 인증 설정, Skills only ZIP = apps 금지). mcp.json 인증 표기 (§5) 를
                        실제 해석기 기준으로 다시 정한 뒤 (Codex 가 extensions 를 받는 버전 · OAuth 서버의 발견 동작 실측)
+skills.include         기본 제외 (§5.1) 를 되돌리는 패턴 (점 파일이 필요한 Skill). 쓰임새가 생기면
+제외 참조 확장         펜스 코드 블록 안 경로 · SKILL.md 외 Markdown 의 참조 검사 (§5.1). 오탐이 많아 지금은 하지 않는다
 plugin.mcp.headers     mcp.json 서버 headers (Codex 가 받는 키). 정적 값이 모든 설치자에게 가므로 비밀 값 금지 규칙과 함께
                        (지금 = 받지 않는다. 쓰임새가 생기면)
 ```
