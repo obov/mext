@@ -82,7 +82,7 @@ export interface BuildWarning {
    * UI_APPROVAL = 화면에서 부를 수 있는 ui 명령어에 승인 (specs/apps.md §8).
    * UI_EXTERNAL_URL = 화면 HTML 의 외부 URL origin 이 ui.csp.resourceDomains 에 없음 (specs/apps.md §9).
    * EXTENSION_ALIAS = 확장 기능의 deprecated 별칭 선언 (specs/extensions.md §2.1).
-   * PLUGIN_TARGET · SKILL_FORMAT · SKILL_COMMAND_REF = --target 묶음 (specs/extensions.md §5 · §5.1).
+   * PLUGIN_TARGET · SKILL_FORMAT · SKILL_COMMAND_REF · SKILL_EXCLUDED_REF = --target 묶음 (specs/extensions.md §5 · §5.1).
    * ENTRYPOINT_LABEL = entrypoint 명령어의 title · icons 누락 · 형식 (target 없는 빌드, --target openai = 오류. specs/extensions.md §3.3)
    */
   code:
@@ -97,6 +97,7 @@ export interface BuildWarning {
     | "ENTRYPOINT_LABEL"
     | "SKILL_FORMAT"
     | "SKILL_COMMAND_REF"
+    | "SKILL_EXCLUDED_REF"
   message: string
 }
 
@@ -179,7 +180,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   // plugin 묶음 (specs/extensions.md §5): 메모리에서 만들고 검사 (INVALID_PLUGIN · INVALID_SKILL 도 한 번에)
   const targets =
     options.target !== undefined
-      ? targetBundles(options.target, { cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons, bundle: options.bundle as BundleKind | undefined, archive: options.archive })
+      ? targetBundles(options.target, { cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons, bundle: options.bundle as BundleKind | undefined, archive: options.archive, skills: config.skills })
       : []
   const issues = [
     ...scanned.issues,

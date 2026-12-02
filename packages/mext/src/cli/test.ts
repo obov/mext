@@ -222,7 +222,7 @@ async function artifactStep(
     for (const issue of error.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.id ? `${issue.id}: ` : ""}${issue.message}` })
     return { step: { name: "artifacts", status: "fail", items } }
   }
-  const bundle = generate({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry, serverIcons: config.mcp?.icons })
+  const bundle = generate({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, registry, serverIcons: config.mcp?.icons, skills: config.skills })
   for (const issue of bundle.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.message}` })
   for (const warning of bundle.warnings) items.push({ status: "warn", message: `${warning.code}: ${warning.message}` })
   if (bundle.issues.length > 0) return { step: { name: "artifacts", status: "fail", items } }

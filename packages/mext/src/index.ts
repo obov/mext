@@ -191,6 +191,7 @@ export { BUILTIN_FEATURES, featureCatalog, fileEntrypointWarnings, OPENAI_CATEGO
 export type { OpenAiEntrypoint } from "./catalog.ts"
 export { PLUGIN_NAME } from "./plugin.ts"
 export type { PluginConfig, PluginExtensions } from "./plugin.ts"
+export type { SkillsConfig } from "./skills.ts"
 export { collectSkills, parseFrontmatter, skillFrontmatterProblems, unknownCommandRefs } from "./skills.ts"
 export type { FrontmatterValue, SkillCollection, SkillEntry, SkillWarning } from "./skills.ts"
 export { mcpConfigProblems, pluginManifestProblems, pluginPathProblem } from "./targets/agent-plugins.ts"
