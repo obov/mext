@@ -39,6 +39,21 @@ npm run build:portal   # mext build --target openai --bundle portal --archive �
 SKILL.md 가 가리키는 파일을 제외하면 경고한다 (`SKILL_EXCLUDED_REF`). 예: `skills.exclude` 에 `"references/"` 를 넣으면
 `warning: skills/release-notes/SKILL.md: references/style.md is excluded from the bundle ("references/")`.
 
+## 문서화 전 plugin.json 키
+
+디렉터리가 문서에 없는 필드를 안내하면 (예: Claude 디렉터리 Listing "add a classification block to plugin.json")
+mext 업데이트 없이 통로로 넣는다. 형식을 모르는 값은 만들지 말고, 디렉터리가 채운 값을 확인한 뒤 적는다.
+
+```ts
+extensions: {
+  "com.anthropic": { manifestExtra: { "x-listing": { tier: 1 } } },   // .claude-plugin/plugin.json 최상위
+  "com.openai": { interfaceExtra: { "x-badge": "beta" } },           // plugin.json extensions["com.openai"].interface
+}
+// warning: com.anthropic/manifestExtra: "x-listing" is passed through unchecked (not in the Claude Fields table)
+```
+
+mext 가 그 키를 정식으로 지원하면 같은 키를 통로에 두면 빌드 오류로 알린다: 안내대로 정식 설정으로 옮긴다.
+
 ## 확인
 
 ```bash

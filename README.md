@@ -193,6 +193,9 @@ mext test --target claude   산출물 (메모리) · 서버 점검 (Claude 디�
              claude plugin validate --json (임시 폴더, 없으면 · --no-claude = skip) · 수동 체크리스트 (Claude Code · Chat · Cowork)
 Claude 디렉터리  com.anthropic icon → .claude-plugin/icon.png (JPEG = icon.jpg). 허용 목록 밖 파일 (스크립트 · 프로그램 · 실행 비트 …) =
              경고 (Verified 조직만 제출 가능, extensions["com.anthropic"].verifiedOrganization: true 로 끔)
+문서화 전 키   extensions["com.anthropic"].manifestExtra: { "x-key": … } = Claude plugin.json 최상위 · com.openai manifestExtra ·
+             interfaceExtra = extensions["com.openai"] · interface 에 검사 없이 (키마다 PLUGIN_PASSTHROUGH 경고, 아는 키 = 오류).
+             정식 키가 생기면 그 설정으로 옮긴다 (specs/extensions.md §3.5)
 skills.targets  skills: { targets: { claude: { exclude: ["*/scripts/"] } } } = 그 target 묶음에서만 더 뺀다 (openai · claude)
 plugin.readme · licenseFile  "./" 경로 → 모든 묶음 루트 README.md · LICENSE (Claude 디렉터리 = README 40 단어 이상, 미만 = 경고)
 mext build --target all      openai + claude 를 한 번에. mext test --target all = openai 단계 + claude 단계 한 보고서 (제목 [target], --baseline 키 target/name)

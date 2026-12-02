@@ -9,6 +9,10 @@
 ### 추가
 
 ```text
+manifestExtra         문서화 전 plugin.json 키 통로 (specs/extensions.md §3.5). extensions["com.anthropic"].manifestExtra =
+                      Claude plugin.json 최상위, extensions["com.openai"].manifestExtra · interfaceExtra = extensions["com.openai"] ·
+                      interface. JSON 값만, 정식 키 뒤 사전순, 키마다 경고 PLUGIN_PASSTHROUGH (mext test = info), 아는 키 = INVALID_PLUGIN.
+                      계기 = Claude 디렉터리 Listing 의 classification 안내 (공식 문서 · claude CLI 에 없음, 2026-12-02 실측)
 skills.targets        skills: { targets: { openai?: { exclude }, claude?: { exclude } } } = 그 target 의 모든 묶음에서만 더 뺀다
                       (기본 ∪ exclude ∪ target). SKILL_EXCLUDED_REF = "excluded from the claude bundle" (specs/extensions.md §2.5)
 Claude 제한 파일      claude 묶음에 허용 목록 밖 파일 (.py · .sh · .js … · package.json · CLAUDE.md · 실행 비트) = 경고 1개 + 대안.
