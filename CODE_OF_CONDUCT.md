@@ -59,10 +59,11 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement through GitHub:
-use **Report content** on the issue, pull request or comment, or contact the
-maintainer privately via the profile at https://github.com/obov.
-Do not report conduct issues in public threads.
+reported to the community leaders responsible for enforcement by contacting
+the maintainer privately through the profile at https://github.com/obov.
+Content that breaks GitHub's rules can also be reported to GitHub with
+**Report content** on the issue, pull request or comment (GitHub staff review
+these reports, not the maintainer). Do not report conduct issues in public threads.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
