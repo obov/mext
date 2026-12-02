@@ -481,9 +481,9 @@ describe("묶음 종류 (--bundle upload · local · --archive, specs/extensions
     const cases: [string[], RegExp][] = [
       [["--target", "openai", "--archive"], /error: --archive needs --bundle upload/],
       [["--target", "openai", "--bundle", "local", "--archive"], /error: --archive needs --bundle upload/],
-      [["--target", "openai", "--bundle", "zip"], /error: unknown bundle "zip" \(available: upload, local\)/],
+      [["--target", "openai", "--bundle", "zip"], /error: unknown bundle "zip" \(available: upload, local, portal\)/],
       [["--target", "openai", "--bundle=upload", "--bundle", "local"], /error: --bundle given twice/],
-      [["--target", "openai", "--bundle"], /error: --bundle needs a value \(upload, local\)/],
+      [["--target", "openai", "--bundle"], /error: --bundle needs a value \(upload, local, portal\)/],
       [["--bundle", "upload"], /error: --bundle needs --target openai/],
       [["--archive"], /error: --archive needs --target openai/],
     ]

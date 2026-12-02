@@ -68,9 +68,9 @@ export interface BuildOptions {
   env?: Record<string, string | undefined>
   /** 클라이언트 plugin 묶음 (specs/extensions.md §5 · §5.2): openai · claude · all → .mext/targets/<이름>/. 모르는 이름 · plugin 설정 없음 = TargetUsageError */
   target?: string
-  /** 묶음 종류 (upload · local) → .mext/targets/openai-<종류>/. target openai 아님 · 모르는 값 = TargetUsageError */
+  /** 묶음 종류 (upload · local · portal) → .mext/targets/openai-<종류>/. target openai 아님 · 모르는 값 = TargetUsageError */
   bundle?: string
-  /** ZIP (.mext/targets/openai-upload.zip). bundle upload 만 */
+  /** ZIP (.mext/targets/openai-<upload | portal>.zip). bundle upload · portal 만 */
   archive?: boolean
 }
 

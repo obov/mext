@@ -37,8 +37,11 @@ export interface TargetWarning {
   message: string
 }
 
-/** 묶음 종류 (specs/extensions.md §5 "묶음 종류"). upload = ChatGPT 업로드 (.app.json), local = 개인 marketplace (mcp.json) */
-export const BUNDLES = ["upload", "local"] as const
+/**
+ * 묶음 종류 (specs/extensions.md §5 "묶음 종류"). upload = ChatGPT 업로드 (.app.json), local = 개인 marketplace (mcp.json),
+ * portal = ChatGPT 공개 디렉터리 제출 (Skills only: apps · mcp 없음, 제출 규칙 P1)
+ */
+export const BUNDLES = ["upload", "local", "portal"] as const
 export type BundleKind = (typeof BUNDLES)[number]
 
 export interface TargetBundle {
@@ -74,7 +77,7 @@ export interface TargetInput {
   serverIcons?: readonly Icon[] | undefined
   /** 묶음 종류. 없음 = 선언 그대로 */
   bundle?: BundleKind | undefined
-  /** ZIP 도 만든다 (bundle upload 만) */
+  /** ZIP 도 만든다 (bundle upload · portal 만) */
   archive?: boolean | undefined
   /** mext.config.ts skills (제외 패턴, specs/extensions.md §2.5) */
   skills?: SkillsConfig | undefined
@@ -87,15 +90,17 @@ export function assertTarget(target: string, plugin: PluginConfig | undefined, o
   if (plugin === undefined) throw new TargetUsageError(`--target ${target} needs plugin in mext.config.ts (plugin: { name, … })`)
 }
 
-/** --bundle · --archive 조합 확인. 잘못된 값 · --target 없음 · upload 없는 --archive = TargetUsageError */
+/** --bundle · --archive 조합 확인. 잘못된 값 · --target 없음 · upload · portal 없는 --archive = TargetUsageError */
 export function assertBundle(target: string | undefined, bundle: string | undefined, archive: boolean | undefined): asserts bundle is BundleKind | undefined {
   if (bundle !== undefined && !(BUNDLES as readonly string[]).includes(bundle)) throw new TargetUsageError(`unknown bundle "${bundle}" (available: ${BUNDLES.join(", ")})`)
   // --bundle · --archive = openai 전용 (claude · all 과 함께 = 오류)
   if (target !== "openai" && (bundle !== undefined || archive === true)) throw new TargetUsageError(`--${bundle !== undefined ? "bundle" : "archive"} needs --target openai`)
-  if (archive === true && bundle !== "upload") throw new TargetUsageError("--archive needs --bundle upload (the ZIP is for ChatGPT > Plugins > Upload plugin)")
+  if (archive === true && bundle !== "upload" && bundle !== "portal") {
+    throw new TargetUsageError("--archive needs --bundle upload or --bundle portal (the ZIP is for ChatGPT > Plugins > Upload plugin or the OpenAI developer portal)")
+  }
 }
 
-/** 산출 폴더 이름 (.mext/targets 기준): openai · openai-upload · openai-local · claude */
+/** 산출 폴더 이름 (.mext/targets 기준): openai · openai-upload · openai-local · openai-portal · claude */
 export function targetDirName(bundle: Pick<TargetBundle, "target" | "bundle">): string {
   return bundle.bundle !== undefined ? `${bundle.target}-${bundle.bundle}` : bundle.target
 }
