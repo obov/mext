@@ -276,7 +276,7 @@ describe("examples/12-skills-plugin", () => {
     // 공개 디렉터리 제출 묶음 (제출 규칙 P1 통과)
     const portal = await mext(dir, ["build", "--target", "openai", "--bundle", "portal", "--archive"])
     assert.equal(portal.code, 0, portal.stderr)
-    assert.equal(portal.stderr, "")
+    assert.equal(portal.stderr, "warning: portal: OpenAI is not accepting skills-only submissions (observed 2026-12-02); use --bundle upload for personal or workspace install (ChatGPT > Plugins > Upload plugin)\n")
     assert.deepEqual(unzipNames(readFileSync(join(dir, ".mext/targets/openai-portal.zip"))), [
       "LICENSE",
       "README.md",

@@ -179,7 +179,8 @@ plugin: {
 ```text
 mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · skills/ (프로젝트 skills/ 복사) · .app.json · 자산
   --bundle upload [--archive]  ChatGPT Upload plugin 용: .app.json (plugin_ 접두 뗌) · mcp.json 없음 · 업로드 규칙 검사 (+ .zip)
-  --bundle portal [--archive]  ChatGPT 공개 디렉터리 (https://platform.openai.com/plugins, Skills only) 제출용: .app.json · mcp.json 없음 · 제출 한도 검사 (+ .zip)
+  --bundle portal [--archive]  ChatGPT 공개 디렉터리 (https://platform.openai.com/plugins, Skills only) 제출용: .app.json · mcp.json 없음 ·
+             제출 한도 · termsOfServiceURL 필수 검사 (+ .zip). OpenAI 가 스킬만 있는 제출을 받지 않는다 = 빌드 경고 (2026-12-02 실측)
   --bundle local   ChatGPT Desktop 개인 marketplace 용: mcp.json (type · url 만) · .app.json 없음 · 이름 <name>-local + marketplace 파일 (홈에 쓰지 않음)
 검사         Agent Plugins 스키마 사본 (INVALID_PLUGIN) · Agent Skills frontmatter (INVALID_SKILL) · Skill 본문의 없는 명령어 ID (경고)
 mext test --target openai   산출물 (메모리) · 서버 점검 · 모의 호스트 (entrypoint {} · file FileInput, 실서버 경로 · 감사) ·
