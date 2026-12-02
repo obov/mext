@@ -147,6 +147,7 @@ export function openAiTarget(input: TargetInput): TargetBundle {
     const declared = plugin.extensions?.["com.openai"] as Record<string, unknown> | undefined
     if (declared?.apps !== undefined) warnings.push({ code: "PLUGIN_TARGET", message: "portal: com.openai/apps (.app.json) is excluded from a Skills only submission (app_configuration_excluded). With MCP submissions are not built yet" })
     if (plugin.mcp !== undefined) warnings.push({ code: "PLUGIN_TARGET", message: "portal: plugin.mcp (mcp.json) is excluded from a Skills only submission (mcp_configuration_excluded). With MCP submissions are not built yet" })
+    warnings.push({ code: "PLUGIN_TARGET", message: PORTAL_SKILLS_ONLY_PAUSED })
     if (skills.skills.length === 0) fail("portal: needs at least one skill in skills/ (a public submission must contain a valid skill: plugin_runtime_surface_missing)")
     for (const p of portalProblems(plugin, openai)) fail(`portal: ${p}`)
   }
@@ -229,7 +230,11 @@ export function openAiSummary(bundle: TargetBundle, dir: string): string {
 }
 
 /** 공개 디렉터리 제출 안내 (developers.openai.com plugins/deploy/submission, 2026-12-02) */
-const PORTAL_SUBMIT = "Submit: https://platform.openai.com/plugins > Upload new or existing plugin (requires individual or business verification)"
+const PORTAL_SUBMIT =
+  "Submit: https://platform.openai.com/plugins > Upload new or existing plugin > Submit for review (requires individual or business verification; a draft takes a new ZIP with Upload new version)"
+/** 스킬만 있는 공개 제출 중단 (실측 2026-12-02, specs/extensions.md §5 스킬만 제출 중단). 재개가 실측되면 지운다 */
+export const PORTAL_SKILLS_ONLY_PAUSED =
+  "portal: OpenAI is not accepting skills-only submissions (observed 2026-12-02); use --bundle upload for personal or workspace install (ChatGPT > Plugins > Upload plugin)"
 
 /** semver 2.0 (submission plugin_version_*: 명시적인 semver) */
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
@@ -266,6 +271,8 @@ export function portalProblems(plugin: PluginConfig, openai: Record<string, unkn
   if (str("category") === undefined) out.push("interface.category is required (plugin_category_missing)")
   if (str("logo") === undefined) out.push("interface.logo is required (plugin_logo_path_missing)")
   if (str("composerIcon") === undefined) out.push("interface.composerIcon is required (plugin_composer_icon_path_missing)")
+  // 실측 (2026-12-02 초안 Findings blocking "Terms of service URL is required."). 문서는 skills-only 선택이라 적는다
+  if (str("termsOfServiceURL") === undefined) out.push("interface.termsOfServiceURL is required (the portal blocks without it: \"Terms of service URL is required.\")")
   const capabilities = Array.isArray(iface.capabilities) ? (iface.capabilities as string[]) : []
   if (capabilities.length > PORTAL_LIMITS.capabilities) out.push(`interface.capabilities: at most ${PORTAL_LIMITS.capabilities} (got ${capabilities.length})`)
   for (const c of capabilities) if (len(c) > PORTAL_LIMITS.capability) out.push(`interface.capabilities: "${c.slice(0, 20)}…" is ${len(c)} characters (at most ${PORTAL_LIMITS.capability}: plugin_capability_invalid)`)

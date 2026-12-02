@@ -597,7 +597,9 @@ function manualStep(
   // 서버 연결 없는 묶음 (Skill 만) = 업로드 · Skill 응답만 확인
   if (apps === undefined && config.plugin?.mcp === undefined) {
     todo("ChatGPT: upload the plugin (Plugins > Upload plugin); the skills answer in a chat")
-    todo("ChatGPT public directory: https://platform.openai.com/plugins > Upload new or existing plugin (mext build --target openai --bundle portal --archive; requires individual or business verification)")
+    todo(
+      "ChatGPT public directory: https://platform.openai.com/plugins > Upload new or existing plugin (mext build --target openai --bundle portal --archive; requires individual or business verification). OpenAI is not accepting skills-only submissions (observed 2026-12-02)",
+    )
   }
   else todo("ChatGPT: install the plugin and connect the app (apps id · MCP server reachable over https)")
   for (const [alias, app] of Object.entries(apps ?? {})) if (app.id?.startsWith("plugin_")) todo(`apps.${alias}.id starts with "plugin_": check which id form ChatGPT accepts`)

@@ -65,7 +65,7 @@ function unzipNames(zip: Buffer): string[] {
 
 const SKILL = "---\nname: notes\ndescription: Writes notes\n---\nBody\n"
 const LOGO = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>\n'
-const INTERFACE = { displayName: "Notes", shortDescription: "Notes from changes", longDescription: "Writes notes from a list of changes.", category: "Productivity", logo: "./logo.svg", composerIcon: "./logo.svg" }
+const INTERFACE = { displayName: "Notes", shortDescription: "Notes from changes", longDescription: "Writes notes from a list of changes.", category: "Productivity", logo: "./logo.svg", composerIcon: "./logo.svg", termsOfServiceURL: "https://notes.example.com/terms" }
 const PLUGIN: PluginConfig = { name: "notes", version: "1.0.0", description: "Write notes", author: { name: "A" }, extensions: { "com.openai": { interface: INTERFACE } } }
 const config = (plugin: PluginConfig) => `export default { plugin: ${JSON.stringify(plugin)} }\n`
 const project = (name: string, plugin: PluginConfig = PLUGIN) =>
@@ -80,7 +80,9 @@ describe("--bundle portal", () => {
     const dir = project("ok")
     const r = await mext(dir, ["build", "--target", "openai", "--bundle", "portal", "--archive"])
     assert.equal(r.code, 0, r.stderr)
-    assert.match(r.stdout, /Plugin \(openai, portal\): \.mext\/targets\/openai-portal\/ \(notes@1\.0\.0, 1 skill[^)]*\)\nArchive: \.mext\/targets\/openai-portal\.zip \(3 files, [\d.]+ KB\)\. Submit: https:\/\/platform\.openai\.com\/plugins > Upload new or existing plugin \(requires individual or business verification\)\n/)
+    // 스킬만 있는 공개 제출 중단 (실측 2026-12-02) = 빌드마다 경고 (오류 아님)
+    assert.equal(r.stderr, "warning: portal: OpenAI is not accepting skills-only submissions (observed 2026-12-02); use --bundle upload for personal or workspace install (ChatGPT > Plugins > Upload plugin)\n")
+    assert.match(r.stdout, /Plugin \(openai, portal\): \.mext\/targets\/openai-portal\/ \(notes@1\.0\.0, 1 skill[^)]*\)\nArchive: \.mext\/targets\/openai-portal\.zip \(3 files, [\d.]+ KB\)\. Submit: https:\/\/platform\.openai\.com\/plugins > Upload new or existing plugin > Submit for review \(requires individual or business verification; a draft takes a new ZIP with Upload new version\)\n/)
     const out = join(dir, ".mext/targets/openai-portal")
     const names = unzipNames(readFileSync(join(dir, ".mext/targets/openai-portal.zip")))
     assert.deepEqual(names, ZIP_NAMES)
@@ -88,7 +90,7 @@ describe("--bundle portal", () => {
     // --archive 없음 = 폴더만 + 안내
     const r2 = await mext(dir, ["build", "--target", "openai", "--bundle", "portal"])
     assert.equal(r2.code, 0, r2.stderr)
-    assert.match(r2.stdout, /Submit: https:\/\/platform\.openai\.com\/plugins > Upload new or existing plugin \(requires individual or business verification\) · zip the folder, or build with --archive\n/)
+    assert.match(r2.stdout, /Submit: https:\/\/platform\.openai\.com\/plugins > Upload new or existing plugin > Submit for review \(requires individual or business verification; a draft takes a new ZIP with Upload new version\) · zip the folder, or build with --archive\n/)
   })
 
   test("apps · mcp 선언 = 묶지 않고 PLUGIN_TARGET 경고", () => {
@@ -103,6 +105,7 @@ describe("--bundle portal", () => {
     assert.deepEqual(portalWarnings, [
       ["PLUGIN_TARGET", "portal: com.openai/apps (.app.json) is excluded from a Skills only submission (app_configuration_excluded). With MCP submissions are not built yet"],
       ["PLUGIN_TARGET", "portal: plugin.mcp (mcp.json) is excluded from a Skills only submission (mcp_configuration_excluded). With MCP submissions are not built yet"],
+      ["PLUGIN_TARGET", "portal: OpenAI is not accepting skills-only submissions (observed 2026-12-02); use --bundle upload for personal or workspace install (ChatGPT > Plugins > Upload plugin)"],
     ])
   })
 
@@ -137,6 +140,7 @@ describe("--bundle portal", () => {
       "portal: interface.category is required (plugin_category_missing)",
       "portal: interface.logo is required (plugin_logo_path_missing)",
       "portal: interface.composerIcon is required (plugin_composer_icon_path_missing)",
+      'portal: interface.termsOfServiceURL is required (the portal blocks without it: "Terms of service URL is required.")',
       `portal: interface.capabilities: "${"c".repeat(20)}…" is 121 characters (at most 120: plugin_capability_invalid)`,
       "portal: interface.defaultPrompt: at most 3 (got 4)",
       "portal: interface.defaultPrompt[0] must not @mention (plugin_default_prompt_mention)",

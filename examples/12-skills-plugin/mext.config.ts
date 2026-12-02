@@ -25,11 +25,14 @@ export default defineConfig({
           longDescription: "Turns a list of merged pull requests or commits into grouped, user-facing release notes in a consistent style.",
           category: "Productivity",
           defaultPrompt: ["Write release notes for these merged changes"],
+          // --bundle portal 필수 (포털 실측 2026-12-02 "Terms of service URL is required.")
+          termsOfServiceURL: "https://example.com/release-notes/terms",
           logo: "./assets/notes.svg",
           composerIcon: "./assets/notes.svg",
         },
       },
-      "com.anthropic": { displayName: "Release Notes", marketplace: { name: "mext-release-notes" } },
+      // termsOfServiceUrl = Claude 디렉터리 Listing "Terms of service" (없으면 "Not set. Add termsOfServiceUrl to plugin.json.")
+      "com.anthropic": { displayName: "Release Notes", termsOfServiceUrl: "https://example.com/release-notes/terms", marketplace: { name: "mext-release-notes" } },
     },
   },
 })
