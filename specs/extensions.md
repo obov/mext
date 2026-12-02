@@ -282,6 +282,9 @@ com.anthropic/documentationUrl · supportUrl · privacyPolicyUrl · termsOfServi
 com.anthropic/marketplace   plugin    vendor     com.anthropic: .claude-plugin/marketplace.json (항목 1개)    plugins/marketplace-reference
 com.anthropic/verifiedOrganization
                             plugin    vendor     com.anthropic: 출력 없음 (§5.2 제한 파일 경고 끔)            Claude 디렉터리 Validate (실측)
+com.anthropic/manifestExtra plugin    vendor     com.anthropic: plugin.json 최상위 통로 키 (§3.5)              mext (문서화 전 키)
+com.openai/manifestExtra    plugin    vendor     com.openai: plugin.json extensions["com.openai"] 통로 키     mext (문서화 전 키)
+com.openai/interfaceExtra   plugin    vendor     com.openai: interface 통로 키 (§3.5)                         mext (문서화 전 키)
 ```
 
 entrypoint 표시 (이름 · 아이콘). entrypoints (global · thread · file) 를 선언한 명령어 = defineCommand title · icons 필수.
@@ -322,7 +325,7 @@ https URL         websiteURL · supportURL · privacyPolicyURL · termsOfService
 배열              capabilities (문자열[]) · defaultPrompt (문자열 또는 문자열[])
 category          Productivity · Creativity · Developer Tools · Business & Operations · Data & Analytics · Communication ·
                   Education & Research · Security · Finance · Healthcare · Travel · Entertainment · Other
-그 외 키          INVALID (닫힌 목록. 새 키 = mext 업데이트 또는 features)
+그 외 키          INVALID (닫힌 목록. 문서화 전 새 키 = com.openai/interfaceExtra 통로, §3.5)
 길이 한도         검사하지 않는다 (업로드 · 디렉터리 제출 한도가 다르다: displayName 80 · 30). mext test 수동 체크리스트에 적는다
 로고 파일         경로 필드 파일 = 디렉터리 이미지 규칙 (submission-errors "Image errors"). 위반 = INVALID_PLUGIN (--target openai · mext test 단계 1)
                   확장자 .png · .jpg · .jpeg · .webp · .svg, 5 MiB 이하
@@ -486,6 +489,62 @@ proposed · vendor 기능이 MCP 사양 · 공식 확장에 들어가면 descrip
 2. 표준 선언 위치를 aliases 에 추가 (예 ui.entrypoints 를 deprecated 아닌 별칭으로). extensions["<벤더>"] 선언도 계속 받는다
 3. 벤더 emit 은 벤더 호스트가 표준 키를 읽는 것이 확인될 때까지 유지 (둘 다 출력)
 4. checks · mockHost 는 두 출력을 모두 본다
+```
+
+### 3.5 문서화 전 키 통로 (`manifestExtra` · `interfaceExtra`)
+
+plugin.json 키는 닫힌 목록 (§3.3 interface · §5.2 Claude Fields 표) 이라 클라이언트가 새 필드를 받기 시작해도 mext 업데이트를 기다려야 한다.
+통로 = 검사 없이 그대로 내보낼 키를 설정에 적는다. 계기 = Claude 디렉터리 Listing 안내 (2026-12-02 실측, 화면 원문):
+"Classification: Filled in automatically after you submit. To set it yourself, add a classification block to plugin.json."
+classification 은 공식 문서 (code.claude.com plugins/manifest-reference "Directory listing fields" · plugins/publish ·
+claude.com docs plugins/pre-submission-checklist) 에 없고 claude CLI 2.1.334 실행 파일에도 스키마 문자열이 없다 (포털 전용 필드로 보인다).
+
+```ts
+plugin: {
+  extensions: {
+    "com.anthropic": { manifestExtra: { "x-listing": { tier: 1 } } },      // .claude-plugin/plugin.json 최상위
+    "com.openai": { manifestExtra: { "x-flag": true },                     // plugin.json extensions["com.openai"]
+                    interfaceExtra: { "x-badge": "beta" } },               // plugin.json extensions["com.openai"].interface
+  },
+}
+```
+
+```text
+com.anthropic/manifestExtra   { <키>: <JSON 값> } → .claude-plugin/plugin.json 최상위
+com.openai/manifestExtra      { <키>: <JSON 값> } → plugin.json extensions["com.openai"] (최상위 아님: Agent Plugins plugin.json 최상위는
+                              스키마가 닫혀 있고 벤더 키 자리 = extensions, §5 T1)
+com.openai/interfaceExtra     { <키>: <JSON 값> } → extensions["com.openai"].interface (interface 선언이 없으면 통로 키만으로 interface)
+키                            비어 있지 않은 문자열. 빈 객체 = 없음과 같다
+값                            JSON 값만: 객체 (plain) · 배열 · 문자열 · 유한 숫자 · 불리언 · null. 함수 · undefined · symbol · bigint ·
+                              NaN · Infinity · 순환 참조 · Date 같은 plain 아닌 객체 = 설정 오류 INVALID_EXTENSION ("<경로>: not a JSON value")
+충돌                          mext 가 아는 키 = INVALID_PLUGIN, 덮어쓰지 않는다. 정식 설정을 쓰라고 안내한다
+                              claude = Claude Fields 표 전체 (§5.2, mext 가 만들지 않는 hooks · agents … 포함) · 같은 namespace 내장 기능 이름
+                              (marketplace · verifiedOrganization …) · 기능 emit 이 낸 키
+                              openai manifestExtra = com.openai 내장 기능 이름 (interface · apps · onboardingSkill …) · 기능 emit 이 낸 키
+                              openai interfaceExtra = com.openai/interface 의 키 (§3.3 interface 표)
+                              메시지 예 'com.anthropic/manifestExtra: "icon" is a known plugin.json key; use extensions["com.anthropic"].icon'
+출력 순서                     정식 키 (지금 순서) 뒤에 통로 키를 사전순 (UTF-16 코드 단위). 선언 순서가 아니라 사전순 = 설정 편집 순서와
+                              무관하게 같은 바이트. 값 안의 객체 키 순서 = 선언 그대로 (값은 건드리지 않는다)
+경고                          빌드마다 통로 키마다 한 줄, code PLUGIN_PASSTHROUGH:
+                              'com.anthropic/manifestExtra: "x-listing" is passed through unchecked (not in the Claude Fields table)'
+                              'com.openai/manifestExtra: "x-flag" is passed through unchecked (not a known com.openai key)'
+                              'com.openai/interfaceExtra: "x-badge" is passed through unchecked (not a known interface key)'
+                              끄는 방법 없음: 문서화되면 mext 가 정식 키로 옮기고 (충돌 오류가 이전을 알린다) 경고가 사라진다
+mext test                     단계 1 = 통로 경고를 info 로 (warn 아님: 사용자가 고른 통로). claude 수동 체크리스트 = 통로 키가 있으면
+                              "claude plugin validate reports Unrecognized field for passthrough keys (<키>): expected"
+```
+
+통로 방식 비교 (결정 근거, 2026-12-02).
+
+```text
+                  (a) 새 설정 manifestExtra ←채택  (b) features emit 완화               (c) 둘 다
+한 줄로 쓰기      블록 하나 (이번 경우)            defineFeature 선언 ~8줄 + features    (a) 와 같다
+내장 승격         선언을 옮긴다. 승격된 키 = 충돌   같은 id 면 선언이 그대로 (§3.2)       (a) · (b) 두 승격 경로를 모두 문서화
+                  오류가 정식 설정으로 안내
+                  (조용히 바뀌지 않는다)
+오타              키마다 빌드 경고 (출력에 보인다)  표 밖 emit 을 경고로 바꾸면 모든       (b) 와 같은 완화
+                                                  프로젝트 기능의 닫힌 표 검사가 약해진다
+판단              통로 = 일회성 값. 재사용 기능은 지금처럼 features (표 안 키) + 통로 값. 표 밖 emit 오류 (§5.2) 는 유지
 ```
 
 ## 4. MCP 출력 (도구 `_meta`)
@@ -665,6 +724,7 @@ Claude plugin (code.claude.com plugins-reference · claude.com docs plugins/buil
                   $schema (Claude 공식 스키마 URL 없음) · .mcp.json headers (설치하는 모든 사람에게 가는 파일, 비밀 값 금지)
 공통 필드         plugin 설정 그대로. author = Claude 는 name 필수 (author 에 name 없음 = INVALID_PLUGIN)
 기능 emit         com.anthropic (기본 target claude) 의 manifest = plugin.json 최상위에 병합. 공통 필드 키 · 같은 키 두 번 = INVALID_PLUGIN
+통로 키           com.anthropic/manifestExtra (§3.5) = 정식 키 뒤 사전순. 아래 Fields 표 검사에서 빠지고 PLUGIN_PASSTHROUGH 경고
                   다른 namespace 의 emit 은 쓰지 않는다 (extensions["com.openai"] 는 openai 묶음만)
 출력 형식         §5 와 같다 (2칸 들여쓰기 + 끝 줄바꿈, 같은 입력 = 같은 바이트)
 build 출력        "Plugin (claude): .mext/targets/claude/ (<name>@<version>, <n> skills[, .mcp.json][, marketplace.json])"
@@ -761,7 +821,7 @@ mext test         단계 1 (산출물) · codex · claude validate · 수동 체
                   --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 skip (해당 target 이 아니면 무시)
 대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
                   plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
-단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다)
+단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다). 통로 경고 PLUGIN_PASSTHROUGH (§3.5) = info
                   2. 서버 점검: MCP Apps 를 선언한 클라이언트 (ChatGPT 와 같은 선언) 로 tools/list → 도구마다 출력이 있는 기능의 checks
                      (_meta.ui.resourceUri 가 있으면 그 UI 자원을 read 해 resource 로 넘긴다)
                   3. 모의 호스트: 기능 mockHost 동작. call = 그 프로필로 tools/call (MCP Apps 선언, 실서버 경로: expose · scopes · authorize ·
@@ -837,7 +897,8 @@ review-criteria "Provide tool annotations" · "Tool names must be 64 characters 
 
 ```text
 단계              1. 산출물: §5.2 생성을 메모리에서 + T2 검사 (.mext/ 를 쓰지 않는다). 항목 = openai 1 단계와 같은 모양
-                     (pass = <name>@<version>: 파일 목록 · INVALID_* = fail · PLUGIN_TARGET · SKILL_* = warn · mcp url ≠ 시험 대상 = info)
+                     (pass = <name>@<version>: 파일 목록 · INVALID_* = fail · PLUGIN_TARGET · SKILL_* = warn · mcp url ≠ 시험 대상 ·
+                     PLUGIN_PASSTHROUGH (§3.5) = info)
                   2. 서버 점검: openai 2 단계와 같은 tools/list (MCP Apps 선언, Claude 도 MCP Apps 호스트) · UI 자원 read 오류 = fail
                      + 도구마다 Claude 디렉터리 요건 (claude: 접두, 위반 = warn. 설치 · 실행은 되지만 디렉터리 제출이 막힌다):
                      title 없음 (title · annotations.title 둘 다 없음 또는 도구 이름과 같음) = "title missing"
@@ -855,7 +916,8 @@ review-criteria "Provide tool annotations" · "Tool names must be 64 characters 
                      없음 · --no-claude · 단계 1 fail = skip 표시
                   4. 수동 체크리스트: Claude Code (claude --plugin-dir · /mcp 연결 · /<name>:<skill>) · Chat (Customize > Plugins >
                      Upload plugin · Connectors 탭 연결) · Cowork (Connectors 탭) · MCP App 도구마다 화면 표시 ·
-                     loopback mcp url = "Chat and Cowork need the public https URL"
+                     loopback mcp url = "Chat and Cowork need the public https URL" · 통로 키 (§3.5) 가 있으면
+                     "claude plugin validate reports Unrecognized field for passthrough keys (<키, …>): expected"
 --json · --baseline   §6 과 같다. --target all = 단계마다 target ("openai" · "claude"), 기준 비교 단계 키 = <target>/<name>
 사람용 출력        단계 제목 = "<번호>. <이름>" (claude: 1. artifacts · 2. server checks · 3. claude plugin validate · 4. manual checklist).
                   all = 제목 앞 "[openai] " · "[claude] "
@@ -909,6 +971,9 @@ hooks                  com.openai plugin 기능. hooks 플러그인은 공개 �
 포털 With MCP 제출     원격 서버 1개 (mcp.json) + 포털 연결 · 인증 설정 (mcp.json auth: provided · dcr · cimd) · 도메인 검증 ·
                        시험 케이스 (positive 5 · negative 3). mcp.json 인증 표기 (§5) 를 실제 해석기 기준으로 다시 정한 뒤
                        (Skills only = --bundle portal, §5). mext test --target openai 의 portal 묶음 검사도 함께
+classification         Claude 디렉터리 plugin.json classification 정식 지원 (지금 = §3.5 통로). 포털이 제출 뒤 자동으로 채운 값의 형식을
+                       실측한 뒤 com.anthropic 기능으로
+통로 범위 확장         marketplace.json · .mcp.json · 도구 _meta 의 문서화 전 키 통로 (지금 = plugin.json · interface 만, §3.5). 쓰임새가 생기면
 제출 결과 실측         ChatGPT 포털 Metadata & Skills · MCPs 탭 검사 결과와 "Skills only" 선택지 (개발자 인증 후). Claude 디렉터리
                        제한 파일 허용 목록 원문 (나오면 §5.2 를 사본으로)
 skills.include         기본 제외 (§5.1) 를 되돌리는 패턴 (점 파일이 필요한 Skill). 쓰임새가 생기면
