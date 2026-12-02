@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.0](https://github.com/obov/mext/compare/v0.11.0...v0.12.0) (2026-12-02)
+
+
+### Features
+
+* **extensions:** mext test --target 의 plugin 전용 프로젝트 (서버 단계 skip) ([49cb277](https://github.com/obov/mext/commit/49cb277114c5ce9b272cd698c86361887442de76))
+* **extensions:** plugin 전용 프로젝트 · Skill 묶음 제외 ([990f5f6](https://github.com/obov/mext/commit/990f5f66c8b22403588152bdecce34cfdcdda6e3))
+* **extensions:** plugin 전용 프로젝트 빌드 (commands/ 없이 --target 묶음만) ([1079bd7](https://github.com/obov/mext/commit/1079bd708573922e23b80830b91f5989469cdf61))
+* **extensions:** Skill 묶음 제외 (기본 목록 · skills.exclude · 제외 참조 경고) ([54390eb](https://github.com/obov/mext/commit/54390eb04a3c37526193be6b180548a3e0ada5f7))
+
 ## [0.11.0](https://github.com/obov/mext/compare/v0.10.0...v0.11.0) (2026-12-02)
 
 
