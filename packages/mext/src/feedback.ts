@@ -16,6 +16,7 @@ import {
   resolveFrames,
   sanitizeStack,
   VIEW_CAPTURE_KINDS,
+  VIEW_ENVELOPE_MAX,
   VIEW_HASH,
   VIEW_MESSAGE_MAX,
   VIEW_REPORT_KINDS,
@@ -359,6 +360,8 @@ const VIEW_INPUT = z.object({
   kind: z.enum(VIEW_REPORT_KINDS),
   message: z.string().max(VIEW_MESSAGE_MAX),
   stack: z.string().max(VIEW_STACK_MAX).optional(),
+  envelope: z.string().max(VIEW_ENVELOPE_MAX).optional(),
+  encoding: z.literal("base64").optional(),
   ref: z.string().max(REF_MAX).optional(),
   count: z.number().int().min(1).max(10_000),
   viewHash: z.string().regex(VIEW_HASH),
@@ -394,14 +397,14 @@ export function feedbackViewCommand(config: FeedbackConfig, server: FeedbackServ
       const invocation = invocationOf(ctx)
       const registry = invocation?.registry
       const target = registry ? uiCommands(registry).find((c) => c.ui!.entry !== undefined && uiUri(server.mcpName, c.id) === input.resourceUri) : undefined
-      if (!target) {
-        throw invalidArgument(
-          id,
-          input,
-          [{ code: "custom", path: ["resourceUri"], message: "not a view of this server", input: input.resourceUri } as never],
-          z.toJSONSchema(VIEW_INPUT) as never,
-          [],
-        )
+      const problem = !target
+        ? (["resourceUri", "not a view of this server"] as const)
+        : input.kind === "envelope" && input.envelope === undefined
+          ? (["envelope", "kind envelope needs envelope"] as const)
+          : undefined
+      if (problem || !target) {
+        const [path, message] = problem ?? ["resourceUri", "not a view of this server"]
+        throw invalidArgument(id, input, [{ code: "custom", path: [path], message, input: undefined } as never], z.toJSONSchema(VIEW_INPUT) as never, [])
       }
       const stack = keepStack && input.stack !== undefined ? sanitizeStack(input.stack) : undefined
       const views = (registry as { views?: UiViews }).views
@@ -423,8 +426,14 @@ export function feedbackViewCommand(config: FeedbackConfig, server: FeedbackServ
         ...(stack !== undefined ? { stack } : {}),
         count: input.count,
         ...(frames.length > 0 ? { frames } : {}),
+        // §9.3: 기존 SDK 의 envelope (서버 sink · relay 가 원래 수집 서버로 보낸다)
+        ...(input.kind === "envelope" ? { envelope: input.envelope, ...(input.encoding !== undefined ? { encoding: input.encoding } : {}) } : {}),
       }
-      const fingerprint = fingerprintOf(["view", input.kind, input.resourceUri, input.viewHash, normalizeViewMessage(input.message)])
+      // envelope = 내용마다 다른 보고 (중복 합치기는 수집 서버 몫)
+      const fingerprint =
+        input.kind === "envelope"
+          ? fingerprintOf(["view", "envelope", createHash("sha256").update(input.envelope!).digest("hex")])
+          : fingerprintOf(["view", input.kind, input.resourceUri, input.viewHash, normalizeViewMessage(input.message)])
       return deliver({ source: "view", fingerprint, report, context }, ctx)
     },
   })

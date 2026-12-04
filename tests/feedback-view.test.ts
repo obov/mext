@@ -213,6 +213,65 @@ describe("feedback.view (§9.2 · §9.3)", () => {
     assert.equal(g.__viewReports.at(-1)!.context.failure?.command, "board.fail")
   })
 
+  test("envelope (§9.3): 서버 수신 · 내용별 fingerprint · relay 가 원래 바이트로 POST (+ tags)", async () => {
+    g.__viewReports = []
+    const send = (input: unknown) => invoke(registry, "feedback.view", input, { principal: USER, transport: "http" })
+    const event = JSON.stringify({ event_id: "e1", message: "hi", tags: { a: "1" } })
+    const envelope = `${JSON.stringify({ event_id: "e1" })}\n${JSON.stringify({ type: "event", length: Buffer.byteLength(event) })}\n${event}\n${JSON.stringify({ type: "attachment" })}\nraw-bytes\n`
+    await send(viewInput(html, { kind: "envelope", message: "envelope", envelope, host: { name: "test-host", platform: "web" } }))
+    await send(viewInput(html, { kind: "envelope", message: "envelope", envelope: Buffer.from("other\n").toString("base64"), encoding: "base64" }))
+    const [first, second] = g.__viewReports
+    assert.deepEqual(first!.report, { kind: "envelope", message: "envelope", count: 1, envelope })
+    assert.equal(second!.report.encoding, "base64")
+    assert.notEqual(first!.fingerprint, second!.fingerprint)
+    // envelope 없는 envelope = INVALID_ARGUMENT, 64KB 초과 = INVALID_ARGUMENT
+    for (const extra of [{ kind: "envelope" }, { kind: "envelope", envelope: "x".repeat(65_537) }]) {
+      const error = (await send(viewInput(html, extra)).catch((e: unknown) => e)) as MextError
+      assert.equal(error.code, "INVALID_ARGUMENT")
+    }
+
+    const { relay } = await import("@obov/mext/feedback")
+    const received: { type?: string; body: Buffer }[] = []
+    const { createServer } = await import("node:http")
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on("data", (c: Buffer) => chunks.push(c))
+      req.on("end", () => {
+        received.push({ type: req.headers["content-type"], body: Buffer.concat(chunks) })
+        res.statusCode = req.url === "/fail" ? 500 : 200
+        res.end()
+      })
+    })
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    const ctx = { signal: new AbortController().signal } as never
+    try {
+      await relay(`${base}/api/1/envelope/`)(first!, ctx)
+      assert.equal(received[0]!.type, "application/x-sentry-envelope")
+      assert.equal(received[0]!.body.toString(), envelope)
+      await relay(`${base}/x`)(second!, ctx)
+      assert.equal(received[1]!.body.toString(), "other\n")
+
+      await relay(`${base}/x`, { tags: true })(first!, ctx)
+      const lines = received[2]!.body.toString().split("\n")
+      const tagged = JSON.parse(lines[2]!) as { tags: Record<string, string> }
+      assert.equal(JSON.parse(lines[1]!).length, Buffer.byteLength(lines[2]!))
+      assert.equal(tagged.tags.a, "1")
+      assert.equal(tagged.tags["mext.view"], "ui://acme/board.show")
+      assert.equal(tagged.tags["mext.host"], "test-host")
+      assert.equal(tagged.tags["mext.principal"], "user_1")
+      assert.equal(lines[4], "raw-bytes")
+      // 해석 불가 = 원본 그대로
+      await relay(`${base}/x`, { tags: true })(second!, ctx)
+      assert.equal(received[3]!.body.toString(), "other\n")
+
+      await assert.rejects(async () => relay(`${base}/fail`)(first!, ctx), /responded 500/)
+      await assert.rejects(Promise.resolve().then(() => relay(`${base}/x`)({ ...first!, source: "agent" }, ctx)), TypeError)
+    } finally {
+      server.close()
+    }
+  })
+
   test("MCP: tools/list 의 _meta.ui.visibility = [\"app\"] (UI 지원 클라이언트만)", async () => {
     await withHttp({ registry, auth: () => USER }, async (server) => {
       const meta = { [CLIENT_CAPABILITIES_KEY]: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } } }
@@ -368,6 +427,34 @@ describe("installFeedback (포착기 큐 · 상한 · teardown · 전송 경로)
       ["again", 1, false],
       ["again", 3, false],
     ])
+  })
+
+  test("viewTransport: string · Uint8Array (base64) · 64KB 초과 413 · 도구 오류 500 · 설정 없음 = 보내지 않음", async () => {
+    const { viewTransport } = await import("../packages/mext/src/view/index.ts")
+    delete (globalThis as { window?: unknown }).window
+    const none = await viewTransport({ callServerTool: async () => assert.fail("sent") })({ body: "x" })
+    assert.deepEqual(none, {})
+    await sandbox({})
+    const sent: Record<string, unknown>[] = []
+    let error = false
+    const app = {
+      callServerTool: async (p: { name: string; arguments?: Record<string, unknown> }) => {
+        assert.equal(p.name, "feedback.view")
+        sent.push(p.arguments!)
+        return { isError: error, content: [] }
+      },
+      getHostVersion: () => ({ name: "h", version: "2" }),
+    }
+    const transport = viewTransport(app)
+    assert.deepEqual(await transport({ body: "env\n" }), { statusCode: 200 })
+    assert.deepEqual(await transport({ body: new Uint8Array([0, 255, 10]) }), { statusCode: 200 })
+    assert.deepEqual(await transport({ body: "x".repeat(65_537) }), { statusCode: 413 })
+    error = true
+    assert.deepEqual(await transport({ body: "env" }), { statusCode: 500 })
+    assert.equal(sent.length, 3)
+    assert.deepEqual(sent[0], { kind: "envelope", message: "envelope", envelope: "env\n", count: 1, viewHash: sent[0]!.viewHash, resourceUri: "ui://acme/board.show", host: { name: "h", version: "2" } })
+    assert.equal(sent[1]!.encoding, "base64")
+    assert.deepEqual([...Buffer.from(sent[1]!.envelope as string, "base64")], [0, 255, 10])
   })
 
   test("serverTools 없음 = 호스트 logging 으로만, 둘 다 없음 = 버림. capture 에 tool 없음 = callServerTool 그대로", async () => {

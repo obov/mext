@@ -23,6 +23,8 @@ export interface FeedbackViewConfig {
 
 export const VIEW_MESSAGE_MAX = 500
 export const VIEW_STACK_MAX = 4000
+/** viewTransport envelope 상한 (문자, base64 이면 인코딩 후) */
+export const VIEW_ENVELOPE_MAX = 65_536
 export const VIEW_HASH = /^[0-9a-f]{16}$/
 const DEFAULT_MAX_PER_LOAD = 10
 

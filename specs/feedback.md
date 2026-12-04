@@ -1,6 +1,6 @@
 # feedback — 에이전트가 보내는 개선 요청
 
-미구현: §9.3 (viewTransport · relay · envelope), §9.2 의 inspect "installFeedback was not called" 표시 (계획 = git log --grep "spec.feedback.plan").
+미구현: §9.2 의 inspect "installFeedback was not called" 표시 (계획 = git log --grep "spec.feedback.plan").
 구현됨: §1 ~ §8, §9.1 · §9.2.
 
 에이전트가 명령어를 쓰다 막히거나 돌아갔을 때 (실패 · 헷갈리는 설명 · 없는 기능) 그 경험을 도입 프로젝트가 정한 형식으로
@@ -394,6 +394,17 @@ feedback: {
 서버 중계      sink 에서 원래 수집 서버로 보낸다. 내장 relay(url) = envelope 을 그대로 POST (Sentry DSN 의 envelope 엔드포인트 등)
                서버 맥락 (principal · host · frames) 은 envelope 에 태그로 더한다 (relay 옵션 tags: true)
 고르기         오류 수집 도구가 이미 있다 = viewTransport + relay. 없다 = 최소 포착기 + 기존 sink (메일 · jsonl …)
+```
+
+```text
+viewTransport  makeRequest 모양 ({ body: string | Uint8Array }) → { statusCode }. Sentry = createTransport(options, viewTransport(app))
+               Uint8Array = base64 + encoding "base64". 64KB (인코딩 후) 초과 = 보내지 않고 413. 도구 isError · 예외 = 500, 수신 = 200
+               feedback.view 설정 없음 (포착기 없음) = 보내지 않고 statusCode 없음. maxPerLoad 와 무관 (SDK 자체 상한), rateLimit (§7) 은 적용
+envelope 보고   report = { kind "envelope", message, count, envelope, encoding? }. frames 해석 없음
+               fingerprint = envelope 내용 해시 (내용이 다르면 따로 전달. 중복 합치기는 수집 서버 몫). envelope 없는 kind envelope = INVALID_ARGUMENT
+relay          envelope 이 아닌 보고 = TypeError (route 의 when 으로 나눈다). POST content-type application/x-sentry-envelope, 2xx 외 = 예외
+               tags true = event · transaction 항목의 tags 에 mext.surface · server · view · view_hash · stale · host · platform · principal
+               (item length 갱신). 해석 실패 = 원본 그대로
 ```
 
 ```text

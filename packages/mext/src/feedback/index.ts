@@ -183,13 +183,7 @@ export function githubIssue(options: {
 
 /** POST. 기본 = FeedbackReport JSON, as 지정 = { subject, body }. 2xx 외 = 예외 */
 export function webhook(url: string, options: { headers?: Record<string, string>; as?: FeedbackFormat; template?: FeedbackTemplate } = {}): FeedbackSink {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    throw new TypeError("feedback webhook: url must be an absolute URL")
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new TypeError("feedback webhook: url must be http(s)")
+  const parsed = httpUrl(url, "webhook")
   return async (report, ctx) => {
     const payload = options.as !== undefined ? (options.template ?? renderFeedback)(report, options.as) : report
     const response = await fetch(url, {
@@ -211,12 +205,104 @@ export function jsonl(path: string): FeedbackSink {
   }
 }
 
+/**
+ * 화면 envelope (viewTransport, §9.3) 을 원래 수집 서버로 그대로 POST (예: Sentry DSN 의 envelope 엔드포인트).
+ * envelope 이 아닌 보고 = TypeError (route 로 나눈다: when: (r) => r.report.kind === "envelope").
+ * tags true = event · transaction 항목에 mext.* 태그 (surface · host · view · principal) 를 더한다. 해석 실패 = 원본 그대로
+ */
+export function relay(url: string, options: { headers?: Record<string, string>; tags?: boolean } = {}): FeedbackSink {
+  const parsed = httpUrl(url, "relay")
+  return async (report, ctx) => {
+    if (!isEnvelope(report)) throw new TypeError("feedback relay: only view envelope reports can be relayed (route other reports to another sink)")
+    const raw = report.report.encoding === "base64" ? Buffer.from(report.report.envelope, "base64") : Buffer.from(report.report.envelope, "utf8")
+    const body = options.tags === true ? (tagEnvelope(raw, mextTags(report)) ?? raw) : raw
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-sentry-envelope", ...options.headers },
+      body: new Uint8Array(body),
+      signal: ctx.signal,
+    })
+    if (!response.ok) throw new Error(`feedback relay: ${parsed.host} responded ${response.status}`)
+  }
+}
+
+function isEnvelope(report: FeedbackReport): report is FeedbackReport & { report: { envelope: string; encoding?: "base64" } } {
+  return report.source === "view" && report.report.kind === "envelope" && typeof report.report.envelope === "string"
+}
+
+function mextTags(report: FeedbackReport): Record<string, string> {
+  const c = report.context
+  const tags: Record<string, string> = { "mext.surface": c.surface, "mext.server": c.server.name }
+  if (c.view) {
+    tags["mext.view"] = c.view.resourceUri
+    tags["mext.view_hash"] = c.view.viewHash
+    if (c.view.stale === true) tags["mext.stale"] = "true"
+    const h = c.view.host
+    if (h?.name !== undefined) tags["mext.host"] = h.version !== undefined ? `${h.name} ${h.version}` : h.name
+    if (h?.platform !== undefined) tags["mext.platform"] = h.platform
+  }
+  if (c.principal?.id !== undefined) tags["mext.principal"] = c.principal.id
+  return tags
+}
+
+/** envelope = header 줄 + (item header 줄 + payload) 반복. length 가 있으면 바이트 수, 없으면 줄 끝까지 */
+function tagEnvelope(raw: Buffer, tags: Record<string, string>): Buffer | undefined {
+  try {
+    const parts: Buffer[] = []
+    let at = raw.indexOf(10)
+    if (at < 0) return undefined
+    parts.push(raw.subarray(0, at + 1))
+    at++
+    while (at < raw.length) {
+      const end = raw.indexOf(10, at)
+      const headerLine = raw.subarray(at, end < 0 ? raw.length : end)
+      if (headerLine.length === 0) {
+        at = end + 1
+        continue
+      }
+      const header = JSON.parse(headerLine.toString("utf8")) as { type?: unknown; length?: unknown }
+      at = end < 0 ? raw.length : end + 1
+      let payload: Buffer
+      if (typeof header.length === "number") {
+        payload = raw.subarray(at, at + header.length)
+        at += header.length
+        if (raw[at] === 10) at++
+      } else {
+        const stop = raw.indexOf(10, at)
+        payload = raw.subarray(at, stop < 0 ? raw.length : stop)
+        at = stop < 0 ? raw.length : stop + 1
+      }
+      if (header.type === "event" || header.type === "transaction") {
+        const event = JSON.parse(payload.toString("utf8")) as { tags?: Record<string, unknown> }
+        event.tags = { ...event.tags, ...tags }
+        payload = Buffer.from(JSON.stringify(event), "utf8")
+        if (typeof header.length === "number") header.length = payload.length
+      }
+      parts.push(Buffer.from(`${JSON.stringify(header)}\n`, "utf8"), payload, Buffer.from("\n"))
+    }
+    return Buffer.concat(parts)
+  } catch {
+    return undefined
+  }
+}
+
 const DRAFT_MESSAGE = "A draft report was prepared. Ask the user to open the link, review the text, and submit it themselves."
 const TRUNCATED = "\n\n[truncated]"
 
 function truncate(text: string, max: number): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false }
   return { text: text.slice(0, Math.max(0, max - TRUNCATED.length)) + TRUNCATED, truncated: true }
+}
+
+function httpUrl(url: string, name: string): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new TypeError(`feedback ${name}: url must be an absolute URL`)
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new TypeError(`feedback ${name}: url must be http(s)`)
+  return parsed
 }
 
 function validRecipients(to: unknown): boolean {

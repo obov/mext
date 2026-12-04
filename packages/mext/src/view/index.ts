@@ -68,18 +68,7 @@ export function installFeedback(app: FeedbackApp): () => void {
   if (!f || installed.has(app)) return () => {}
   const call = app.callServerTool.bind(app)
   let sent = 0
-  const host = (): Record<string, unknown> | undefined => {
-    const version = safe(() => app.getHostVersion?.())
-    const caps = safe(() => app.getHostCapabilities?.())
-    const ctx = safe(() => app.getHostContext?.()) ?? {}
-    const out: Record<string, unknown> = {
-      ...(typeof version?.name === "string" ? { name: version.name } : {}),
-      ...(typeof version?.version === "string" ? { version: version.version } : {}),
-      ...(caps ? { capabilities: Object.keys(caps).slice(0, 50) } : {}),
-    }
-    for (const k of ["displayMode", "theme", "locale", "platform"]) if (typeof ctx[k] === "string") out[k] = ctx[k]
-    return Object.keys(out).length > 0 ? out : undefined
-  }
+  const host = () => hostOf(app)
   const transmit = (entry: Entry, count: number): void => {
     if (sent >= f.m) return
     sent++
@@ -175,6 +164,63 @@ export function reportProblem(app: FeedbackApp, problem: { message: string }): v
   if (!f) return
   f.add("user", problem.message)
   void app
+}
+
+/** viewTransport envelope 상한 (base64 면 인코딩 후 길이). 서버 VIEW_ENVELOPE_MAX 와 같다 */
+const ENVELOPE_MAX = 65_536
+
+/** Sentry 등 SDK transport 의 makeRequest 모양 (구조 타입) */
+export type ViewTransport = (request: { body: string | Uint8Array }) => Promise<{ statusCode?: number }>
+
+/**
+ * 화면 SDK 의 전송을 feedback.view 로 바꾼다 (§9.3). CSP connectDomains 없이 서버 sink (relay) 가 원래 수집 서버로 보낸다.
+ * Sentry: transport: (options) => createTransport(options, viewTransport(app)).
+ * 응답 = 200 (서버 수신) · 413 (64KB 초과, 보내지 않음) · 500 (도구 오류 · 예외). feedback.view 설정이 없으면 보내지 않고 statusCode 없음
+ */
+export function viewTransport(app: FeedbackApp): ViewTransport {
+  return async (request) => {
+    const f = catcher()
+    if (!f) return {}
+    const binary = typeof request.body !== "string"
+    const envelope = binary ? base64(request.body as Uint8Array) : (request.body as string)
+    if (envelope.length > ENVELOPE_MAX) return { statusCode: 413 }
+    const args: Record<string, unknown> = {
+      kind: "envelope",
+      message: "envelope",
+      envelope,
+      ...(binary ? { encoding: "base64" } : {}),
+      count: 1,
+      viewHash: f.v,
+      resourceUri: f.u,
+    }
+    const h = hostOf(app)
+    if (h) args.host = h
+    try {
+      const result = await app.callServerTool({ name: f.t, arguments: args })
+      return { statusCode: result?.isError === true ? 500 : 200 }
+    } catch {
+      return { statusCode: 500 }
+    }
+  }
+}
+
+function base64(bytes: Uint8Array): string {
+  let text = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(text)
+}
+
+function hostOf(app: FeedbackApp): Record<string, unknown> | undefined {
+  const version = safe(() => app.getHostVersion?.())
+  const caps = safe(() => app.getHostCapabilities?.())
+  const ctx = safe(() => app.getHostContext?.()) ?? {}
+  const out: Record<string, unknown> = {
+    ...(typeof version?.name === "string" ? { name: version.name } : {}),
+    ...(typeof version?.version === "string" ? { version: version.version } : {}),
+    ...(caps ? { capabilities: Object.keys(caps).slice(0, 50) } : {}),
+  }
+  for (const k of ["displayMode", "theme", "locale", "platform"]) if (typeof ctx[k] === "string") out[k] = ctx[k]
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 function errorBody(result: ToolResultLike): Record<string, unknown> | undefined {
