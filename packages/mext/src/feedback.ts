@@ -3,7 +3,8 @@ import * as z from "zod"
 import type { Actor } from "./principal.ts"
 import type { ReportedClient } from "./caller.ts"
 import { defineCommand, isCommand, type Command, type CommandContext } from "./command.ts"
-import type { BuildIssue } from "./errors.ts"
+import { MextError, type BuildIssue } from "./errors.ts"
+import type { MextState, MextStore } from "./state.ts"
 import { isSegment } from "./ids.ts"
 import { invocationOf } from "./invocation.ts"
 import { appendFile, mkdir } from "node:fs/promises"
@@ -37,10 +38,25 @@ export interface FeedbackConfig {
   namespace?: string
   /** 발견 경로 (§4). 기본 전부 true: tool = execute · split 도구 설명 1줄, errors = 오류 본문 feedback 키 (실패 영수증), instructions = mcp.instructions 1줄 */
   hints?: FeedbackHints
+  /** 같은 fingerprint 를 windowMs 안에서 한 건으로 합친다 (§7). state.store 필요 */
+  dedupe?: FeedbackDedupe
+  /** principal.id 별 보고 수 제한 (§7). 기본 { perPrincipal: 20, windowMs: 1시간 }. false = 끔 */
+  rateLimit?: FeedbackRateLimit | false
   /** principal: false = context.principal 을 싣지 않는다 (§3) */
   context?: { principal?: boolean }
   /** sink 예외 보고. 기본 stderr 1줄 */
   onerror?: (error: unknown) => void
+}
+
+export interface FeedbackDedupe {
+  windowMs: number
+  /** 창 안의 중복마다. count = 첫 보고 이후 합친 수 */
+  onDuplicate?: (fingerprint: string, count: number) => void
+}
+
+export interface FeedbackRateLimit {
+  perPrincipal: number
+  windowMs: number
 }
 
 export interface FeedbackHints {
@@ -116,7 +132,10 @@ export interface FeedbackResult {
 }
 
 export const DEFAULT_FEEDBACK_NAMESPACE = "feedback"
-const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "approval", "hints", "context", "onerror"]
+const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "approval", "hints", "context", "dedupe", "rateLimit", "onerror"]
+const DEFAULT_RATE_LIMIT: FeedbackRateLimit = { perPrincipal: 20, windowMs: 3_600_000 }
+/** 창이 끝난 뒤에도 합친 수를 다음 보고의 occurrences 로 넘기기 위해 기록을 창의 배수만큼 보관 */
+const DEDUPE_TALLY_WINDOWS = 8
 const SUMMARY_MAX = 200
 const TEXT_MAX = 4000
 const MESSAGE_MAX = 8000
@@ -173,6 +192,22 @@ export function feedbackConfigProblem(value: unknown): string | undefined {
     const principal = (f.context as Record<string, unknown>).principal
     if (principal !== undefined && typeof principal !== "boolean") return "feedback.context.principal must be a boolean"
   }
+  if (f.dedupe !== undefined) {
+    if (typeof f.dedupe !== "object" || f.dedupe === null || Array.isArray(f.dedupe)) return "feedback.dedupe must be an object ({ windowMs })"
+    const d = f.dedupe as Record<string, unknown>
+    const extra = Object.keys(d).filter((k) => k !== "windowMs" && k !== "onDuplicate")
+    if (extra.length > 0) return `unknown feedback.dedupe key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")}`
+    if (!isPositiveInteger(d.windowMs)) return "feedback.dedupe.windowMs must be a positive integer"
+    if (d.onDuplicate !== undefined && typeof d.onDuplicate !== "function") return "feedback.dedupe.onDuplicate must be a function"
+  }
+  if (f.rateLimit !== undefined && f.rateLimit !== false) {
+    if (typeof f.rateLimit !== "object" || f.rateLimit === null || Array.isArray(f.rateLimit)) return "feedback.rateLimit must be false or { perPrincipal, windowMs }"
+    const r = f.rateLimit as Record<string, unknown>
+    const extra = Object.keys(r).filter((k) => k !== "perPrincipal" && k !== "windowMs")
+    if (extra.length > 0) return `unknown feedback.rateLimit key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")}`
+    if (!isPositiveInteger(r.perPrincipal)) return "feedback.rateLimit.perPrincipal must be a positive integer"
+    if (!isPositiveInteger(r.windowMs)) return "feedback.rateLimit.windowMs must be a positive integer"
+  }
   if (f.onerror !== undefined && typeof f.onerror !== "function") return "feedback.onerror must be a function"
   return undefined
 }
@@ -215,8 +250,15 @@ export interface FeedbackServer {
 }
 
 /** 내장 명령어 (<namespace>.send) */
-export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer, runtime: FeedbackRuntime = feedbackRuntimeFor(config)): Command {
+export function feedbackCommand(
+  config: FeedbackConfig,
+  server: FeedbackServer,
+  runtime: FeedbackRuntime = feedbackRuntimeFor(config),
+  state?: MextState,
+): Command {
   const structured = (config.input ?? "structured") === "structured"
+  if (config.dedupe !== undefined && state?.store === undefined) throw new TypeError("feedback.dedupe needs mext.config.ts state (a shared store)")
+  const limiter = config.rateLimit === false ? undefined : rateLimiter(config.rateLimit ?? DEFAULT_RATE_LIMIT, state?.store)
   const command = defineCommand({
     title: "Send feedback",
     description: DESCRIPTION,
@@ -228,6 +270,17 @@ export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer, 
       const failure = typeof _ref === "string" ? runtime.verify(_ref, ctx.principal.id) : undefined
       if (failure) context.failure = failure
       const fingerprint = fingerprintOf([structured ? report.category : undefined, context.command?.id ?? failure?.command, failure?.code])
+      if (limiter) {
+        const retryAfterMs = await limiter(ctx.principal.id)
+        if (retryAfterMs !== undefined) {
+          throw new MextError("RATE_LIMITED", `Too many feedback reports. Try again in ${Math.ceil(retryAfterMs / 1000)}s.`, {
+            command: runtime.commandId,
+            retry_after_ms: retryAfterMs,
+          })
+        }
+      }
+      const dedupe = config.dedupe && state?.store ? await dedupeCheck(state.store, config.dedupe, fingerprint) : undefined
+      if (dedupe?.duplicate) return dedupe.duplicate
       const full: FeedbackReport = {
         id: randomUUID(),
         at: new Date().toISOString(),
@@ -238,12 +291,14 @@ export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer, 
       }
       let returned: FeedbackSinkResult | void
       try {
-        returned = await config.sink(full, { signal: ctx.signal, occurrences: 1, render: renderFeedback })
+        returned = await config.sink(full, { signal: ctx.signal, occurrences: dedupe?.occurrences ?? 1, render: renderFeedback })
       } catch (error) {
         reportError(config, error)
         throw new Error("feedback could not be delivered")
       }
-      return sinkResponse(returned)
+      const response = sinkResponse(returned)
+      if (dedupe && state?.store) await dedupeRecord(state.store, config.dedupe!, fingerprint, response)
+      return response
     },
   })
   builtins.add(command)
@@ -339,7 +394,7 @@ export function feedbackHint(commandId: string): string {
 /** 스캔 결과에 내장 명령어 추가. 같은 ID 의 명령어가 있으면 issue (FEEDBACK_CONFLICT) */
 export function withFeedback(
   commands: readonly RegistryCommandInput[],
-  config: { feedback?: FeedbackConfig | true | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined; secret?: string | undefined },
+  config: { feedback?: FeedbackConfig | true | undefined; state?: MextState | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined; secret?: string | undefined },
   env: Record<string, string | undefined> = process.env,
 ): { commands: RegistryCommandInput[]; namespaces: RegistryNamespaceInput[]; issues: BuildIssue[] } {
   const feedback = config.feedback
@@ -372,7 +427,7 @@ export function withFeedback(
     ...(config.cli?.version !== undefined ? { version: config.cli.version } : {}),
   }
   return {
-    commands: [...commands, { id, command: feedbackCommand(feedback, server, feedbackRuntimeFor(feedback, config.secret ?? env.MEXT_SECRET)) }],
+    commands: [...commands, { id, command: feedbackCommand(feedback, server, feedbackRuntimeFor(feedback, config.secret ?? env.MEXT_SECRET), config.state) }],
     namespaces: [{ id: feedback.namespace ?? DEFAULT_FEEDBACK_NAMESPACE, description: "Report problems with this server to its maintainers." }],
     issues: [],
   }
@@ -462,4 +517,94 @@ export function devFeedback<T extends { feedback?: FeedbackConfig | true | undef
     stderr(`feedback: ${category}${renderFeedback(report, "text").subject}\n`)
   }
   return { ...config, feedback: { sink } }
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+}
+
+/** 고정 창 계수기. 반환 = 초과 시 남은 ms, 통과 = undefined. store 있으면 공유, 없으면 프로세스 메모리 */
+function rateLimiter(limit: FeedbackRateLimit, store: MextStore | undefined): (principalId: string) => Promise<number | undefined> {
+  const memory = new Map<string, { start: number; count: number }>()
+  return async (principalId) => {
+    const key = `${STATE_PREFIX}rate:${createHash("sha256").update(principalId).digest("hex").slice(0, 32)}`
+    const now = Date.now()
+    let entry = store ? parseWindow(await store.get(key)) : memory.get(key)
+    if (entry === undefined || now - entry.start >= limit.windowMs) entry = { start: now, count: 0 }
+    if (entry.count >= limit.perPrincipal) return Math.max(1, entry.start + limit.windowMs - now)
+    entry = { start: entry.start, count: entry.count + 1 }
+    if (store) await store.set(key, JSON.stringify(entry), { ttlMs: Math.max(1, entry.start + limit.windowMs - now) })
+    else {
+      memory.set(key, entry)
+      if (memory.size > 4096) for (const [k, v] of memory) if (now - v.start >= limit.windowMs) memory.delete(k)
+    }
+    return undefined
+  }
+}
+
+function parseWindow(raw: string | undefined): { start: number; count: number } | undefined {
+  if (raw === undefined) return undefined
+  try {
+    const v = JSON.parse(raw) as { start?: unknown; count?: unknown }
+    return typeof v.start === "number" && typeof v.count === "number" ? { start: v.start, count: v.count } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const STATE_PREFIX = "mext:feedback:"
+
+interface DedupeEntry {
+  /** 창 시작 (첫 보고 시각) */
+  start: number
+  /** 창 안에서 합친 수 (첫 보고 제외) */
+  merged: number
+  /** 첫 보고의 응답 */
+  result: { id?: string; url?: string }
+}
+
+/** 창 안 = duplicate 응답 (sink 호출 없음). 창 밖 = 그동안 합친 수 + 1 을 occurrences 로 */
+async function dedupeCheck(
+  store: MextStore,
+  dedupe: FeedbackDedupe,
+  fingerprint: string,
+): Promise<{ duplicate?: FeedbackResult; occurrences: number }> {
+  const key = `${STATE_PREFIX}${fingerprint}`
+  const entry = parseDedupe(await store.get(key))
+  const now = Date.now()
+  if (entry === undefined) return { occurrences: 1 }
+  if (now - entry.start >= dedupe.windowMs) return { occurrences: entry.merged + 1 }
+  const merged = entry.merged + 1
+  await store.set(key, JSON.stringify({ ...entry, merged }), { ttlMs: Math.max(1, entry.start + dedupe.windowMs * DEDUPE_TALLY_WINDOWS - now) })
+  try {
+    dedupe.onDuplicate?.(fingerprint, merged)
+  } catch {
+    // 훅 예외는 응답에 영향 없음
+  }
+  return {
+    duplicate: { status: "duplicate", ...entry.result, message: DEFAULT_MESSAGES.duplicate },
+    occurrences: merged + 1,
+  }
+}
+
+/** sink 성공 후 새 창 시작 */
+async function dedupeRecord(store: MextStore, dedupe: FeedbackDedupe, fingerprint: string, response: FeedbackResult): Promise<void> {
+  const entry: DedupeEntry = {
+    start: Date.now(),
+    merged: 0,
+    result: { ...(response.id !== undefined ? { id: response.id } : {}), ...(response.url !== undefined ? { url: response.url } : {}) },
+  }
+  await store.set(`${STATE_PREFIX}${fingerprint}`, JSON.stringify(entry), { ttlMs: dedupe.windowMs * DEDUPE_TALLY_WINDOWS })
+}
+
+function parseDedupe(raw: string | undefined): DedupeEntry | undefined {
+  if (raw === undefined) return undefined
+  try {
+    const v = JSON.parse(raw) as Partial<DedupeEntry>
+    return typeof v.start === "number" && typeof v.merged === "number" && typeof v.result === "object" && v.result !== null
+      ? { start: v.start, merged: v.merged, result: v.result }
+      : undefined
+  } catch {
+    return undefined
+  }
 }

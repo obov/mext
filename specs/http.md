@@ -141,6 +141,7 @@ REQUEST_REJECTED     403    host (server.allowedHosts) · origin · csrf (§4.3)
 UNKNOWN_COMMAND      404    없는 경로 · 숨긴 명령어 (expose) · since · until 밖 = 같은 본문 { code, message, path }
 INPUT_DECLINED       409    확인 · 입력 요청 거절
 INPUT_UNAVAILABLE    422
+RATE_LIMITED         429    Retry-After (초). details.retry_after_ms (specs/feedback.md §7)
 API_VERSION_RETIRED  410    retired 버전의 모든 경로 (§6.1)
 EXECUTION_ERROR      500    message 만 (mext.md §4)
 CommandError code    http.errors[code] > 422

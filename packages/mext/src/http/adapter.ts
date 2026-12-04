@@ -397,6 +397,10 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
         const message = `${entry.id} needs approval. Confirm with the person, then send the same request again with the header ${APPROVAL_HEADER}: confirmed.`
         return { status: 428, body: { error: { code: error.code, message, ...details, header: APPROVAL_HEADER } } }
       }
+      if (isMextError(error, "RATE_LIMITED")) {
+        const retryAfter = String(Math.ceil(error.details.retry_after_ms / 1000))
+        return { status: 429, body: { error: error.toJSON() }, headers: { "retry-after": retryAfter } }
+      }
       return { status: MEXT_STATUS[error.code], body: { error: error.toJSON() } }
     }
     if (isCommandError(error)) {
@@ -429,6 +433,7 @@ const MEXT_STATUS: Record<keyof MextErrorDetails, number> = {
   UNKNOWN_COMMAND: 404,
   INPUT_DECLINED: 409,
   INPUT_UNAVAILABLE: 422,
+  RATE_LIMITED: 429,
 }
 
 /* 경로 */

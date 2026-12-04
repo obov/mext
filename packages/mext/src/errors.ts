@@ -60,6 +60,7 @@ export type MextErrorCode =
   | "INPUT_UNAVAILABLE"
   | "INPUT_DECLINED"
   | "APPROVAL_REQUIRED"
+  | "RATE_LIMITED"
 
 export interface ArgumentIssue {
   /** 점 구분 경로. "" = 입력 전체 */
@@ -118,6 +119,11 @@ export interface MextErrorDetails {
     command: string
     /** url 요청 (ctx.ask kind url) 의 URL. 사용자가 직접 열고 다시 실행 */
     url?: string
+  }
+  /** 호출 수 제한 초과 (feedback rateLimit, specs/feedback.md §7). retry_after_ms 뒤 다시 */
+  RATE_LIMITED: {
+    command: string
+    retry_after_ms: number
   }
   /** ctx.ask 거절 · 취소. confirm = requiresConfirmation 확인 거절 (실행 안 함), input = 입력 요청 거절 */
   INPUT_DECLINED: {
@@ -205,6 +211,7 @@ export const RESERVED_ERROR_CODES: readonly string[] = [
   "INPUT_UNAVAILABLE",
   "INPUT_DECLINED",
   "APPROVAL_REQUIRED",
+  "RATE_LIMITED",
   "EXECUTION_ERROR",
   "EXECUTION_FAILED",
   "INTERRUPTED",

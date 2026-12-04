@@ -512,6 +512,9 @@ function validateConfig(value: unknown): MextConfig {
   if (c.feedback !== undefined) {
     const problem = feedbackConfigProblem(c.feedback)
     if (problem !== undefined) fail(problem)
+    if (typeof c.feedback === "object" && c.feedback !== null && (c.feedback as FeedbackConfig).dedupe !== undefined && c.state === undefined) {
+      fail("feedback.dedupe needs state (a shared store, e.g. memoryState() for a single instance)")
+    }
   }
   if (c.approval !== undefined) {
     const problem = approvalConfigProblem(c.approval)

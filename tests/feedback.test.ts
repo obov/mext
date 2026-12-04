@@ -7,10 +7,13 @@ import { z } from "zod"
 import {
   buildManifest,
   buildProject,
+  createMcpFetchHandler,
   invoke,
   loadConfig,
   loadRegistry,
+  memoryState,
   MextBuildError,
+  MextError,
   type FeedbackConfig,
   type FeedbackReport,
   type Principal,
@@ -546,5 +549,89 @@ describe("개발 기본 · 사람 확인 (§1 true · §6)", () => {
     const blocker = await invoke(conditional, "feedback.send", { ...AGENT_REPORT, severity: "blocker" }, { principal: USER, transport: "http" }).catch((e: unknown) => e)
     assert.equal((blocker as { code: string }).code, "INPUT_UNAVAILABLE")
     assert.equal(reports.length, 2)
+  })
+})
+
+describe("중복 · 제한 (§7)", () => {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+  test("dedupe: 창 안 같은 fingerprint = duplicate (sink 호출 없음, 첫 응답 id · url) · 창 뒤 occurrences = 합친 수 + 1", async () => {
+    const dir = project("dedupe")
+    const occurrences: number[] = []
+    const counts: number[] = []
+    let n = 0
+    const sink: FeedbackConfig["sink"] = (_r, ctx) => (occurrences.push(ctx.occurrences), { status: "recorded", id: `R${++n}`, url: `https://t.example/${n}` })
+    const registry = await loadRegistry(join(dir, "commands"), {
+      feedback: { sink, dedupe: { windowMs: 150, onDuplicate: (_f, count) => void counts.push(count) } },
+      state: memoryState(),
+    })
+    const first = (await send(registry, AGENT_REPORT)).value
+    assert.deepEqual(first, { status: "recorded", id: "R1", url: "https://t.example/1", message: "Feedback recorded. Thank you." })
+    const again = (await send(registry, { ...AGENT_REPORT, summary: "worded differently" })).value
+    assert.deepEqual(again, { status: "duplicate", id: "R1", url: "https://t.example/1", message: "This problem was already reported. The report was counted." })
+    await send(registry, AGENT_REPORT)
+    // 다른 category = 다른 fingerprint
+    assert.equal(((await send(registry, { ...AGENT_REPORT, category: "bug" })).value as { id: string }).id, "R2")
+    assert.deepEqual(counts, [1, 2])
+    await wait(200)
+    assert.equal(((await send(registry, AGENT_REPORT)).value as { id: string }).id, "R3")
+    assert.deepEqual(occurrences, [1, 1, 3])
+    // 창 다시 시작 = 합친 수 초기화
+    assert.equal(((await send(registry, AGENT_REPORT)).value as { status: string }).status, "duplicate")
+  })
+
+  test("dedupe 는 state 필요 (설정 오류) · sink 실패 = 기록 안 함", async () => {
+    const dir = project("dedupe-state", "export default { feedback: { sink: () => {}, dedupe: { windowMs: 1000 } } }\n")
+    await assert.rejects(loadConfig(dir), /feedback\.dedupe needs state/)
+    await assert.rejects(loadRegistry(join(dir, "commands"), { feedback: { sink: () => {}, dedupe: { windowMs: 1000 } } }), /needs mext\.config\.ts state/)
+    let fail = true
+    const registry = await loadRegistry(join(dir, "commands"), {
+      feedback: { sink: () => { if (fail) throw new Error("down") }, dedupe: { windowMs: 60_000 }, onerror: () => {} },
+      state: memoryState(),
+    })
+    await assert.rejects(send(registry, AGENT_REPORT), /could not be delivered/)
+    fail = false
+    assert.equal(((await send(registry, AGENT_REPORT)).value as { status: string }).status, "recorded")
+  })
+
+  test("rateLimit: principal 별 창 안 perPrincipal 건 · 초과 = RATE_LIMITED (HTTP 429 + retry-after) · false = 끔 · 기본 20", async () => {
+    const dir = project("rate")
+    const { reports, sink } = collector()
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink, rateLimit: { perPrincipal: 2, windowMs: 60_000 } } })
+    await send(registry, AGENT_REPORT)
+    await send(registry, AGENT_REPORT)
+    const error = (await send(registry, AGENT_REPORT).catch((e: unknown) => e)) as MextError<"RATE_LIMITED">
+    assert.equal(error.code, "RATE_LIMITED")
+    assert.equal(error.details.command, "feedback.send")
+    assert.ok(error.details.retry_after_ms > 59_000 && error.details.retry_after_ms <= 60_000)
+    assert.equal(JSON.stringify(error.toJSON()).includes('"ref"'), false)
+    // 다른 principal 은 따로
+    await invoke(registry, "feedback.send", AGENT_REPORT, { principal: { id: "user_2", kind: "token", scopes: ["*"] }, transport: "http" })
+    assert.equal(reports.length, 3)
+
+    const shared = memoryState()
+    const a = await loadRegistry(join(dir, "commands"), { feedback: { sink, rateLimit: { perPrincipal: 1, windowMs: 60_000 } }, state: shared })
+    const b = await loadRegistry(join(dir, "commands"), { feedback: { sink, rateLimit: { perPrincipal: 1, windowMs: 60_000 } }, state: shared })
+    await send(a, AGENT_REPORT)
+    assert.equal(((await send(b, AGENT_REPORT).catch((e: unknown) => e)) as MextError).code, "RATE_LIMITED")
+
+    // HTTP API = 429 + retry-after (초)
+    const api = createMcpFetchHandler({ registry, auth: () => USER, api: { versions: { v1: { status: "current" } } } })
+    const response = await api.fetch(
+      new Request("http://127.0.0.1:3100/v1/actions/feedback.send", {
+        method: "POST",
+        headers: { "content-type": "application/json", "mext-request": "1" },
+        body: JSON.stringify(AGENT_REPORT),
+      }),
+    )
+    assert.equal(response.status, 429)
+    assert.equal(response.headers.get("retry-after"), "60")
+    assert.equal(((await response.json()) as { error: { code: string } }).error.code, "RATE_LIMITED")
+
+    const off = await loadRegistry(join(dir, "commands"), { feedback: { sink, rateLimit: false } })
+    for (let i = 0; i < 25; i++) await send(off, AGENT_REPORT)
+    const defaults = await loadRegistry(join(dir, "commands"), { feedback: { sink } })
+    for (let i = 0; i < 20; i++) await send(defaults, AGENT_REPORT)
+    assert.equal(((await send(defaults, AGENT_REPORT).catch((e: unknown) => e)) as MextError).code, "RATE_LIMITED")
   })
 })

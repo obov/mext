@@ -301,7 +301,7 @@ export function routesFromManifest(manifest: BuildManifest, dir: string | URL, o
 export function registryFromManifest(
   manifest: BuildManifest,
   dir: string | URL,
-  options: LoadBuildOptions & { config?: Pick<MextConfig, "feedback" | "mcp" | "cli" | "secret"> } = {},
+  options: LoadBuildOptions & { config?: Pick<MextConfig, "feedback" | "mcp" | "cli" | "secret" | "state"> } = {},
 ): Registry {
   const base = dirUrl(dir)
   const importModule = options.importModule ?? ((href: string) => import(href))

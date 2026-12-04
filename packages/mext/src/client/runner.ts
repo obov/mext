@@ -603,6 +603,7 @@ const MEXT_CODES: readonly MextErrorCode[] = [
   "PERMISSION_DENIED",
   "INPUT_UNAVAILABLE",
   "APPROVAL_REQUIRED",
+  "RATE_LIMITED",
 ]
 
 /** 서버 핸들러 예외 등 mext 구조화 오류 외의 도구 오류. --json = 서버 오류 본문 그대로, exit 1 */

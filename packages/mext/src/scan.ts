@@ -6,6 +6,7 @@ import type { Feature } from "./features.ts"
 import { withFeedback, type FeedbackConfig } from "./feedback.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
+import type { MextState } from "./state.ts"
 import { createRegistry, type Registry, type RegistryCommandInput, type RegistryNamespaceInput } from "./registry.ts"
 
 export interface ScannedFile {
@@ -165,6 +166,8 @@ export interface LoadRegistryOptions {
   feedback?: FeedbackConfig | true | undefined
   mcp?: { name?: string } | undefined
   cli?: { version?: string } | undefined
+  /** feedback dedupe · rateLimit 공유 저장소 */
+  state?: MextState | undefined
   /** 실패 영수증 서명 키 원천 (config.secret, 없으면 MEXT_SECRET) */
   secret?: string | undefined
 }

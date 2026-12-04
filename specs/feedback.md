@@ -1,7 +1,7 @@
 # feedback — 에이전트가 보내는 개선 요청
 
-미구현: §1 의 dedupe · rateLimit · view, §7, §9 (계획 = git log --grep "spec.feedback.plan").
-구현됨: §1 (dedupe · rateLimit · view 제외), §2, §3 (view 제외), §4, §5, §6, §8.
+미구현: §1 의 view, §9 (계획 = git log --grep "spec.feedback.plan").
+구현됨: §1 (view 제외), §2, §3 (view 제외), §4 ~ §8.
 
 에이전트가 명령어를 쓰다 막히거나 돌아갔을 때 (실패 · 헷갈리는 설명 · 없는 기능) 그 경험을 도입 프로젝트가 정한 형식으로
 도입 프로젝트가 정한 곳 (GitHub issue · DB · 파일 · webhook) 에 보낸다. 도입 프로젝트가 켤 때만 동작한다 (opt-in).
@@ -273,10 +273,14 @@ approval: true   feedback.send = needsApproval: true. 승인 규칙 (mext.md §4
 ## 7. 중복 · 남용 제한
 
 ```text
-dedupe        state.store 필요 (없으면 설정 오류). 키 "mext:feedback:<fingerprint>", ttl = windowMs
-              창 안의 같은 fingerprint = sink 호출 없이 { status: "duplicate", id, url } (첫 보고의 sink 반환값) + 횟수 증가
-              횟수 = 창이 끝난 뒤 같은 fingerprint 의 다음 보고 때 sink ctx.occurrences (그동안 합친 수 + 1) · 선택 훅 onDuplicate(fingerprint, count)
-rateLimit     principal.id 별 windowMs 안 perPrincipal 건. 넘으면 RATE_LIMITED (details.retryAfterMs, mext 예약 code 에 추가)
+dedupe        state.store 필요 (없으면 설정 오류, 코드로 만든 Registry = TypeError). 키 "mext:feedback:<fingerprint>"
+              창 = 첫 보고 (sink 성공) 부터 windowMs. sink 실패 = 기록 안 함 (다음 보고가 다시 보낸다)
+              창 안의 같은 fingerprint = sink 호출 없이 { status: "duplicate", id, url } (첫 보고의 sink 반환값) + 합친 수 증가
+              합친 수 = 창이 끝난 뒤 같은 fingerprint 의 다음 보고 때 sink ctx.occurrences (그동안 합친 수 + 1). 기록 보관 = windowMs × 8
+              (그보다 늦은 다음 보고 = occurrences 1) · 선택 훅 onDuplicate(fingerprint, count) = 중복마다, count = 첫 보고 뒤 합친 수
+rateLimit     principal.id (해시) 별 고정 창 windowMs 안 perPrincipal 건. dedupe 보다 먼저 센다 (중복도 1건)
+              넘으면 RATE_LIMITED { command, retry_after_ms } (mext 예약 code). HTTP API = 429 + Retry-After (초), CLI exit 1
+              감사 = denied. 영수증 없음 (feedback.send 자신의 오류)
               state.store 있으면 공유, 없으면 프로세스 메모리 (단일 인스턴스 정확, 다중 인스턴스 = 인스턴스별)
               기본 = { perPrincipal: 20, windowMs: 1시간 }. false = 끔
 ```
