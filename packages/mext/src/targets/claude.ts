@@ -441,6 +441,9 @@ export function claudeManualItems(bundle: Pick<TargetBundle, "name" | "skills" |
     const visibility = isRecord(ui) && Array.isArray(ui.visibility) ? ui.visibility : ["model", "app"]
     if (isRecord(ui) && ui.resourceUri !== undefined && visibility.includes("model")) items.push(`${tool.name}: Claude shows the view (MCP App) when the tool is called`)
   }
+  items.push(
+    "CI: claude-code-action: check out the bundle at a tag and pass it as a local plugin_marketplaces path; gh-aw: skills: <owner>/<bundle repo>/skills/<skill>@<tag> (specs/extensions.md §5.4)",
+  )
   return items
 }
 

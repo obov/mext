@@ -61,7 +61,8 @@ mext 가 그 키를 정식으로 지원하면 같은 키를 통로에 두면 빌
 ## 확인
 
 ```bash
-npm run test:plugin -- --no-codex   # mext test --target all: 묶음 검사 · claude plugin validate (PATH 에 있으면) · 수동 체크리스트
+npm run test:plugin -- --no-codex   # mext test --target all: 묶음 검사 · claude plugin validate · CI 설치 (claude plugin install ·
+                                    # gh ≥ 2.90 이면 gh skill install, 임시 HOME) · 수동 체크리스트
                                     # 서버 점검 · 모의 호스트 = skip (plugin-only project)
 claude --plugin-dir .mext/targets/claude     # /release-notes:release-notes
 ```

@@ -247,7 +247,7 @@ describe("examples/11-todo-app (mext dev)", () => {
     assert.equal(r.code, 0, r.stdout + r.stderr)
     const report = JSON.parse(r.stdout) as Report
     assert.deepEqual([report.target, report.profile, report.ok], ["claude", "host", true])
-    assert.deepEqual(report.steps.map((s) => [s.name, s.status, s.target]), [["artifacts", "warn", undefined], ["server", "pass", undefined], ["claude", "skip", undefined], ["manual", "manual", undefined]])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status, s.target]), [["artifacts", "warn", undefined], ["server", "pass", undefined], ["claude", "skip", undefined], ["install", "skip", undefined], ["manual", "manual", undefined]])
     const artifacts = stepOf(report, "artifacts").items
     assert.match(artifacts[0]!.message, /^todo@0\.1\.0: \d+ files \([^)]*\.claude-plugin\/plugin\.json · \.mcp\.json · [^)]*skills\/todo-setup\/SKILL\.md/)
     assert.ok(artifacts.some((i) => i.status === "warn" && /loopback/.test(i.message)), JSON.stringify(artifacts))
@@ -295,7 +295,7 @@ describe("examples/11-todo-app (mext dev)", () => {
     )
     chmodSync(join(fakeBin, "claude"), 0o755)
     const path = `${fakeBin}:/usr/bin:/bin`
-    const ok = await mextTest(dir, ["--target", "claude", "--json"], { ...env, PATH: path })
+    const ok = await mextTest(dir, ["--target", "claude", "--json", "--no-install"], { ...env, PATH: path })
     assert.equal(ok.code, 0, ok.stdout + ok.stderr)
     assert.deepEqual(stepOf(JSON.parse(ok.stdout) as Report, "claude"), {
       name: "claude",
@@ -316,13 +316,98 @@ describe("examples/11-todo-app (mext dev)", () => {
     assert.equal(existsSync(root), false, "temporary bundle removed")
 
     const run = async (mode: string) => {
-      const r = await mextTest(dir, ["--target", "claude", "--json"], { ...env, PATH: path, FAKE_MODE: mode })
+      const r = await mextTest(dir, ["--target", "claude", "--json", "--no-install"], { ...env, PATH: path, FAKE_MODE: mode })
       assert.equal(r.code, 1, mode)
       return stepOf(JSON.parse(r.stdout) as Report, "claude").items.filter((i) => i.status === "fail").map((i) => i.message)
     }
     assert.deepEqual(await run("errors"), ["claude plugin validate .claude-plugin/plugin.json: version: Invalid semver"])
     assert.deepEqual(await run("provides"), ["claude plugin validate .claude-plugin/plugin.json: MCP servers none (bundle: todo http)"])
     assert.deepEqual(await run("text"), ["claude plugin validate .claude-plugin/plugin.json: exit 2, no JSON report: Error: unknown option --json"])
+  })
+
+  test("--target claude 단계 4 (CI 설치): claude-code-action 순서 · gh skill install --from-local · 임시 HOME · 판정. gh < 2.90 = info", async () => {
+    const env = { TODO_HOST_TOKEN: TODO_TOKENS.host }
+    const fakeBin = join(tmp, "fake-install")
+    mkdirSync(fakeBin, { recursive: true })
+    const log = join(tmp, "install-calls.log")
+    const installed = join(tmp, "fake-installed")
+    writeFileSync(
+      join(fakeBin, "claude"),
+      [
+        "#!/bin/sh",
+        `echo "claude $* HOME=$HOME CFG=$CLAUDE_CONFIG_DIR" >> "${log}"`,
+        'case "$1 $2" in',
+        '  "plugin validate") echo \'{"success":true,"manifest":{"errors":[],"warnings":[]},"provides":null,"directory":{"findings":[]}}\'; exit 0;;',
+        '  "plugin marketplace") [ -f "$4/.claude-plugin/marketplace.json" ] || exit 3; exit 0;;',
+        `  "plugin install") [ "$FAKE_MODE" = "install" ] && { echo "Plugin not found" >&2; exit 1; }; rm -rf "${installed}"; mkdir -p "${installed}/skills/todo-setup" "${installed}/skills/todo-triage"; touch "${installed}/skills/todo-setup/SKILL.md"; [ "$FAKE_MODE" = "skills" ] || touch "${installed}/skills/todo-triage/SKILL.md"; exit 0;;`,
+        `  "plugin list") v=0.1.0; [ "$FAKE_MODE" = "version" ] && v=9.9.9; echo "[{\\"id\\":\\"todo@mext-todo\\",\\"version\\":\\"$v\\",\\"installPath\\":\\"${installed}\\"}]"; exit 0;;`,
+        "esac",
+        "exit 9",
+        "",
+      ].join("\n"),
+    )
+    writeFileSync(
+      join(fakeBin, "gh"),
+      [
+        "#!/bin/sh",
+        `echo "gh $* HOME=$HOME CFG=$GH_CONFIG_DIR" >> "${log}"`,
+        'if [ "$1" = "--version" ]; then echo "gh version ${FAKE_GH:-2.90.0} (2026-11-01)"; exit 0; fi',
+        'if [ "$1 $2" = "skill install" ]; then mkdir -p "$7/$4" && cp "$3/SKILL.md" "$7/$4/SKILL.md"; exit 0; fi',
+        "exit 9",
+        "",
+      ].join("\n"),
+    )
+    chmodSync(join(fakeBin, "claude"), 0o755)
+    chmodSync(join(fakeBin, "gh"), 0o755)
+    const path = `${fakeBin}:/usr/bin:/bin`
+    const ok = await mextTest(dir, ["--target", "claude", "--json"], { ...env, PATH: path, HOME: "/nonexistent-user-home" })
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr)
+    const id = "todo@mext-todo"
+    assert.deepEqual(stepOf(JSON.parse(ok.stdout) as Report, "install"), {
+      name: "install",
+      status: "pass",
+      items: [
+        { status: "pass", message: "claude plugin marketplace add" },
+        { status: "pass", message: `claude plugin install ${id}` },
+        { status: "pass", message: `claude plugin list: ${id} 0.1.0 (2 skills)` },
+        { status: "pass", message: "gh skill install todo-setup --from-local (gh 2.90.0)" },
+        { status: "pass", message: "gh skill install todo-triage --from-local (gh 2.90.0)" },
+      ],
+    })
+    const calls = readFileSync(log, "utf8").trim().split("\n").filter((c) => !c.includes(" validate "))
+    const tmpRoot = /HOME=(\S+)\/claude-home /.exec(calls[0]!)![1]!
+    const norm = (c: string) => c.replaceAll(tmpRoot, "<tmp>")
+    assert.deepEqual(calls.map(norm), [
+      "claude plugin marketplace add <tmp>/bundle HOME=<tmp>/claude-home CFG=<tmp>/claude-home/.claude",
+      `claude plugin install ${id} HOME=<tmp>/claude-home CFG=<tmp>/claude-home/.claude`,
+      "claude plugin list --json HOME=<tmp>/claude-home CFG=<tmp>/claude-home/.claude",
+      "gh --version HOME=<tmp>/gh-home CFG=<tmp>/gh-home/.config/gh",
+      "gh skill install <tmp>/bundle/skills/todo-setup todo-setup --from-local --dir <tmp>/gh-skills --force HOME=<tmp>/gh-home CFG=<tmp>/gh-home/.config/gh",
+      "gh skill install <tmp>/bundle/skills/todo-triage todo-triage --from-local --dir <tmp>/gh-skills --force HOME=<tmp>/gh-home CFG=<tmp>/gh-home/.config/gh",
+    ])
+    assert.equal(existsSync(tmpRoot), false, "temporary folder removed")
+
+    const fails = async (extra: Record<string, string>) => {
+      rmSync(log, { force: true })
+      const argv = ["--target", "claude", "--json", ...(extra.NO_CLAUDE === "1" ? ["--no-claude"] : [])]
+      const r = await mextTest(dir, argv, { ...env, PATH: path, ...extra })
+      return stepOf(JSON.parse(r.stdout) as Report, "install")
+    }
+    assert.deepEqual((await fails({ FAKE_MODE: "install" })).items.filter((i) => i.status === "fail").map((i) => i.message), ["claude plugin install exited 1: Plugin not found"])
+    assert.deepEqual((await fails({ FAKE_MODE: "version" })).items.filter((i) => i.status === "fail").map((i) => i.message), ["claude plugin list shows version 9.9.9, bundle has 0.1.0"])
+    assert.deepEqual((await fails({ FAKE_MODE: "skills" })).items.filter((i) => i.status === "fail").map((i) => i.message), ["claude plugin install has no skills: todo-triage"])
+    // gh < 2.90 · --no-claude = 모두 info → skip
+    const old = await fails({ FAKE_GH: "2.87.0", NO_CLAUDE: "1" })
+    assert.deepEqual(old, {
+      name: "install",
+      status: "skip",
+      items: [
+        { status: "info", message: "claude plugin install: --no-claude" },
+        { status: "info", message: "gh skill install: gh 2.87.0 is older than 2.90.0 (gh-aw skills)" },
+      ],
+    })
+    const skipped = await mextTest(dir, ["--target", "claude", "--json", "--no-install"], { ...env, PATH: path })
+    assert.deepEqual(stepOf(JSON.parse(skipped.stdout) as Report, "install").items, [{ status: "info", message: "--no-install" }])
   })
 
   test("--target all: openai 단계 → claude 단계 (단계마다 target, 제목 [target]). --baseline 키 = target/name", async () => {
@@ -340,6 +425,7 @@ describe("examples/11-todo-app (mext dev)", () => {
       "claude/artifacts",
       "claude/server",
       "claude/claude",
+      "claude/install",
       "claude/manual",
     ])
     writeFileSync(join(dir, "baseline-all.json"), r.stdout)

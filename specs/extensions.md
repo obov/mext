@@ -851,8 +851,8 @@ gh-aw             워크플로 frontmatter skills: ["owner/repo/<경로>@<태그
                   로컬 = gh skill install <경로> <마지막 이름> --from-local … (actions/setup/js/install_frontmatter_skills.cjs, v1.4.6).
                   gh ≥ 2.90.0 (pkg/constants GhSkillsMinVersion, v1.4.6)
                   묶음 저장소의 Skill 경로 = skills/<이름> → skills: ["owner/<묶음 저장소>/skills/<이름>@v1.2.0"]
-                  확인 필요: gh skill install 이 묶음의 Skill 폴더 구조 (SKILL.md + 참조 파일) 를 그대로 설치하는지 = mext test 의 gh 항목 (§6) 이
-                  있는 환경에서 실측
+                  실측 (gh 2.106.1, 2026-12-05): gh skill install <묶음>/skills/<이름> <이름> --from-local --dir <폴더> = <폴더>/<이름>/ 에
+                  SKILL.md + 참조 파일 그대로 (examples/12 묶음). 원격 --pin 경로 = 확인 필요 (push 한 묶음 저장소 필요)
 불림 여부         CI 에서는 Skill 이 자동으로 불리지 않을 수 있다 (모델 판단). 워크플로 지시문 (prompt · 본문) 에 Skill 이름과 검사 명령
                   (예 "Use the <skill> skill, then run <bin> check") 을 직접 적는다. 확인 필요: 엔진별 자동 호출 여부는 실측 전
 ```
@@ -995,8 +995,8 @@ review-criteria "Provide tool annotations" · "Tool names must be 64 characters 
                        claude 없음 · --no-claude = info. marketplace.json 없음 = info "no marketplace.json (com.anthropic/marketplace):
                        claude-code-action installs plugins from a marketplace"
                      gh = gh --version ≥ 2.90.0 (gh-aw GhSkillsMinVersion) 이면 Skill 마다 gh-aw 의 로컬 설치와 같은 명령
-                       gh skill install <임시 묶음>/skills/<이름> <이름> --from-local --dir <임시> --force → <임시> 아래 <이름>/SKILL.md 가
-                       있으면 pass, 명령 실패 · 없음 = fail. 환경 = 임시 HOME · GH_CONFIG_DIR. gh 없음 · 2.90 미만 = info (버전 표시)
+                       gh skill install <임시 묶음>/skills/<이름> <이름> --from-local --dir <임시>/gh-skills --force → <임시>/gh-skills/<이름>/SKILL.md
+                       가 있으면 pass (설치 구조 = gh 2.106.1 실측, 2026-12-05), 명령 실패 · 없음 = fail. 환경 = 임시 HOME · GH_CONFIG_DIR. gh 없음 · 2.90 미만 = info (버전 표시)
                        Skill 계층은 target 공통 (§5.1) 이나 gh-aw 가 받는 묶음 = claude 묶음 (§5.4) 이라 claude 단계에 둔다
                      각 명령 시간 제한 60초. 끝나면 임시 폴더를 지운다. 항목이 모두 info = skip, 그 외 = 항목 상태 (fail 있음 = fail)
                      --no-install · 단계 1 fail = skip 표시

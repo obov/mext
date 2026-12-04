@@ -19,12 +19,16 @@ feedback              개선 보고 (specs/feedback.md). 설정 feedback = 내�
                       @obov/mext/ui = installFeedback · reportViewError · reportProblem · viewTransport (Sentry 등 envelope 을
                       호스트 경유로, CSP connectDomains 불필요)
 RATE_LIMITED          오류 코드 (HTTP 429 + Retry-After). details { command, retry_after_ms }
+mext test CI 설치      --target claude · all 단계 4 "CI install" (specs/extensions.md §6.1): 임시 HOME 에서 claude plugin marketplace add →
+                      install (claude-code-action 순서) · gh skill install --from-local (gh-aw, gh ≥ 2.90). 없으면 info, --no-install = skip.
+                      수동 체크리스트에 CI 버전 고정 안내. CI 에서 묶음 받기 = specs/extensions.md §5.4 · 예제 12 README
 예제 10               feedback (route → jsonl) · installFeedback
 ```
 
 ### 바뀜
 
 ```text
+mext test 단계        --target claude 의 수동 체크리스트 = 단계 5 (이전 4). --json 기준 파일 = 단계 install 추가 차이 1번 (다시 저장)
 RATE_LIMITED 예약     예약 오류 코드에 추가. 핸들러의 new CommandError("RATE_LIMITED") = 예외 (다른 코드 이름으로 바꾼다)
 ```
 

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
 import type { AuditEvent } from "../audit.ts"
@@ -49,7 +49,7 @@ export interface TestItem {
 }
 
 export interface TestStep {
-  name: "artifacts" | "server" | "mock-host" | "codex" | "claude" | "manual"
+  name: "artifacts" | "server" | "mock-host" | "codex" | "claude" | "install" | "manual"
   /** --target all 일 때 이 단계의 target */
   target?: TargetName
   status: StepStatus
@@ -101,6 +101,7 @@ interface Flags {
   json: boolean
   codex: boolean
   claude: boolean
+  install: boolean
 }
 
 export async function testCommand(argv: readonly string[], io: CliIo): Promise<number> {
@@ -134,13 +135,14 @@ export async function testCommand(argv: readonly string[], io: CliIo): Promise<n
 class HelpRequested extends Error {}
 
 function parseFlags(argv: readonly string[]): Flags {
-  const flags: Flags = { json: false, codex: true, claude: true }
+  const flags: Flags = { json: false, codex: true, claude: true, install: true }
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i]!
     if (tok === "--help" || tok === "-h") throw new HelpRequested()
     if (tok === "--json") flags.json = true
     else if (tok === "--no-codex") flags.codex = false
     else if (tok === "--no-claude") flags.claude = false
+    else if (tok === "--no-install") flags.install = false
     else if (/^--(target|url|as|profiles|baseline)(=|$)/.test(tok)) {
       const eq = tok.indexOf("=")
       const name = tok.slice(2, eq < 0 ? undefined : eq) as "target" | "url" | "as" | "profiles" | "baseline"
@@ -220,12 +222,13 @@ async function claudeSteps(flags: Flags, io: CliIo, config: MextConfig, catalog:
   const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, target?.url, claudeTarget, ".mcp.json")
   const { step: server, tools } = target ? await claudeServerStep(target.inspector, target.profile) : { step: skipped("server", PLUGIN_ONLY_SKIP), tools: undefined }
   const claude = !flags.claude ? skipped("claude", "--no-claude") : bundle === undefined ? skipped("claude", "artifacts failed") : await claudeValidateStep(bundle, io.env)
+  const install = !flags.install ? skipped("install", "--no-install") : bundle === undefined ? skipped("install", "artifacts failed") : await ciInstallStep(bundle, io.env, flags.claude)
   const manual: TestStep = {
     name: "manual",
     status: "manual",
     items: bundle === undefined ? [] : claudeManualItems(bundle, config.plugin?.mcp?.url, tools ?? []).map((message) => ({ status: "todo" as const, message })),
   }
-  return [artifacts, server, claude, manual]
+  return [artifacts, server, claude, install, manual]
 }
 
 /* 1. 산출물 */
@@ -544,6 +547,113 @@ async function claudeValidateStep(bundle: TargetBundle, env: Record<string, stri
   }
 }
 
+/* CI 설치 (specs/extensions.md §6.1 단계 4, §5.4) */
+
+/** gh-aw GhSkillsMinVersion (v1.4.6) */
+const GH_SKILLS_MIN = [2, 90, 0] as const
+
+async function ciInstallStep(bundle: TargetBundle, env: Record<string, string | undefined>, claudeEnabled: boolean): Promise<TestStep> {
+  const root = mkdtempSync(join(tmpdir(), "mext-test-install-"))
+  try {
+    const dir = join(root, "bundle")
+    for (const [file, content] of bundle.files) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
+      writeFileSync(join(dir, file), content)
+    }
+    const items = [...(await claudeInstallItems(bundle, dir, root, env, claudeEnabled)), ...(await ghSkillItems(bundle, dir, root, env))]
+    const status: StepStatus = items.every((i) => i.status === "info") ? "skip" : statusOf(items)
+    return { name: "install", status, items }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/** 사용자 설정에 쓰지 않는 환경 (임시 HOME). extra = 도구별 설정 폴더 */
+function isolatedEnv(env: Record<string, string | undefined>, home: string, extra: Record<string, string>): Record<string, string | undefined> {
+  mkdirSync(home, { recursive: true })
+  return { ...env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"), ...extra }
+}
+
+/** claude-code-action 순서: marketplace add → plugin install (base-action/src/install-plugins.ts) */
+async function claudeInstallItems(bundle: TargetBundle, dir: string, root: string, env: Record<string, string | undefined>, enabled: boolean): Promise<TestItem[]> {
+  if (!enabled) return [{ status: "info", message: "claude plugin install: --no-claude" }]
+  const claude = findExecutable("claude", env.PATH ?? "")
+  if (claude === undefined) return [{ status: "info", message: "claude plugin install: claude not found on PATH" }]
+  const marketplaceFile = bundle.files.get(CLAUDE_MARKETPLACE_FILE)
+  if (marketplaceFile === undefined) {
+    return [{ status: "info", message: "claude plugin install: no marketplace.json (com.anthropic/marketplace): claude-code-action installs plugins from a marketplace" }]
+  }
+  const market = (JSON.parse(Buffer.from(marketplaceFile).toString("utf8")) as { name?: unknown }).name
+  const home = join(root, "claude-home")
+  const run = (args: string[]) => runProcess(claude, args, isolatedEnv(env, home, { CLAUDE_CONFIG_DIR: join(home, ".claude") }))
+  const id = `${bundle.name}@${String(market)}`
+  const items: TestItem[] = []
+  for (const [label, args] of [
+    ["marketplace add", ["plugin", "marketplace", "add", dir]],
+    ["install", ["plugin", "install", id]],
+  ] as const) {
+    const r = await run([...args])
+    if (r.code !== 0) return [...items, { status: "fail", message: `claude plugin ${label} exited ${r.code}: ${lastLine(r.stderr || r.stdout)}` }]
+    items.push({ status: "pass", message: `claude plugin ${label}${label === "install" ? ` ${id}` : ""}` })
+  }
+  const list = await run(["plugin", "list", "--json"])
+  let entry: { id?: unknown; version?: unknown; installPath?: unknown } | undefined
+  try {
+    const parsed = JSON.parse(list.stdout) as unknown
+    entry = Array.isArray(parsed) ? (parsed as { id?: unknown }[]).find((p) => p?.id === id) : undefined
+  } catch {
+    entry = undefined
+  }
+  if (list.code !== 0 || entry === undefined) return [...items, { status: "fail", message: `claude plugin list --json has no ${id}` }]
+  if (bundle.version !== undefined && entry.version !== bundle.version) {
+    return [...items, { status: "fail", message: `claude plugin list shows version ${String(entry.version)}, bundle has ${bundle.version}` }]
+  }
+  const installed = typeof entry.installPath === "string" ? skillNames(join(entry.installPath, "skills")) : []
+  const missing = bundle.skills.filter((name) => !installed.includes(name))
+  if (missing.length > 0) return [...items, { status: "fail", message: `claude plugin install has no skills: ${missing.join(", ")}` }]
+  return [...items, { status: "pass", message: `claude plugin list: ${id} ${String(entry.version)} (${installed.length} skill${installed.length === 1 ? "" : "s"})` }]
+}
+
+/** gh-aw 로컬 Skill 설치와 같은 명령 (actions/setup/js/install_frontmatter_skills.cjs) */
+async function ghSkillItems(bundle: TargetBundle, dir: string, root: string, env: Record<string, string | undefined>): Promise<TestItem[]> {
+  const gh = findExecutable("gh", env.PATH ?? "")
+  if (gh === undefined) return [{ status: "info", message: "gh skill install: gh not found on PATH" }]
+  const home = join(root, "gh-home")
+  const ghEnv = isolatedEnv(env, home, { GH_CONFIG_DIR: join(home, ".config", "gh"), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" })
+  const version = /gh version (\d+)\.(\d+)\.(\d+)/.exec((await runProcess(gh, ["--version"], ghEnv)).stdout)
+  const parts = version ? [Number(version[1]), Number(version[2]), Number(version[3])] : undefined
+  const min = GH_SKILLS_MIN.join(".")
+  if (parts === undefined) return [{ status: "info", message: `gh skill install: gh version unknown (gh-aw needs ${min})` }]
+  if (compareVersion(parts, GH_SKILLS_MIN) < 0) return [{ status: "info", message: `gh skill install: gh ${parts.join(".")} is older than ${min} (gh-aw skills)` }]
+  if (bundle.skills.length === 0) return [{ status: "info", message: "gh skill install: no skills in the bundle" }]
+  const items: TestItem[] = []
+  // gh-aw 와 같이 설치 폴더 하나 (엔진 skills 폴더 자리). 설치 = <dest>/<이름>/SKILL.md (gh 2.106.1 실측)
+  const dest = join(root, "gh-skills")
+  for (const name of bundle.skills) {
+    const r = await runProcess(gh, ["skill", "install", join(dir, "skills", name), name, "--from-local", "--dir", dest, "--force"], ghEnv)
+    if (r.code !== 0) items.push({ status: "fail", message: `gh skill install ${name} exited ${r.code}: ${lastLine(r.stderr || r.stdout)}` })
+    else if (!existsSync(join(dest, name, "SKILL.md"))) items.push({ status: "fail", message: `gh skill install ${name}: no ${name}/SKILL.md under --dir` })
+    else items.push({ status: "pass", message: `gh skill install ${name} --from-local (gh ${parts.join(".")})` })
+  }
+  return items
+}
+
+function compareVersion(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! - b[i]!
+  return 0
+}
+
+function skillNames(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "SKILL.md")))
+      .map((e) => e.name)
+      .sort()
+  } catch {
+    return []
+  }
+}
+
 function findExecutable(name: string, path: string): string | undefined {
   for (const dir of path.split(delimiter)) {
     if (dir === "") continue
@@ -750,7 +860,7 @@ function statusOf(items: readonly TestItem[]): StepStatus {
 
 const STEP_TITLES: Readonly<Record<TargetName, Partial<Record<TestStep["name"], string>>>> = {
   openai: { artifacts: "1. artifacts", server: "2. server checks", "mock-host": "3. mock host", codex: "4. codex", manual: "5. manual checklist" },
-  claude: { artifacts: "1. artifacts", server: "2. server checks", claude: "3. claude plugin validate", manual: "4. manual checklist" },
+  claude: { artifacts: "1. artifacts", server: "2. server checks", claude: "3. claude plugin validate", install: "4. CI install", manual: "5. manual checklist" },
 }
 
 /** 단계 제목. all = "[<target>] " 접두 */
@@ -790,7 +900,7 @@ export function testHelp(): string {
     "",
     "Usage:",
     `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--baseline <file>]`,
-    `  ${TEST_PROG} --target claude | all [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--no-claude] [--baseline <file>]`,
+    `  ${TEST_PROG} --target claude | all [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]`,
     "",
     "Steps (openai):",
     ...table([
@@ -806,7 +916,8 @@ export function testHelp(): string {
       ["1. artifacts", "build the Claude bundle in memory (.claude-plugin/plugin.json · .mcp.json · skills/) and check it"],
       ["2. server checks", "tools/list: view resources, Claude directory rules per tool (title · readOnlyHint or destructiveHint · name length)"],
       ["3. claude plugin validate", "claude plugin validate --json on a temporary copy (skip without claude or with --no-claude; no settings change)"],
-      ["4. manual checklist", "what only Claude shows (Claude Code --plugin-dir, Chat upload and Connectors tab, Cowork)"],
+      ["4. CI install", "claude plugin marketplace add · install (claude-code-action order) and gh skill install --from-local (gh-aw, gh >= 2.90) in a temporary HOME (skip without them or with --no-install)"],
+      ["5. manual checklist", "what only Claude shows (Claude Code --plugin-dir, Chat upload and Connectors tab, Cowork, CI pinning)"],
     ]).map((l) => `  ${l}`),
     "",
     "--target all runs the openai steps, then the claude steps, in one report (each step has a target).",
