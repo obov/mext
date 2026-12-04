@@ -440,6 +440,19 @@ function escapeStyle(css: string): string {
 
 /* ---------------------------------------------------------------- 스크립트 · CSS */
 
+/** 이 프로세스의 사용자 조건 (--conditions · -C, NODE_OPTIONS 포함) */
+const NODE_CONDITIONS: readonly string[] = (() => {
+  const args = [...process.execArgv, ...(process.env.NODE_OPTIONS ?? "").split(/\s+/).filter(Boolean)]
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    const eq = /^(?:--conditions|-C)=(.+)$/.exec(arg)
+    if (eq) out.push(eq[1]!)
+    else if ((arg === "--conditions" || arg === "-C") && args[i + 1] !== undefined) out.push(args[++i]!)
+  }
+  return [...new Set(out)]
+})()
+
 async function bundleScript(file: string, ctx: Context): Promise<{ code: string; css: string; map?: RawSourceMap }> {
   let output: Awaited<ReturnType<RolldownModule["build"]>>["output"]
   /** 해석 못 한 import (rolldown 은 외부로 남긴다. 브라우저에서 깨지므로 오류) */
@@ -449,6 +462,8 @@ async function bundleScript(file: string, ctx: Context): Promise<{ code: string;
       cwd: ctx.cwd,
       input: { view: file },
       platform: "browser",
+      // node 의 --conditions (예: 저장소 원본 실행 src) 를 화면 번들에도. 없으면 rolldown 기본
+      ...(NODE_CONDITIONS.length > 0 ? { resolve: { conditionNames: [...NODE_CONDITIONS, "browser", "import", "module", "default"] } } : {}),
       write: false,
       logLevel: "warn",
       onLog: (_level: string, log: { code?: string; message: string }) => {
