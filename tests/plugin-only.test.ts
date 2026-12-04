@@ -206,6 +206,7 @@ describe("mext test --target: plugin 전용 프로젝트", () => {
       "claude/artifacts:pass",
       "claude/server:skip",
       "claude/claude:skip",
+      "claude/install:skip",
       "claude/manual:manual",
     ])
     const skip = { status: "info", message: "plugin-only project (no commands/): no MCP server to check" }

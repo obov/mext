@@ -9,8 +9,22 @@
 ### 추가
 
 ```text
-portal 실측 경고      --bundle portal 빌드 · mext test openai 체크리스트 = "OpenAI is not accepting skills-only submissions (observed
-                      2026-12-02)" 경고 (오류 아님, 재개가 실측되면 지운다). specs/extensions.md §5 스킬만 제출 중단
+mext test CI 설치      --target claude · all 단계 4 "CI install" (specs/extensions.md §6.1): 임시 HOME 에서 claude plugin marketplace add →
+                      install (claude-code-action 순서) · gh skill install --from-local (gh-aw, gh ≥ 2.90). 없으면 info, --no-install = skip.
+                      수동 체크리스트에 CI 버전 고정 안내. CI 에서 묶음 받기 = specs/extensions.md §5.4 · 예제 12 README
+```
+
+### 바뀜
+
+```text
+mext test 단계        --target claude 의 수동 체크리스트 = 단계 5 (이전 4). --json 기준 파일 = 단계 install 추가 차이 1번 (다시 저장)
+```
+
+## 0.16.0 — 2026-12-05
+
+### 추가
+
+```text
 feedback              개선 보고 (specs/feedback.md). 설정 feedback = 내장 명령어 feedback.send (structured · free · Zod 입력, 맥락 자동),
                       실패 결과의 feedback.ref (서명 영수증) · 도구 설명 · instructions 힌트, approval (MRTR), dedupe · rateLimit.
                       mext dev 의 feedback: true = .mext/dev/feedback.jsonl. @obov/mext/feedback = route · email · mailto ·
@@ -26,7 +40,19 @@ RATE_LIMITED          오류 코드 (HTTP 429 + Retry-After). details { command,
 
 ```text
 RATE_LIMITED 예약     예약 오류 코드에 추가. 핸들러의 new CommandError("RATE_LIMITED") = 예외 (다른 코드 이름으로 바꾼다)
+화면 번들 조건         저장소 원본 실행의 node --conditions (예 src) 를 화면 번들 (rolldown) 에도 쓴다
 ```
+
+## 0.15.0 — 2026-12-02
+
+### 추가
+
+```text
+portal 실측 경고      --bundle portal 빌드 · mext test openai 체크리스트 = "OpenAI is not accepting skills-only submissions (observed
+                      2026-12-02)" 경고 (오류 아님, 재개가 실측되면 지운다). specs/extensions.md §5 스킬만 제출 중단
+```
+
+### 바뀜
 
 ```text
 portal 이용약관 URL   --bundle portal = interface.termsOfServiceURL 필수 (없음 = INVALID_PLUGIN). 포털 실측 blocking

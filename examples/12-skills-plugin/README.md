@@ -61,7 +61,8 @@ mext 가 그 키를 정식으로 지원하면 같은 키를 통로에 두면 빌
 ## 확인
 
 ```bash
-npm run test:plugin -- --no-codex   # mext test --target all: 묶음 검사 · claude plugin validate (PATH 에 있으면) · 수동 체크리스트
+npm run test:plugin -- --no-codex   # mext test --target all: 묶음 검사 · claude plugin validate · CI 설치 (claude plugin install ·
+                                    # gh ≥ 2.90 이면 gh skill install, 임시 HOME) · 수동 체크리스트
                                     # 서버 점검 · 모의 호스트 = skip (plugin-only project)
 claude --plugin-dir .mext/targets/claude     # /release-notes:release-notes
 ```
@@ -70,3 +71,33 @@ ChatGPT: Plugins > Upload plugin 에 `.mext/targets/openai-upload.zip`. 공개 �
 Claude 디렉터리 제출 전 확인: `claude plugin validate .mext/targets/claude --profile directory` (README_MISSING 없음). Claude Chat: Customize > Plugins > Upload plugin (`.mext/targets/claude` 폴더 zip).
 
 `mext dev` · `mext serve` = 실행할 서버가 없어 exit 1 (안내 출력). `mext start` = `.mext/manifest.json` 이 없어 "mext build 먼저" 오류.
+
+## CI 에서 받아 쓰기 (버전 고정)
+
+사양: [specs/extensions.md §5.4](../../specs/extensions.md). push · 태그는 사용자 몫이다 (mext 는 묶음 생성 · 시험까지).
+`.mext/targets/claude` 내용만 담은 저장소 (예 `acme/release-notes-dist`) 에 태그 `v0.1.0` 을 달았다고 하자.
+
+claude-code-action: `plugin_marketplaces` 는 URL 에 ref 를 적을 수 없다 → 태그로 checkout 한 뒤 로컬 경로로 넘긴다.
+
+```yaml
+- uses: actions/checkout@v4
+- uses: actions/checkout@v4
+  with: { repository: acme/release-notes-dist, ref: v0.1.0, path: .ci/release-notes }
+- uses: anthropics/claude-code-action@v1
+  with:
+    plugin_marketplaces: ./.ci/release-notes
+    plugins: release-notes@mext-release-notes
+    prompt: Use the release-notes skill to draft notes for this pull request.
+```
+
+gh-aw: 원본 `skills/` 가 아니라 묶음 저장소의 Skill 을 가리킨다 (제외 규칙이 적용된 파일).
+
+```yaml
+---
+skills:
+  - acme/release-notes-dist/skills/release-notes@v0.1.0
+---
+Use the release-notes skill to draft notes for this pull request.
+```
+
+CI 에서는 Skill 이 자동으로 불리지 않을 수 있어 지시문에 Skill 이름을 직접 적는다. 별도 checkout 한 묶음이 쓰기 권한 없는 작성자의 PR 에서도 그대로 쓰이는지 · gh-aw 엔진별 자동 호출 = 확인 필요 (§5.4).

@@ -827,13 +827,71 @@ mext test         단계 1 (산출물) · codex · claude validate · 수동 체
 그 외 명령        mext run · types · openapi · inspect 등 = 지금과 같다 (명령어가 필요한 명령)
 ```
 
+### 5.4 CI 에이전트가 묶음을 받아 쓰기 (버전 고정)
+
+CI 에서 도는 에이전트 (claude-code-action · gh-aw) 가 mext 묶음을 받아 쓰는 방법. mext 기능이 아니라 안내다 (산출물은 §5.1 · §5.2 그대로).
+push · 태그 · 릴리스는 사용자 몫이다 (§7 배포). 출처 = 아래 각 항목의 파일 · 버전 (2026-12-05 확인).
+
+```text
+배포 단위         묶음 (.mext/targets/claude 내용) 만 담은 저장소 또는 브랜치 (예 dist, §5.2 제출 브랜치) 에 태그를 단다.
+                  원본 skills/ 가 아니라 묶음을 가리켜야 제외 규칙 (§5.1 기본 · skills.exclude · skills.targets) 이 적용된 파일을 받는다
+claude-code-      입력 plugin_marketplaces (줄마다 하나) · plugins (줄마다 <plugin>@<marketplace>). 실행 순서 = marketplace 전부
+action            claude plugin marketplace add <값> → plugins 마다 claude plugin install <값> (첫 실패에서 중단)
+                  marketplace 값 = https://…​.git URL (정규식 ^https://….git$) 또는 로컬 경로 (./ · ../ · / · 드라이브 문자로 시작).
+                  URL 에 ref 를 적을 수 없다 → 기본 브랜치를 받는다. 버전 고정 = actions/checkout 으로 묶음 저장소를 태그로 받은 뒤 로컬 경로
+                  (출처: anthropics/claude-code-action action.yml · base-action/src/install-plugins.ts, main 55f40d5 2026-12-04)
+  PR 실행         쓰기 권한 없는 작성자의 PR 에서는 입력이 가리키는 checkout 안 경로 (plugin_marketplaces 의 로컬 경로 포함) 를 기준 브랜치
+                  것으로 되돌린다. 저장소 루트 전체가 plugin 이 되면 ("." 대상) 중단: "The workflow takes a plugin from the whole repository …
+                  Put the plugin in a subdirectory, or set restrict_untrusted_prs to false." (src/github/operations/config-paths.ts, 같은 커밋)
+                  확인 필요: 별도 checkout 한 묶음 경로 (작업 저장소 git 에 없는 하위 폴더) 는 되돌릴 대상 파일이 없어 그대로 쓰일 것으로 보이나
+                  실측 전이다 (코드 읽기 기반 추정)
+gh-aw             워크플로 frontmatter skills: ["owner/repo/<경로>@<태그 | 브랜치 | 40자 SHA>"] 또는 로컬 경로 (@ 없음).
+                  원격 ref = 컴파일 때 SHA 로 고정, ref 생략 (owner/repo@) = 고정 안 함 + 컴파일 경고 (main_workflow_schema.json, v1.4.6)
+                  실행 = gh skill install owner/repo <경로> --pin <ref> --agent <엔진> --dir <엔진 skills 폴더> --force,
+                  로컬 = gh skill install <경로> <마지막 이름> --from-local … (actions/setup/js/install_frontmatter_skills.cjs, v1.4.6).
+                  gh ≥ 2.90.0 (pkg/constants GhSkillsMinVersion, v1.4.6)
+                  묶음 저장소의 Skill 경로 = skills/<이름> → skills: ["owner/<묶음 저장소>/skills/<이름>@v1.2.0"]
+                  실측 (gh 2.106.1, 2026-12-05): gh skill install <묶음>/skills/<이름> <이름> --from-local --dir <폴더> = <폴더>/<이름>/ 에
+                  SKILL.md + 참조 파일 그대로 (examples/12 묶음). 원격 --pin 경로 = 확인 필요 (push 한 묶음 저장소 필요)
+불림 여부         CI 에서는 Skill 이 자동으로 불리지 않을 수 있다 (모델 판단). 워크플로 지시문 (prompt · 본문) 에 Skill 이름과 검사 명령
+                  (예 "Use the <skill> skill, then run <bin> check") 을 직접 적는다. 확인 필요: 엔진별 자동 호출 여부는 실측 전
+```
+
+예시 (claude-code-action, 묶음 저장소 acme/docs-kit-dist 의 태그 v1.2.0):
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/checkout@v4
+    with:
+      repository: acme/docs-kit-dist
+      ref: v1.2.0
+      path: .ci/docs-kit           # 작업 저장소 안 하위 폴더 (루트 "." 아님)
+  - uses: anthropics/claude-code-action@v1
+    with:
+      plugin_marketplaces: ./.ci/docs-kit
+      plugins: portable-docs@docs-platform   # <plugin.name>@<marketplace.json name>
+      prompt: Use the portable-docs skill to review docs/, then run docs-kit check docs.
+```
+
+예시 (gh-aw):
+
+```yaml
+---
+skills:
+  - acme/docs-kit-dist/skills/portable-docs@v1.2.0
+---
+Use the portable-docs skill to review docs/ in this pull request.
+```
+
 ## 6. `mext test --target openai · claude · all`
 
 ```text
 명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
-                  mext test --target claude | all [--url] [--as] [--json] [--no-codex] [--no-claude] [--baseline <file>]
+                  mext test --target claude | all [--url] [--as] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]
                   --target claude = §6.1 · --target all = openai 단계 다음 claude 단계 (한 보고서, 단계마다 target 필드)
-                  --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 skip (해당 target 이 아니면 무시)
+                  --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 · 4 단계의 claude 항목 skip · --no-install = claude 4 단계 skip
+                  (해당 target 이 아니면 무시)
 대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
                   plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
 단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다). 통로 경고 PLUGIN_PASSTHROUGH (§3.5) = info
@@ -929,12 +987,28 @@ review-criteria "Provide tool annotations" · "Tool names must be 64 characters 
                      JSON 아님 · 종료 코드 ≠ 0 인데 errors 없음 = fail (마지막 줄). 시간 제한 60초
                      사용자 설정 (~/.claude) 을 바꾸지 않는다 (validate = 읽기 명령, 설치 · --plugin-dir 세션 없음). claude -p 호출 없음
                      없음 · --no-claude · 단계 1 fail = skip 표시
-                  4. 수동 체크리스트: Claude Code (claude --plugin-dir · /mcp 연결 · /<name>:<skill>) · Chat (Customize > Plugins >
+                  4. CI 설치 (선택): CI 에이전트가 이 묶음을 설치할 수 있는지 (§5.4). 단계 1 묶음을 임시 폴더에 쓰고 항목 2개:
+                     claude = PATH 에 claude 가 있고 묶음에 marketplace.json 이 있으면 claude-code-action 과 같은 순서
+                       claude plugin marketplace add <임시 묶음> → claude plugin install <plugin.name>@<marketplace name> →
+                       claude plugin list --json 에 그 id · version = plugin.version · installPath 의 skills/ 이름 = 묶음과 같음 = pass
+                       명령 실패 · 목록 없음 · 다름 = fail. 환경 = 임시 HOME · CLAUDE_CONFIG_DIR (사용자 ~/.claude · ~/.claude.json 에 쓰지 않는다)
+                       claude 없음 · --no-claude = info. marketplace.json 없음 = info "no marketplace.json (com.anthropic/marketplace):
+                       claude-code-action installs plugins from a marketplace"
+                     gh = gh --version ≥ 2.90.0 (gh-aw GhSkillsMinVersion) 이면 Skill 마다 gh-aw 의 로컬 설치와 같은 명령
+                       gh skill install <임시 묶음>/skills/<이름> <이름> --from-local --dir <임시>/gh-skills --force → <임시>/gh-skills/<이름>/SKILL.md
+                       가 있으면 pass (설치 구조 = gh 2.106.1 실측, 2026-12-05), 명령 실패 · 없음 = fail. 환경 = 임시 HOME · GH_CONFIG_DIR. gh 없음 · 2.90 미만 = info (버전 표시)
+                       Skill 계층은 target 공통 (§5.1) 이나 gh-aw 가 받는 묶음 = claude 묶음 (§5.4) 이라 claude 단계에 둔다
+                     각 명령 시간 제한 60초. 끝나면 임시 폴더를 지운다. 항목이 모두 info = skip, 그 외 = 항목 상태 (fail 있음 = fail)
+                     --no-install · 단계 1 fail = skip 표시
+                  5. 수동 체크리스트: Claude Code (claude --plugin-dir · /mcp 연결 · /<name>:<skill>) · Chat (Customize > Plugins >
                      Upload plugin · Connectors 탭 연결) · Cowork (Connectors 탭) · MCP App 도구마다 화면 표시 ·
                      loopback mcp url = "Chat and Cowork need the public https URL" · 통로 키 (§3.5) 가 있으면
-                     "claude plugin validate reports Unrecognized field for passthrough keys (<키, …>): expected"
+                     "claude plugin validate reports Unrecognized field for passthrough keys (<키, …>): expected" ·
+                     CI "claude-code-action: check out the bundle at a tag and pass it as a local plugin_marketplaces path; gh-aw: skills:
+                     <owner>/<bundle repo>/skills/<skill>@<tag> (specs/extensions.md §5.4)"
 --json · --baseline   §6 과 같다. --target all = 단계마다 target ("openai" · "claude"), 기준 비교 단계 키 = <target>/<name>
-사람용 출력        단계 제목 = "<번호>. <이름>" (claude: 1. artifacts · 2. server checks · 3. claude plugin validate · 4. manual checklist).
+사람용 출력        단계 제목 = "<번호>. <이름>" (claude: 1. artifacts · 2. server checks · 3. claude plugin validate · 4. CI install ·
+                  5. manual checklist).
                   all = 제목 앞 "[openai] " · "[claude] "
 ```
 
@@ -966,6 +1040,8 @@ mext build (target 없음)              plugin 설정이 있어도 .mext/targets
 --target openai                       claude target 추가 뒤에도 산출물 · 출력 · 오류가 같다 (com.anthropic 선언은 openai 묶음에 들어가지 않는다)
 새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
 commands/ 있는 프로젝트               plugin 전용 판정 (§5.3) 밖: 산출물 · 출력 · 경고가 같다
+mext test --target claude · all     claude 단계 4 (CI 설치) 가 생긴다 (수동 체크리스트 = 5). 단계 이름 install. 이전 --json 기준 파일 =
+                                      단계 추가 차이 1번 (다시 저장), claude · gh 없는 환경 = skip
 Skill 기본 제외 (§5.1)                skills/ 안 점 파일 · node_modules · __pycache__ · *.pyc · 루트 evals/ 가 묶음에서 빠진다 (이전 = 전부 복사).
                                       그 외 파일만 있던 묶음 = 바이트 단위로 같다
 ```
