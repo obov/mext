@@ -23,12 +23,16 @@ MCP 사양      2026-07-28 에 해당 기능 없음. logging = 서버 → 클라
 ```ts
 // mext.config.ts
 import { defineConfig } from "@obov/mext"
-import { githubIssueLink } from "@obov/mext/feedback"
+import { email, route, githubIssueLink } from "@obov/mext/feedback"
 
 export default defineConfig({
   feedback: {
-    sink: githubIssueLink({ repo: "acme/awake-mcp", labels: ["agent-feedback"] }),   // 필수 (§5). 함수도 가능
-    fields: z.object({ customerImpact: z.enum(["none", "some", "blocked"]).optional() }), // 선택. 도입 프로젝트 필드 (§2)
+    sink: route([                                                       // 필수 (§5). 함수 하나도 가능
+      { when: (r) => r.report.severity === "blocker", sink: callOnDuty },   // 도입 프로젝트 함수 (전화 · SMS, §5.3)
+      { sink: email({ to: "dev@acme.com", send: (mail) => resend.emails.send(mail) }) },  // 그 외 = 메일
+    ]),
+    input: "structured",            // 선택. "structured" (기본) · "free" · zod object (§2 입력 형식)
+    fields: z.object({ customerImpact: z.enum(["none", "some", "blocked"]).optional() }), // 선택. structured 에 더할 필드 (§2)
     namespace: "feedback",          // 선택. 기본 "feedback" → 명령어 ID feedback.send
     approval: false,                // 선택. true = 보내기 전 사람 확인 (§6)
     hints: { tool: true, errors: true, instructions: true },   // 선택. 기본 전부 true (§4)
@@ -44,7 +48,7 @@ export default defineConfig({
 없음          feedback 설정 없음 = 명령어 · 힌트 · 영수증 모두 없음 (지금과 같은 동작 · 응답 바이트)
 true          feedback: true = mext dev 에서만 기본 sink (.mext/dev/feedback.jsonl + stderr 1줄). build · start = 설정 오류
               (운영 sink 를 정하지 않고 배포하지 않게)
-형식 검사     설정 로드 시. sink = 함수 또는 내장 sink 값, fields = zod object, namespace = 명령어 ID 규칙
+형식 검사     설정 로드 시. sink = 함수 또는 내장 sink 값, input = "structured" · "free" · zod object, fields = zod object, namespace = 명령어 ID 규칙
 ID 충돌       commands/ 에 같은 ID (feedback.send) 가 있으면 빌드 오류 + namespace 안내
 ```
 
@@ -52,7 +56,18 @@ ID 충돌       commands/ 에 같은 ID (feedback.send) 가 있으면 빌드 오
 
 mext 가 만드는 명령어 1개. 일반 명령어와 같은 경로 (invoke 경계) 로 실행된다 → 모든 표면 (MCP HTTP · stdio · mext run · 고객 CLI · 타입 client · HTTP API) 에서 같다.
 
-에이전트 입력 (기본 필드)
+입력 형식 = 설정 input. 개발자가 받고 싶은 만큼만 에이전트에게 묻는다.
+
+```text
+"structured"  기본. 아래 기본 필드 + fields. 분류 · 심각도로 경로 (§5.3) · 중복 (§7) 이 정확하다
+"free"        { message: string (8000자), command?: string, ref?: string }. 에이전트가 자유롭게 쓴다
+              fingerprint = command + failure.code (분류 없음). report = { message, command? }
+zod object    도입 프로젝트 스키마로 기본 필드를 대체. ref · command 는 이름이 같으면 mext 가 §3 · §4 대로 해석, 없으면 mext 가 ref 를 더한다
+              fingerprint = command + failure.code. fields 와 함께 쓰면 설정 오류
+설명          스키마 필드의 description (zod .describe) 이 그대로 도구 입력 설명이 된다 → 에이전트가 무엇을 써야 하는지 개발자가 정한다
+```
+
+기본 필드 (input "structured")
 
 ```ts
 {
@@ -97,8 +112,8 @@ help          help 목록 · tools/list · manifest 에 일반 명령어로 나�
 interface FeedbackReport {
   id: string                       // mext 가 만든 ID (ULID)
   at: string                       // ISO 8601
-  fingerprint: string              // category + command + failure.code 해시 (§7 중복)
-  report: { summary, category, severity, command?, expected?, actual?, proposedFix?, ...fields }   // 검증된 에이전트 입력 (ref 제외)
+  fingerprint: string              // structured = category + command + failure.code 해시, free · zod = command + failure.code (§7 중복)
+  report: Record<string, unknown>  // 검증된 에이전트 입력 (ref 제외). 모양 = 입력 형식 (§2)
   context: {
     server: { name: string; version: string; manifestHash: string }   // 어느 빌드에서
     surface: string                // ctx.caller.surface
@@ -141,7 +156,7 @@ hints.errors        오류 응답 본문에 feedback 키 (아래)
               INPUT_DECLINED (사람이 거절) · INTERRUPTED (취소) · feedback.send 자신의 오류 = 없음
 본문          MCP structuredContent.error · CLI --json 에 키 하나 추가
               { code, message, ...details, feedback: { command: "feedback.send", ref: "<token>" } }
-              CLI 사람용 출력 = 없음. 고객 CLI · mext run --url = 서버 본문 그대로 (§5)
+              CLI 사람용 출력 = 없음. 고객 CLI · mext run --url = 서버 본문 그대로 (mext.md §5)
 token         HMAC-SHA256 (config.secret, MRTR requestState 와 같은 키) 서명. 내용 = command · code · at · surface · traceId ·
               principal.id 해시 · manifestHash · 만료 (1시간). base64url, 300바이트 이하. 저장소 없음 (stateless)
 검증          feedback.send 에서 서명 · 만료 · principal 일치 확인 → context.failure. 다른 principal 의 ref = 무효 (재사용 · 위조 방지)
@@ -150,33 +165,90 @@ token         HMAC-SHA256 (config.secret, MRTR requestState 와 같은 키) 서�
 details 키    도입 프로젝트 CommandError details 의 feedback 키는 무시 (code · message 와 같은 예약)
 ```
 
-## 5. sink
+## 5. 전달 (sink · 형식 · 경로)
+
+받는 쪽은 세 가지를 정한다: **무엇으로 받나 (전달)** · **어떤 모양으로 받나 (형식)** · **어떤 보고를 어디로 (경로)**.
+mext 는 메일 · 전화 · 메신저 업체에 의존하지 않는다 (audit · state 와 같은 원칙). 업체 호출은 도입 프로젝트가 주입한 함수가 한다.
+
+### 5.1 sink
 
 ```ts
-type FeedbackSink = (report: FeedbackReport, ctx: { signal: AbortSignal; occurrences: number }) =>   // occurrences = §7 (dedupe 없음 = 1)
+type FeedbackSink = (report: FeedbackReport, ctx: { signal: AbortSignal; occurrences: number; render: Render }) =>
   Promise<{ status: "recorded" | "draft"; id?: string; url?: string; message?: string } | void>
+// occurrences = §7 (dedupe 없음 = 1). render = §5.2
 ```
 
 ```text
 반환          void = { status: "recorded" }. message 없음 = status 별 기본 문장
 예외          응답 = EXECUTION_FAILED "feedback could not be delivered" (에이전트에게 원인 미전달) + onerror
 시점          응답 전에 await. 실행 시간 상한 = 명령어 일반 규칙 (progress keepalive)
+자유          sink = 아무 함수. 메일 · 전화 · Slack · DB · 사내 티켓 무엇이든. 아래 내장 sink 는 자주 쓰는 모양의 지름길
 ```
 
-내장 sink (`@obov/mext/feedback`). 저장소 · HTTP 클라이언트 의존 없음 (fetch · fs 만).
+### 5.2 형식 (render)
+
+보고 1건 → 받는 매체에 맞는 글. 내장 sink 는 모두 render 를 거친다. 도입 프로젝트 sink 는 ctx.render 로 같은 결과를 쓴다.
+
+```ts
+type Render = (report: FeedbackReport, as: "text" | "markdown" | "html" | "short") => { subject: string; body: string }
+```
 
 ```text
+text          메일 본문 · 로그. 요약 → 기대 · 실제 · 제안 → 맥락 (server · command · failure.code · client)
+markdown      GitHub issue · Slack
+html          메일 HTML 본문
+short         한 줄 (160자). SMS · 음성 안내 · 알림 제목. "[blocker] users.get: INVALID_ARGUMENT — <summary>"
+free 입력     body = message 원문 + 맥락. subject = message 첫 줄
+zod 입력      body = 필드 이름: 값 목록 + 맥락
+template      내장 sink 마다 선택 옵션 template: (report, as) => { subject, body } 로 대체 (개발자 자유 형식)
+principal     render 결과에 principal.id 를 넣지 않는다 (사람이 읽는 글이 외부로 나간다). 필요하면 template 에서 직접
+```
+
+### 5.3 경로 (route)
+
+```ts
+route([
+  { when: (r) => r.report.severity === "blocker", sink: callOnDuty },
+  { when: (r) => r.report.category === "missing", sink: githubIssueLink({ repo }) },
+  { sink: email({ to, send }) },            // when 없음 = 나머지 전부
+], { mode: "first" })                        // first (기본) = 처음 맞는 하나 · all = 맞는 것 전부
+```
+
+```text
+when          (report) => boolean | Promise<boolean>. 맥락 (§3) 전부 사용 가능 (surface · actor · failure.code …)
+기본 경로     마지막 항목은 when 없음 (나머지 전부) 이어야 한다. 아니면 설정 오류 (어느 보고도 버려지지 않게)
+all 응답      마지막 sink 의 반환값. 하나라도 예외 = 나머지는 계속, 응답 = EXECUTION_FAILED
+```
+
+### 5.4 내장 sink (`@obov/mext/feedback`)
+
+저장소 · 메일 · 전화 업체 의존 없음 (fetch · fs 만).
+
+```text
+email({ to, from?, send, as?, template? })
+              메일. 업체 · SMTP 는 send 로 주입: send({ to, from, subject, text, html }) (Resend · SES · nodemailer 등)
+              as = "text" (기본) · "html" (text 도 함께). status recorded
+mailto({ to, template? })
+              보내지 않는다. 미리 채운 mailto: 링크 (status draft). 서버에 메일 비밀이 없는 공개 배포용. 2000자 넘으면 본문 잘림 + message 에 전체
 githubIssueLink({ repo, labels?, template? })
-              보내지 않는다. 미리 채운 new issue URL 을 돌려준다 (status draft). 토큰 · 인프라 불필요, 사람이 보고 제출
-              본문 = 요약 · 기대 · 실제 · 제안 · 맥락 표 (server · command · failure.code · client). principal.id 는 넣지 않는다
-              URL 8000자 상한: 넘으면 본문을 줄이고 "잘림" 줄 + 응답 message 에 전체 본문
-              공개 배포 서버 (MCPB · 고객 CLI) 의 기본 권장
-githubIssue({ repo, token, labels? })
-              GitHub REST 로 issue 생성 (status recorded, id = 번호, url). token = 서버 비밀. 공개 저장소면 approval 권장 (§6)
+              보내지 않는다. 미리 채운 new issue URL (status draft). 토큰 · 인프라 불필요, 사람이 보고 제출
+              URL 8000자 상한: 넘으면 본문을 줄이고 "잘림" 줄 + 응답 message 에 전체 본문. 공개 배포 서버의 기본 권장
+githubIssue({ repo, token, labels?, template? })
+              GitHub REST 로 issue 생성 (status recorded, id = 번호, url). 공개 저장소면 approval 권장 (§6)
+webhook(url, { headers?, as? })
+              POST. 기본 = FeedbackReport JSON, as 지정 = { subject, body }. Slack · 사내 수집기 · 전화 연동 (PagerDuty 등). 2xx 외 = 예외
 jsonl(path)   한 줄 = FeedbackReport JSON. 로컬 · 개발 · 사내
-webhook(url, { headers? })
-              POST JSON (Slack · 사내 수집기). 2xx 외 = 예외
-all(...sinks) 차례로 전부 호출. 마지막 반환값이 응답
+route(rules, { mode? })   §5.3
+```
+
+전화 · SMS · 메신저 = 내장 없음. 업체 (Twilio · PagerDuty · 카카오 알림톡 …) 마다 API · 인증이 달라 도입 프로젝트 함수로 한다.
+
+```ts
+// 예: 심각한 보고만 전화
+const callOnDuty: FeedbackSink = async (report, { render }) => {
+  const { body } = render(report, "short")                       // 음성으로 읽을 한 줄
+  await twilio.calls.create({ to: ONCALL, from: LINE, twiml: `<Response><Say language="ko-KR">${escapeXml(body)}</Say></Response>` })
+}
 ```
 
 ## 6. 사람 확인 (approval)
