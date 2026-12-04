@@ -1,0 +1,224 @@
+# feedback — 에이전트가 보내는 개선 요청
+
+미구현: 이 문서 전체 (계획 = git log --grep "spec.feedback.plan").
+
+에이전트가 명령어를 쓰다 막히거나 돌아갔을 때 (실패 · 헷갈리는 설명 · 없는 기능) 그 경험을 도입 프로젝트가 정한 형식으로
+도입 프로젝트가 정한 곳 (GitHub issue · DB · 파일 · webhook) 에 보낸다. 도입 프로젝트가 켤 때만 동작한다 (opt-in).
+
+배경
+
+```text
+문제          에이전트는 불친절한 오류 · 헷갈리는 설명 · 빠진 필터를 우회하고 결국 답을 낸다. 아무도 보고하지 않는다 ("silent detour")
+MCP 사양      2026-07-28 에 해당 기능 없음. logging = 서버 → 클라이언트 방향, sampling · roots = Deprecated
+논의          modelcontextprotocol discussion #2369 (feedback capability 제안, Ideas 단계) · Agent Change Requests 초안 (Events 위 확장)
+현장 방식     서버의 피드백 도구 (mcp-tool-feedback · zenml report_feedback · Em See Pea · send/list/resolve). 프로토콜 변경 없이 지금 동작
+현장 교훈     ① 도구 설명이 모델에 닿아야 쓴다. 지연 로딩 · 목록 안에 묻힌 도구 = 0건
+              ② 사람이 있는 세션에서는 사람에게 말한다 → 무인 실행에서 가장 효과
+              ③ 서버가 중복을 합친다 · 받은 내용은 데이터 (지시 아님) · 비밀 금지 · 읽는 담당자 필요
+결정          mext = 서버 도구 방식 (명령어). 표준이 생기면 §9 로 연결
+```
+
+## 1. 설정
+
+```ts
+// mext.config.ts
+import { defineConfig } from "@obov/mext"
+import { githubIssueLink } from "@obov/mext/feedback"
+
+export default defineConfig({
+  feedback: {
+    sink: githubIssueLink({ repo: "acme/awake-mcp", labels: ["agent-feedback"] }),   // 필수 (§5). 함수도 가능
+    fields: z.object({ customerImpact: z.enum(["none", "some", "blocked"]).optional() }), // 선택. 도입 프로젝트 필드 (§2)
+    namespace: "feedback",          // 선택. 기본 "feedback" → 명령어 ID feedback.send
+    approval: false,                // 선택. true = 보내기 전 사람 확인 (§6)
+    hints: { tool: true, errors: true, instructions: true },   // 선택. 기본 전부 true (§4)
+    context: { principal: true },   // 선택. false = principal.id 를 싣지 않는다 (§3)
+    dedupe: { windowMs: 86_400_000 },  // 선택. state.store 필요 (§7)
+    rateLimit: { perPrincipal: 20, windowMs: 3_600_000 },   // 선택 (§7)
+    onerror: (error) => {},         // 선택. sink 예외 보고. 기본 stderr 1줄
+  },
+})
+```
+
+```text
+없음          feedback 설정 없음 = 명령어 · 힌트 · 영수증 모두 없음 (지금과 같은 동작 · 응답 바이트)
+true          feedback: true = mext dev 에서만 기본 sink (.mext/dev/feedback.jsonl + stderr 1줄). build · start = 설정 오류
+              (운영 sink 를 정하지 않고 배포하지 않게)
+형식 검사     설정 로드 시. sink = 함수 또는 내장 sink 값, fields = zod object, namespace = 명령어 ID 규칙
+ID 충돌       commands/ 에 같은 ID (feedback.send) 가 있으면 빌드 오류 + namespace 안내
+```
+
+## 2. 명령어 feedback.send
+
+mext 가 만드는 명령어 1개. 일반 명령어와 같은 경로 (invoke 경계) 로 실행된다 → 모든 표면 (MCP HTTP · stdio · mext run · 고객 CLI · 타입 client · HTTP API) 에서 같다.
+
+에이전트 입력 (기본 필드)
+
+```ts
+{
+  summary: string                                   // 한 줄 (200자)
+  category: "bug" | "confusing" | "missing" | "inefficient"
+  severity: "blocker" | "workaround" | "minor"      // workaround = 결국 해냈지만 돌아감 (silent detour)
+  command?: string                                  // 관련 명령어 ID (§3 command 판정)
+  expected?: string                                 // 기대한 것
+  actual?: string                                   // 실제로 일어난 것
+  proposedFix?: string                              // 제안 (설명 · 매개변수 · 새 명령어)
+  ref?: string                                      // 실패 영수증 (§4). 오류 응답의 feedback.ref 를 그대로
+  ...fields                                         // 설정 fields (도입 프로젝트 형식). 기본 필드와 이름이 겹치면 설정 오류
+}
+```
+
+```text
+설명          명령어 description = "Report a problem or missing capability in this server to its maintainers. …"
+              + 비밀 · 개인정보 · 사용자 데이터 원문을 넣지 말 것 + 사용자 프로젝트는 일반 용어로
+category      #2369 분류와 대응: bug = reliability, confusing = usability · documentation, missing = capability_gap, inefficient = efficiency
+길이          문자열 필드마다 상한 (summary 200 · 나머지 4000). 넘으면 INVALID_ARGUMENT
+readOnly      false (감사 대상, §8). destructive false. scopes 없음 (anonymous 도 호출 가능, 막으려면 expose · rateLimit)
+expose        기본 모든 표면. 설정 expose 로 좁힌다 (§4 표면별 노출 규칙 그대로)
+help          help 목록 · tools/list · manifest 에 일반 명령어로 나타난다. tools: "command" = 도구 1개
+```
+
+응답 (에이전트가 받는 값)
+
+```ts
+{
+  status: "recorded" | "draft" | "duplicate"
+  id?: string           // sink 가 정한 ID (issue 번호 · DB id)
+  url?: string          // draft = 사용자가 열어 제출할 링크, recorded = 기록 위치
+  message: string       // 에이전트가 사용자에게 전할 문장 (예: "링크를 열어 내용을 확인한 뒤 제출하세요. 공개 issue 입니다")
+}
+```
+
+## 3. mext 가 붙이는 맥락
+
+에이전트가 쓰지 않는다. mext 가 실행 경계에서 채운다 → 에이전트가 틀리게 적거나 지어낼 수 없다.
+
+```ts
+interface FeedbackReport {
+  id: string                       // mext 가 만든 ID (ULID)
+  at: string                       // ISO 8601
+  fingerprint: string              // category + command + failure.code 해시 (§7 중복)
+  report: { summary, category, severity, command?, expected?, actual?, proposedFix?, ...fields }   // 검증된 에이전트 입력 (ref 제외)
+  context: {
+    server: { name: string; version: string; manifestHash: string }   // 어느 빌드에서
+    surface: string                // ctx.caller.surface
+    transport: "local" | "http" | "stdio"
+    actor?: Actor                  // human · agent (ctx.caller.actor)
+    client?: ReportedClient        // 자가 신고 클라이언트 (이름 · 버전)
+    principal?: { id: string; kind: "local" | "token" | "anonymous" }   // 설정 context.principal: false = 없음
+    traceId?: string
+    command?: { id: string; known: boolean; readOnly?: boolean; hidden?: boolean }
+    failure?: { command: string; code: string; at: string; traceId?: string; surface: string }   // 검증된 영수증 (§4)
+  }
+}
+```
+
+```text
+command       report.command 를 registry 로 판정. 정식 ID · 별칭 = known true + 정식 ID
+              없는 ID = known false (원문 유지) → 그 자체로 "missing" 신호 (에이전트가 있으리라 기대한 이름)
+              그 호출자에게 숨긴 명령어 (expose) = known false 와 같게 보인다 (존재를 드러내지 않는다). sink 에는 hidden true
+failure       ref 가 유효할 때만 (§4). 무효 · 만료 · 다른 principal = failure 없음 + 기록은 계속 (오류로 막지 않는다)
+제외          토큰 원문 · claims · scopes · 실패한 호출의 입력 · 결과. 실패 호출 입력이 필요하면 sink 가 traceId 로 audit 을 조회
+```
+
+## 4. 발견 경로 (힌트) · 실패 영수증
+
+현장 교훈 ①: 에이전트가 도구 설명을 보지 못하면 보내지 않는다. mext 는 도구 설명 · 오류 응답을 직접 만들므로 세 곳에 넣는다.
+
+```text
+hints.tool          execute · split 도구 description 끝에 1줄
+                    "If a command fails, is confusing, or a capability is missing, report it with `feedback.send`."
+                    tools: "command" = feedback.send 도구 자체 description 으로 충분 (추가 없음)
+hints.instructions  mcp.instructions 끝에 같은 1줄 (initialize · server/discover). 도입 프로젝트 instructions 뒤에 붙인다
+hints.errors        오류 응답 본문에 feedback 키 (아래)
+```
+
+실패 영수증 (ref). 오류 응답이 곧 "무엇이 실패했는지" 의 증거다. 에이전트에게 다시 쓰게 하지 않고 서명된 조각으로 넘긴다.
+
+```text
+대상          invoke 가 오류로 끝난 호출: error 전부 · denied 의 PERMISSION_DENIED · APPROVAL_REQUIRED · INVALID_ARGUMENT · UNKNOWN_COMMAND
+              (INVALID_ARGUMENT · UNKNOWN_COMMAND = 헷갈림의 가장 직접적인 신호라 포함. 감사 §11.1 과 다르다)
+              INPUT_DECLINED (사람이 거절) · INTERRUPTED (취소) · feedback.send 자신의 오류 = 없음
+본문          MCP structuredContent.error · CLI --json 에 키 하나 추가
+              { code, message, ...details, feedback: { command: "feedback.send", ref: "<token>" } }
+              CLI 사람용 출력 = 없음. 고객 CLI · mext run --url = 서버 본문 그대로 (§5)
+token         HMAC-SHA256 (config.secret, MRTR requestState 와 같은 키) 서명. 내용 = command · code · at · surface · traceId ·
+              principal.id 해시 · manifestHash · 만료 (1시간). base64url, 300바이트 이하. 저장소 없음 (stateless)
+검증          feedback.send 에서 서명 · 만료 · principal 일치 확인 → context.failure. 다른 principal 의 ref = 무효 (재사용 · 위조 방지)
+              다중 인스턴스 = secret 공유 (MRTR 과 같은 조건). 임의 키 = 재시작 후 ref 무효 (기록은 됨, failure 만 없음)
+숨김          expose 로 feedback.send 를 숨긴 표면 = 오류 본문에 feedback 키 없음
+details 키    도입 프로젝트 CommandError details 의 feedback 키는 무시 (code · message 와 같은 예약)
+```
+
+## 5. sink
+
+```ts
+type FeedbackSink = (report: FeedbackReport, ctx: { signal: AbortSignal; occurrences: number }) =>   // occurrences = §7 (dedupe 없음 = 1)
+  Promise<{ status: "recorded" | "draft"; id?: string; url?: string; message?: string } | void>
+```
+
+```text
+반환          void = { status: "recorded" }. message 없음 = status 별 기본 문장
+예외          응답 = EXECUTION_FAILED "feedback could not be delivered" (에이전트에게 원인 미전달) + onerror
+시점          응답 전에 await. 실행 시간 상한 = 명령어 일반 규칙 (progress keepalive)
+```
+
+내장 sink (`@obov/mext/feedback`). 저장소 · HTTP 클라이언트 의존 없음 (fetch · fs 만).
+
+```text
+githubIssueLink({ repo, labels?, template? })
+              보내지 않는다. 미리 채운 new issue URL 을 돌려준다 (status draft). 토큰 · 인프라 불필요, 사람이 보고 제출
+              본문 = 요약 · 기대 · 실제 · 제안 · 맥락 표 (server · command · failure.code · client). principal.id 는 넣지 않는다
+              URL 8000자 상한: 넘으면 본문을 줄이고 "잘림" 줄 + 응답 message 에 전체 본문
+              공개 배포 서버 (MCPB · 고객 CLI) 의 기본 권장
+githubIssue({ repo, token, labels? })
+              GitHub REST 로 issue 생성 (status recorded, id = 번호, url). token = 서버 비밀. 공개 저장소면 approval 권장 (§6)
+jsonl(path)   한 줄 = FeedbackReport JSON. 로컬 · 개발 · 사내
+webhook(url, { headers? })
+              POST JSON (Slack · 사내 수집기). 2xx 외 = 예외
+all(...sinks) 차례로 전부 호출. 마지막 반환값이 응답
+```
+
+## 6. 사람 확인 (approval)
+
+```text
+approval: true   feedback.send = needsApproval: true. 승인 규칙 (mext.md §4 승인) 그대로
+                 ask 표면 = MRTR elicitation 으로 요약 · 본문을 보여주고 확인, CLI = 프롬프트 · --yes
+                 client 표면 = 확인 표시 있을 때만
+                 거절 = INPUT_DECLINED (보내지 않음, 영수증 없음)
+조건식           approval: (report, ctx) => boolean = needsApproval 조건식 (예: anonymous 만 확인)
+기본 false       githubIssueLink 는 사람이 링크에서 제출하므로 확인이 이미 있다
+```
+
+## 7. 중복 · 남용 제한
+
+```text
+dedupe        state.store 필요 (없으면 설정 오류). 키 "mext:feedback:<fingerprint>", ttl = windowMs
+              창 안의 같은 fingerprint = sink 호출 없이 { status: "duplicate", id, url } (첫 보고의 sink 반환값) + 횟수 증가
+              횟수 = 창이 끝난 뒤 같은 fingerprint 의 다음 보고 때 sink ctx.occurrences (그동안 합친 수 + 1) · 선택 훅 onDuplicate(fingerprint, count)
+rateLimit     principal.id 별 windowMs 안 perPrincipal 건. 넘으면 RATE_LIMITED (details.retryAfterMs, mext 예약 code 에 추가)
+              state.store 있으면 공유, 없으면 프로세스 메모리 (단일 인스턴스 정확, 다중 인스턴스 = 인스턴스별)
+              기본 = { perPrincipal: 20, windowMs: 1시간 }. false = 끔
+```
+
+## 8. 다른 기능과의 관계
+
+```text
+감사 (§11.1)   feedback.send = readOnly 아님 → audit sink 에 일반 이벤트 (input = report, 가림 규칙 동일)
+관측 (§11)     span mext.command feedback.send. onCommandError = sink 예외만
+expose · scopes 도입 프로젝트가 표면 · 권한을 일반 명령어처럼 제한
+타입 client    call("feedback.send", …) 타입 생성 (typegen) 에 포함
+플러그인 묶음  미결: Claude · OpenAI target 의 skill 문서에 feedback 안내 1줄을 넣을지
+dev            feedback: true = .mext/dev/feedback.jsonl + stderr 1줄 "feedback: <category> <summary>". 개발 중 에이전트 피드백을 바로 본다
+               mext inspector 표시 = 미결
+```
+
+## 9. 남은 단계 · 표준 연결
+
+```text
+관리자 명령어   미결: feedback.list · feedback.resolve (sink 가 store 인터페이스 { list, resolve } 를 줄 때만, 기본 expose 숨김 + scopes)
+수신함          미결: 보낸 principal 이 다음 세션에 처리 결과를 받는 inbox (Agent Change Requests 초안의 상태 흐름)
+성공 응답 영수증 미결: 성공했지만 돌아간 호출 (workaround) 용 ref. 모든 결과에 싣는 비용 · 모델 노출 여부 확인 후
+표준            MCP 에 feedback capability · 예약 도구 이름이 생기면 기능 카탈로그 (specs/extensions.md §3) 에 proposed → standard 로 연결.
+                필드 이름은 #2369 초안 분류와 대응 (§2 category)
+```
