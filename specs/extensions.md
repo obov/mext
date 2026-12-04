@@ -827,6 +827,63 @@ mext test         단계 1 (산출물) · codex · claude validate · 수동 체
 그 외 명령        mext run · types · openapi · inspect 등 = 지금과 같다 (명령어가 필요한 명령)
 ```
 
+### 5.4 CI 에이전트가 묶음을 받아 쓰기 (버전 고정)
+
+CI 에서 도는 에이전트 (claude-code-action · gh-aw) 가 mext 묶음을 받아 쓰는 방법. mext 기능이 아니라 안내다 (산출물은 §5.1 · §5.2 그대로).
+push · 태그 · 릴리스는 사용자 몫이다 (§7 배포). 출처 = 아래 각 항목의 파일 · 버전 (2026-12-05 확인).
+
+```text
+배포 단위         묶음 (.mext/targets/claude 내용) 만 담은 저장소 또는 브랜치 (예 dist, §5.2 제출 브랜치) 에 태그를 단다.
+                  원본 skills/ 가 아니라 묶음을 가리켜야 제외 규칙 (§5.1 기본 · skills.exclude · skills.targets) 이 적용된 파일을 받는다
+claude-code-      입력 plugin_marketplaces (줄마다 하나) · plugins (줄마다 <plugin>@<marketplace>). 실행 순서 = marketplace 전부
+action            claude plugin marketplace add <값> → plugins 마다 claude plugin install <값> (첫 실패에서 중단)
+                  marketplace 값 = https://…​.git URL (정규식 ^https://….git$) 또는 로컬 경로 (./ · ../ · / · 드라이브 문자로 시작).
+                  URL 에 ref 를 적을 수 없다 → 기본 브랜치를 받는다. 버전 고정 = actions/checkout 으로 묶음 저장소를 태그로 받은 뒤 로컬 경로
+                  (출처: anthropics/claude-code-action action.yml · base-action/src/install-plugins.ts, main 55f40d5 2026-12-04)
+  PR 실행         쓰기 권한 없는 작성자의 PR 에서는 입력이 가리키는 checkout 안 경로 (plugin_marketplaces 의 로컬 경로 포함) 를 기준 브랜치
+                  것으로 되돌린다. 저장소 루트 전체가 plugin 이 되면 ("." 대상) 중단: "The workflow takes a plugin from the whole repository …
+                  Put the plugin in a subdirectory, or set restrict_untrusted_prs to false." (src/github/operations/config-paths.ts, 같은 커밋)
+                  확인 필요: 별도 checkout 한 묶음 경로 (작업 저장소 git 에 없는 하위 폴더) 는 되돌릴 대상 파일이 없어 그대로 쓰일 것으로 보이나
+                  실측 전이다 (코드 읽기 기반 추정)
+gh-aw             워크플로 frontmatter skills: ["owner/repo/<경로>@<태그 | 브랜치 | 40자 SHA>"] 또는 로컬 경로 (@ 없음).
+                  원격 ref = 컴파일 때 SHA 로 고정, ref 생략 (owner/repo@) = 고정 안 함 + 컴파일 경고 (main_workflow_schema.json, v1.4.6)
+                  실행 = gh skill install owner/repo <경로> --pin <ref> --agent <엔진> --dir <엔진 skills 폴더> --force,
+                  로컬 = gh skill install <경로> <마지막 이름> --from-local … (actions/setup/js/install_frontmatter_skills.cjs, v1.4.6).
+                  gh ≥ 2.90.0 (pkg/constants GhSkillsMinVersion, v1.4.6)
+                  묶음 저장소의 Skill 경로 = skills/<이름> → skills: ["owner/<묶음 저장소>/skills/<이름>@v1.2.0"]
+                  확인 필요: gh skill install 이 묶음의 Skill 폴더 구조 (SKILL.md + 참조 파일) 를 그대로 설치하는지 = mext test 의 gh 항목 (§6) 이
+                  있는 환경에서 실측
+불림 여부         CI 에서는 Skill 이 자동으로 불리지 않을 수 있다 (모델 판단). 워크플로 지시문 (prompt · 본문) 에 Skill 이름과 검사 명령
+                  (예 "Use the <skill> skill, then run <bin> check") 을 직접 적는다. 확인 필요: 엔진별 자동 호출 여부는 실측 전
+```
+
+예시 (claude-code-action, 묶음 저장소 acme/docs-kit-dist 의 태그 v1.2.0):
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/checkout@v4
+    with:
+      repository: acme/docs-kit-dist
+      ref: v1.2.0
+      path: .ci/docs-kit           # 작업 저장소 안 하위 폴더 (루트 "." 아님)
+  - uses: anthropics/claude-code-action@v1
+    with:
+      plugin_marketplaces: ./.ci/docs-kit
+      plugins: portable-docs@docs-platform   # <plugin.name>@<marketplace.json name>
+      prompt: Use the portable-docs skill to review docs/, then run docs-kit check docs.
+```
+
+예시 (gh-aw):
+
+```yaml
+---
+skills:
+  - acme/docs-kit-dist/skills/portable-docs@v1.2.0
+---
+Use the portable-docs skill to review docs/ in this pull request.
+```
+
 ## 6. `mext test --target openai · claude · all`
 
 ```text
