@@ -1,4 +1,5 @@
 import { ANONYMOUS, defineConfig, localPrincipal, unauthenticated, type Principal } from "@obov/mext"
+import { jsonl, route } from "@obov/mext/feedback"
 import { createShop } from "./data.ts"
 import { DEMO_TOKENS } from "./demo-tokens.ts"
 
@@ -34,4 +35,14 @@ export default defineConfig({
 
   // 확인 (refunds.approve requiresConfirmation): web = 클라이언트가 확인 표시를 싣는다 (원격 CLI --yes). 그 외 = mext 가 묻는다
   approval: { surfaces: { web: "client" } },
+
+  // 개선 보고 (specs/feedback.md). 에이전트 = feedback.send, 화면 오류 = feedback.view (view 설정 = 화면 번들에 조기 포착기 + 소스맵)
+  // 받는 곳은 개발자가 고른다: 메일 = email({ to, send }), 이슈 초안 = githubIssueLink({ repo }), Sentry = relay(dsn envelope URL)
+  feedback: {
+    sink: route([
+      { when: (r) => r.source === "view", sink: jsonl(".mext/feedback/view.jsonl") },
+      { sink: jsonl(".mext/feedback/agent.jsonl") },
+    ]),
+    view: {},
+  },
 })

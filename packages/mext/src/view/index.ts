@@ -7,18 +7,20 @@
 /** ext-apps App 중 쓰는 부분 (구조 타입. @modelcontextprotocol/ext-apps 에 의존하지 않는다) */
 export interface FeedbackApp {
   callServerTool(params: { name: string; arguments?: Record<string, unknown> }, options?: unknown): Promise<ToolResultLike>
-  getHostCapabilities?(): Record<string, unknown> | undefined
+  getHostCapabilities?(): object | undefined
   getHostVersion?(): { name?: string; version?: string } | undefined
-  getHostContext?(): Record<string, unknown> | undefined
+  getHostContext?(): object | undefined
   sendLog?(params: { level: string; logger?: string; data: unknown }): Promise<void>
   updateModelContext?(params: { content: { type: "text"; text: string }[] }): Promise<unknown>
-  onteardown?: ((params: unknown, extra: unknown) => unknown) | undefined
+  /** 매개변수 never = 호스트 SDK 의 구체 타입을 받는다 (그대로 넘기기만 한다) */
+  onteardown?: ((params: never, extra: never) => unknown) | undefined
 }
 
+/** ext-apps CallToolResult 와 호환되도록 필드는 unknown (아래에서 좁힌다) */
 interface ToolResultLike {
-  isError?: boolean
-  structuredContent?: Record<string, unknown>
-  content?: { type: string; text?: string }[]
+  isError?: unknown
+  structuredContent?: unknown
+  content?: unknown
 }
 
 type Kind = "error" | "rejection" | "tool" | "csp" | "user"
@@ -83,7 +85,7 @@ export function installFeedback(app: FeedbackApp): () => void {
     }
     const h = host()
     if (h) args.host = h
-    const caps = safe(() => app.getHostCapabilities?.())
+    const caps = safe(() => app.getHostCapabilities?.()) as Record<string, unknown> | undefined
     // 호스트가 화면의 도구 호출을 중계하지 않는다 = 호스트 로그로만 (개발자 도구용), 없으면 버림
     if (caps && caps.serverTools === undefined) {
       if (caps.logging !== undefined) void app.sendLog?.({ level: "error", logger: "mext.feedback", data: args })?.catch(() => {})
@@ -213,7 +215,7 @@ function base64(bytes: Uint8Array): string {
 function hostOf(app: FeedbackApp): Record<string, unknown> | undefined {
   const version = safe(() => app.getHostVersion?.())
   const caps = safe(() => app.getHostCapabilities?.())
-  const ctx = safe(() => app.getHostContext?.()) ?? {}
+  const ctx = (safe(() => app.getHostContext?.()) ?? {}) as Record<string, unknown>
   const out: Record<string, unknown> = {
     ...(typeof version?.name === "string" ? { name: version.name } : {}),
     ...(typeof version?.version === "string" ? { version: version.version } : {}),
@@ -224,7 +226,7 @@ function hostOf(app: FeedbackApp): Record<string, unknown> | undefined {
 }
 
 function errorBody(result: ToolResultLike): Record<string, unknown> | undefined {
-  const structured = result.structuredContent?.error
+  const structured = (result.structuredContent as { error?: unknown } | null | undefined)?.error
   if (typeof structured === "object" && structured !== null) return structured as Record<string, unknown>
   try {
     const parsed = JSON.parse(textOf(result)) as unknown
@@ -239,7 +241,9 @@ function errorBody(result: ToolResultLike): Record<string, unknown> | undefined 
 }
 
 function textOf(result: ToolResultLike): string {
-  return (result.content ?? []).find((c) => c.type === "text" && typeof c.text === "string")?.text ?? "tool error"
+  const content = Array.isArray(result.content) ? (result.content as { type?: unknown; text?: unknown }[]) : []
+  const text = content.find((c) => c?.type === "text" && typeof c.text === "string")?.text
+  return typeof text === "string" ? text : "tool error"
 }
 
 function safe<T>(run: () => T): T | undefined {

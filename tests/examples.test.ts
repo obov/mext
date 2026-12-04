@@ -1807,13 +1807,16 @@ describe("10-apps: MCP Apps 화면 (ui) · 화면 전용 명령어 (authorize) �
 
   test("tools/list: 지원 호스트 = ui 명령어 도구 + _meta.ui, 미지원 클라이언트 = execute 만. 확장 선언", async () => {
     const { tools } = (await rpc(http.url, "tools/list", {}, host)).result
-    assert.deepEqual(tools.map((t: any) => t.name), ["execute", "refunds.request", "sales.report"])
+    // feedback.view = 내장 화면 전용 도구 (mext.config.ts feedback.view)
+    assert.deepEqual(tools.map((t: any) => t.name), ["execute", "feedback.view", "refunds.request", "sales.report"])
     const byName = Object.fromEntries(tools.map((t: any) => [t.name, t]))
     assert.deepEqual(byName["sales.report"]._meta.ui, { resourceUri: "ui://shop/sales.report" })
     assert.deepEqual(byName["refunds.request"]._meta.ui, { visibility: ["app"] })
     // 화면 전용 명령어 = dispatcher 설명에 없다. 승인 명령어 = mcp 표면에서 숨김 (expose)
     assert.match(byName.execute.description, /- sales\.report:/)
     assert.doesNotMatch(byName.execute.description, /refunds\./)
+    assert.deepEqual(byName["feedback.view"]._meta.ui, { visibility: ["app"] })
+    assert.match(byName.execute.description, /- feedback\.send:/)
     const plain = (await rpc(http.url, "tools/list", {}, { token: APPS_TOKENS.host })).result.tools
     assert.deepEqual(plain.map((t: any) => t.name), ["execute"])
     const discover = (await rpc(http.url, "server/discover", {}, host)).result

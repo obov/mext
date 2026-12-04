@@ -11,9 +11,22 @@
 ```text
 portal 실측 경고      --bundle portal 빌드 · mext test openai 체크리스트 = "OpenAI is not accepting skills-only submissions (observed
                       2026-12-02)" 경고 (오류 아님, 재개가 실측되면 지운다). specs/extensions.md §5 스킬만 제출 중단
+feedback              개선 보고 (specs/feedback.md). 설정 feedback = 내장 명령어 feedback.send (structured · free · Zod 입력, 맥락 자동),
+                      실패 결과의 feedback.ref (서명 영수증) · 도구 설명 · instructions 힌트, approval (MRTR), dedupe · rateLimit.
+                      mext dev 의 feedback: true = .mext/dev/feedback.jsonl. @obov/mext/feedback = route · email · mailto ·
+                      githubIssue · githubIssueLink · webhook · jsonl · relay · render
+화면 오류              feedback.view (MCP Apps). 설정 view = 화면에 조기 포착기 + 서버 소스맵 (.mext/ui/<명령어>.html.map, frames 해석).
+                      @obov/mext/ui = installFeedback · reportViewError · reportProblem · viewTransport (Sentry 등 envelope 을
+                      호스트 경유로, CSP connectDomains 불필요)
+RATE_LIMITED          오류 코드 (HTTP 429 + Retry-After). details { command, retry_after_ms }
+예제 10               feedback (route → jsonl) · installFeedback
 ```
 
 ### 바뀜
+
+```text
+RATE_LIMITED 예약     예약 오류 코드에 추가. 핸들러의 new CommandError("RATE_LIMITED") = 예외 (다른 코드 이름으로 바꾼다)
+```
 
 ```text
 portal 이용약관 URL   --bundle portal = interface.termsOfServiceURL 필수 (없음 = INVALID_PLUGIN). 포털 실측 blocking

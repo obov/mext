@@ -1,6 +1,7 @@
 // sales.report 화면. 호스트가 iframe 에 띄우고 도구 결과를 보낸다 (ui/notifications/tool-result).
 // 화면에서 부르는 도구 = 호스트가 서버에 보내는 tools/call: 모델의 호출과 같은 invoke (expose · scopes · authorize · 감사)
 import { App } from "@modelcontextprotocol/ext-apps/app-with-deps"
+import { installFeedback } from "@obov/mext/ui"
 
 interface Report {
   region: string
@@ -68,3 +69,5 @@ async function refresh(): Promise<void> {
 app.addEventListener("toolresult", (result) => show(result))
 $("refresh").addEventListener("click", () => void refresh())
 await app.connect()
+// 연결 전에 난 오류 (mext 포착기의 큐) · 이후 예외 · 도구 오류를 feedback.view 로 (호스트 경유, CSP 선언 불필요)
+installFeedback(app)
