@@ -1,7 +1,7 @@
 # feedback — 에이전트가 보내는 개선 요청
 
-미구현: §1 의 approval · dedupe · rateLimit · view · feedback: true, §5 ~ §9 (§5.1 sink 제외) (계획 = git log --grep "spec.feedback.plan").
-구현됨: §1 sink · input · fields · namespace · hints · context · onerror, §2, §3 (view 제외), §4, §5.1.
+미구현: §1 의 dedupe · rateLimit · view, §7, §9 (계획 = git log --grep "spec.feedback.plan").
+구현됨: §1 (dedupe · rateLimit · view 제외), §2, §3 (view 제외), §4, §5, §6, §8.
 
 에이전트가 명령어를 쓰다 막히거나 돌아갔을 때 (실패 · 헷갈리는 설명 · 없는 기능) 그 경험을 도입 프로젝트가 정한 형식으로
 도입 프로젝트가 정한 곳 (GitHub issue · DB · 파일 · webhook) 에 보낸다. 도입 프로젝트가 켤 때만 동작한다 (opt-in).
@@ -47,9 +47,9 @@ export default defineConfig({
 
 ```text
 없음          feedback 설정 없음 = 명령어 · 힌트 · 영수증 모두 없음 (지금과 같은 동작 · 응답 바이트)
-true          feedback: true = mext dev 에서만 기본 sink (.mext/dev/feedback.jsonl + stderr 1줄). build · start = 설정 오류
-              (운영 sink 를 정하지 않고 배포하지 않게)
-형식 검사     설정 로드 시. sink = 함수 또는 내장 sink 값, input = "structured" · "free" · zod object, fields = zod object, namespace = 명령어 ID 규칙
+true          feedback: true = mext dev 에서만 기본 sink (.mext/dev/feedback.jsonl + stderr 1줄). mext types · openapi · api check 도 같은 명령어로 본다
+              build · serve · run = 빌드 · 로드 오류 FEEDBACK_DEV_ONLY (운영 sink 를 정하지 않고 배포하지 않게)
+형식 검사     설정 로드 시. sink = 함수 (내장 sink · route 도 함수를 돌려준다, 인자 오류 = 만들 때 TypeError), input = "structured" · "free" · zod object, fields = zod object, namespace = 명령어 ID 규칙
 ID 충돌       commands/ 에 같은 ID (feedback.send, 별칭 포함) 가 있으면 빌드 오류 FEEDBACK_CONFLICT + namespace 안내 (mext dev · serve · run = 로드 오류)
 빌드          manifest commands[].module = "mext:feedback" (모듈 파일 없음). mext start · handler.js · 로컬 bin = 번들한 config.feedback 으로 만든다
 ```
@@ -225,7 +225,7 @@ route([
 ```text
 when          (report) => boolean | Promise<boolean>. 맥락 (§3) 전부 사용 가능 (surface · actor · failure.code …)
 기본 경로     마지막 항목은 when 없음 (나머지 전부) 이어야 한다. 아니면 설정 오류 (어느 보고도 버려지지 않게)
-all 응답      마지막 sink 의 반환값. 하나라도 예외 = 나머지는 계속, 응답 = EXECUTION_FAILED
+all 응답      마지막 sink 의 반환값. 하나라도 예외 = 나머지는 계속, 응답 = EXECUTION_ERROR (sink 예외와 같다)
 ```
 
 ### 5.4 내장 sink (`@obov/mext/feedback`)
@@ -234,16 +234,16 @@ all 응답      마지막 sink 의 반환값. 하나라도 예외 = 나머지는
 
 ```text
 email({ to, from?, send, as?, template? })
-              메일. 업체 · SMTP 는 send 로 주입: send({ to, from, subject, text, html }) (Resend · SES · nodemailer 등)
+              메일. 업체 · SMTP 는 send 로 주입: send({ to, from?, subject, text, html? }, signal) (Resend · SES · nodemailer 등)
               as = "text" (기본) · "html" (text 도 함께). status recorded
 mailto({ to, template? })
               보내지 않는다. 미리 채운 mailto: 링크 (status draft). 서버에 메일 비밀이 없는 공개 배포용. 2000자 넘으면 본문 잘림 + message 에 전체
 githubIssueLink({ repo, labels?, template? })
               보내지 않는다. 미리 채운 new issue URL (status draft). 토큰 · 인프라 불필요, 사람이 보고 제출
               URL 8000자 상한: 넘으면 본문을 줄이고 "잘림" 줄 + 응답 message 에 전체 본문. 공개 배포 서버의 기본 권장
-githubIssue({ repo, token, labels?, template? })
+githubIssue({ repo, token, labels?, template?, apiUrl? })
               GitHub REST 로 issue 생성 (status recorded, id = 번호, url). 공개 저장소면 approval 권장 (§6)
-webhook(url, { headers?, as? })
+webhook(url, { headers?, as?, template? })
               POST. 기본 = FeedbackReport JSON, as 지정 = { subject, body }. Slack · 사내 수집기 · 전화 연동 (PagerDuty 등). 2xx 외 = 예외
 jsonl(path)   한 줄 = FeedbackReport JSON. 로컬 · 개발 · 사내
 route(rules, { mode? })   §5.3
@@ -266,7 +266,7 @@ approval: true   feedback.send = needsApproval: true. 승인 규칙 (mext.md §4
                  ask 표면 = MRTR elicitation 으로 요약 · 본문을 보여주고 확인, CLI = 프롬프트 · --yes
                  client 표면 = 확인 표시 있을 때만
                  거절 = INPUT_DECLINED (보내지 않음, 영수증 없음)
-조건식           approval: (report, ctx) => boolean = needsApproval 조건식 (예: anonymous 만 확인)
+조건식           approval: (input, ctx) => boolean = needsApproval 조건식. input = 검증된 에이전트 입력 (예: severity blocker 만 확인)
 기본 false       githubIssueLink 는 사람이 링크에서 제출하므로 확인이 이미 있다
 ```
 

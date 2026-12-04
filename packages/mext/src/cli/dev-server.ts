@@ -26,6 +26,7 @@ import { assertFeatureProject } from "../features.ts"
 import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
 import { sourceUiViews } from "../ui-bundle.ts"
 import { tapAudit } from "./dev-tap.ts"
+import { devFeedback } from "../feedback.ts"
 
 /** 자식 → 부모 */
 export type DevChildMessage =
@@ -87,7 +88,7 @@ async function main(): Promise<void> {
     },
   })
   const registry = withPrompts(
-    withResources(await loadRegistry(commandsDir, config), await loadResourceSet(resourcesDir)),
+    withResources(await loadRegistry(commandsDir, devFeedback(config, cwd)), await loadResourceSet(resourcesDir)),
     await loadPromptSet(promptsDir),
   )
   const routes = await loadRoutes(routesDir)

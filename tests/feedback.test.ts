@@ -1,6 +1,6 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
@@ -17,6 +17,8 @@ import {
   type Registry,
 } from "@obov/mext"
 import { loadBuild } from "@obov/mext/start"
+import { email, githubIssue, githubIssueLink, jsonl, mailto, render, route, webhook } from "@obov/mext/feedback"
+import { devFeedback } from "../packages/mext/src/feedback.ts"
 import { errorOf, exec, result, rpc, withHttp } from "./support/boundary.ts"
 
 // 에이전트 개선 요청 (specs/feedback.md §1 ~ §3 · §5.1): 설정 · feedback.send · 입력 형식 · 맥락 · sink 호출
@@ -227,7 +229,7 @@ describe("feedback 설정 형식", () => {
       await assert.rejects(loadConfig(sub), (e: Error) => e instanceof TypeError && message.test(e.message), feedback)
     }
     const ok = project("config-ok", 'import { z } from "zod"\nexport default { feedback: { sink: () => {}, input: z.object({ a: z.string() }), namespace: "support", context: { principal: false } } }\n')
-    assert.equal(typeof (await loadConfig(ok)).feedback?.sink, "function")
+    assert.equal(typeof ((await loadConfig(ok)).feedback as FeedbackConfig).sink, "function")
   })
 })
 
@@ -353,5 +355,196 @@ describe("실패 영수증 · 힌트 (§4)", () => {
     assert.match(mcpDeclarations(await loadConfig(cfg)).instructions!, /^Use users\.get\.\n\nIf a command fails/)
     const quiet = project("instructions-off", 'export default { feedback: { sink: () => {}, hints: { instructions: false } } }\n')
     assert.equal(mcpDeclarations(await loadConfig(quiet)).instructions, undefined)
+  })
+})
+
+describe("형식 · 경로 · 내장 sink (§5.2 ~ §5.4)", () => {
+  const BASE: FeedbackReport = {
+    id: "00000000-0000-4000-8000-000000000000",
+    at: "2026-12-04T00:00:00.000Z",
+    source: "agent",
+    fingerprint: "0123456789abcdef",
+    report: { ...AGENT_REPORT, command: "users.fetch", actual: "no <filter> & no hint" },
+    context: {
+      server: { name: "acme", version: "1.2.0", manifestHash: "f".repeat(64) },
+      surface: "mcp",
+      transport: "http",
+      client: { name: "claude-code", version: "2.1.0" },
+      principal: { id: "user_secret_id", kind: "token" },
+      traceId: "0af7651916cd43dd8448eb211c80319c",
+      command: { id: "users.get", known: true, readOnly: true },
+      failure: { command: "users.get", code: "INVALID_ARGUMENT", at: "2026-12-04T00:00:00.000Z", surface: "mcp" },
+    },
+  }
+  const FREE: FeedbackReport = { ...BASE, report: { message: "The users list is slow.\nIt took 30s." }, context: { ...BASE.context, command: undefined, failure: undefined } }
+  const CUSTOM: FeedbackReport = { ...FREE, report: { area: "billing", score: 2 } }
+
+  test("render: 입력 형식별 text · markdown · html · short. principal.id 는 넣지 않는다", () => {
+    const text = render(BASE, "text")
+    assert.equal(text.subject, "users.get has no email filter")
+    assert.equal(
+      text.body,
+      [
+        "users.get has no email filter\n(missing, workaround)",
+        "Expected:\nfilter by email",
+        "Actual:\nno <filter> & no hint",
+        "Proposed fix:\nadd an email argument",
+        [
+          "Context:",
+          "  server: acme@1.2.0 (ffffffffffff)",
+          "  surface: mcp (http)",
+          "  command: users.get",
+          "  failure: users.get INVALID_ARGUMENT at 2026-12-04T00:00:00.000Z",
+          "  client: claude-code 2.1.0",
+          "  trace: 0af7651916cd43dd8448eb211c80319c",
+          "  report: 00000000-0000-4000-8000-000000000000 (0123456789abcdef)",
+        ].join("\n"),
+      ].join("\n\n") + "\n",
+    )
+    assert.equal(render(BASE, "short").body, "[workaround] users.get: INVALID_ARGUMENT — users.get has no email filter")
+    assert.match(render(BASE, "markdown").body, /### Expected\n\nfilter by email\n\n[^]*- \*\*failure\*\*: `users.get INVALID_ARGUMENT/)
+    const html = render(BASE, "html").body
+    assert.match(html, /<p>no &lt;filter&gt; &amp; no hint<\/p>/)
+    assert.doesNotMatch(html, /<filter>/)
+    for (const as of ["text", "markdown", "html", "short"] as const) {
+      assert.doesNotMatch(JSON.stringify(render(BASE, as)), /user_secret_id/)
+    }
+    assert.deepEqual(render(FREE, "short"), { subject: "The users list is slow.", body: "The users list is slow." })
+    assert.match(render(FREE, "text").body, /^The users list is slow\.\nIt took 30s\.\n\nContext:/)
+    assert.equal(render(CUSTOM, "text").subject, "Feedback for acme")
+    assert.match(render(CUSTOM, "text").body, /^Report:\narea: billing\nscore: 2\n/)
+    assert.equal(render({ ...BASE, report: { ...BASE.report, summary: "x".repeat(300) } }, "short").body.length, 160)
+  })
+
+  test("route: first = 처음 맞는 하나, all = 전부 (예외는 끝에), 마지막 규칙 when 필수 없음", async () => {
+    const hit: string[] = []
+    const mark = (name: string): FeedbackConfig["sink"] => () => (hit.push(name), { status: "recorded", id: name })
+    const ctx = { signal: new AbortController().signal, occurrences: 1, render }
+    const first = route([
+      { when: (r) => r.report.severity === "blocker", sink: mark("phone") },
+      { when: async (r) => r.report.category === "missing", sink: mark("issue") },
+      { sink: mark("mail") },
+    ])
+    assert.deepEqual(await first(BASE, ctx), { status: "recorded", id: "issue" })
+    assert.deepEqual(await first({ ...BASE, report: { ...BASE.report, category: "bug" } }, ctx), { status: "recorded", id: "mail" })
+    hit.length = 0
+    const all = route([{ when: () => true, sink: () => { throw new Error("down") } }, { sink: mark("mail") }], { mode: "all" })
+    await assert.rejects(Promise.resolve(all(BASE, ctx)), /down/)
+    assert.deepEqual(hit, ["mail"])
+    assert.throws(() => route([{ when: () => true, sink: mark("a") }]), /last rule must have no `when`/)
+    assert.throws(() => route([]), /non-empty/)
+  })
+
+  test("email · mailto · githubIssueLink (URL 상한 잘림) · githubIssue · webhook · jsonl", async () => {
+    const ctx = { signal: new AbortController().signal, occurrences: 1, render }
+    const mails: unknown[] = []
+    await email({ to: "dev@example.com", from: "bot@example.com", send: (mail) => mails.push(mail), as: "html" })(BASE, ctx)
+    const mail = mails[0] as Record<string, string>
+    assert.deepEqual(Object.keys(mail), ["to", "from", "subject", "text", "html"])
+    assert.equal(mail.subject, "users.get has no email filter")
+    assert.match(mail.html!, /^<p>/)
+    const templated = await email({ to: "dev@example.com", send: (m) => mails.push(m), template: () => ({ subject: "S", body: "B" }) })(BASE, ctx)
+    assert.equal(templated, undefined)
+    assert.deepEqual(mails[1], { to: "dev@example.com", subject: "S", text: "B" })
+    assert.throws(() => email({ to: "nobody", send: () => {} }), /to must be/)
+
+    const draft = mailto({ to: "dev@example.com" })(BASE, ctx) as { status: string; url: string; message?: string }
+    assert.equal(draft.status, "draft")
+    assert.match(draft.url, /^mailto:dev@example\.com\?subject=users\.get%20has%20no%20email%20filter&body=/)
+    assert.equal(draft.message, undefined)
+    const long = { ...BASE, report: { ...BASE.report, proposedFix: "z".repeat(4000) } }
+    const cut = mailto({ to: "dev@example.com" })(long, ctx) as { url: string; message: string }
+    assert.match(decodeURIComponent(cut.url), /\[truncated\]$/)
+    assert.match(cut.message, /z{4000}/)
+
+    const link = githubIssueLink({ repo: "acme/server", labels: ["feedback", "agent"] })(BASE, ctx) as { url: string; message?: string }
+    assert.match(link.url, /^https:\/\/github\.com\/acme\/server\/issues\/new\?title=users\.get%20has%20no%20email%20filter&labels=feedback%2Cagent&body=users\.get%20has/)
+    assert.equal(link.message, undefined)
+    const huge = { ...BASE, report: { ...BASE.report, expected: "한".repeat(4000), actual: "글".repeat(4000) } }
+    const short = githubIssueLink({ repo: "acme/server" })(huge, ctx) as { url: string; message: string }
+    assert.ok(short.url.length <= 8000 && short.url.length > 7000, String(short.url.length))
+    assert.match(decodeURIComponent(short.url), /\[truncated\]$/)
+    assert.match(short.message, /글{4000}/)
+    assert.throws(() => githubIssueLink({ repo: "acme" }), /owner\/name/)
+
+    const requests: { url: string; init: RequestInit }[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      requests.push({ url, init })
+      return url.includes("fail") ? new Response("no", { status: 500 }) : Response.json({ number: 42, html_url: "https://github.com/acme/server/issues/42" }, { status: 201 })
+    }) as typeof fetch
+    try {
+      assert.deepEqual(await githubIssue({ repo: "acme/server", token: "ghp_x", labels: ["agent"] })(BASE, ctx), {
+        status: "recorded",
+        id: "42",
+        url: "https://github.com/acme/server/issues/42",
+      })
+      assert.equal(requests[0]!.url, "https://api.github.com/repos/acme/server/issues")
+      assert.equal((requests[0]!.init.headers as Record<string, string>).authorization, "Bearer ghp_x")
+      assert.deepEqual(Object.keys(JSON.parse(requests[0]!.init.body as string)), ["title", "body", "labels"])
+      await webhook("https://hooks.example.com/in")(BASE, ctx)
+      assert.deepEqual(JSON.parse(requests[1]!.init.body as string), BASE)
+      await webhook("https://hooks.example.com/in", { as: "short" })(BASE, ctx)
+      assert.deepEqual(JSON.parse(requests[2]!.init.body as string), render(BASE, "short"))
+      await assert.rejects(Promise.resolve(webhook("https://hooks.example.com/fail")(BASE, ctx)), /responded 500/)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+
+    const file = join(tmp, "sinks", "nested", "feedback.jsonl")
+    await jsonl(file)(BASE, ctx)
+    await jsonl(file)(FREE, ctx)
+    assert.deepEqual(readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l).id), [BASE.id, FREE.id])
+  })
+
+  test("sink ctx.render = 내장 sink 와 같은 글", async () => {
+    const dir = project("render-ctx")
+    const seen: string[] = []
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink: (r, ctx) => void seen.push(ctx.render(r, "short").body) } })
+    await send(registry, AGENT_REPORT)
+    assert.deepEqual(seen, ["[workaround] users.get — users.get has no email filter"])
+  })
+})
+
+describe("개발 기본 · 사람 확인 (§1 true · §6)", () => {
+  test("feedback: true = mext dev 에서만 (.mext/dev/feedback.jsonl + stderr 1줄). build · run 경로 = FEEDBACK_DEV_ONLY", async () => {
+    const dir = project("dev-true", "export default { feedback: true }\n")
+    const config = await loadConfig(dir)
+    assert.equal(config.feedback, true)
+    await assert.rejects(loadRegistry(join(dir, "commands"), config), (e: unknown) => e instanceof MextBuildError && e.issues[0]!.code === "FEEDBACK_DEV_ONLY")
+    await assert.rejects(buildProject({ cwd: dir }), (e: unknown) => e instanceof MextBuildError && e.issues.some((i) => i.code === "FEEDBACK_DEV_ONLY"))
+    const lines: string[] = []
+    const registry = await loadRegistry(join(dir, "commands"), devFeedback(config, dir, (line) => void lines.push(line)))
+    const result = await send(registry, AGENT_REPORT)
+    assert.equal((result.value as { status: string }).status, "recorded")
+    assert.deepEqual(lines, ["feedback: missing users.get has no email filter\n"])
+    const saved = JSON.parse(readFileSync(join(dir, ".mext", "dev", "feedback.jsonl"), "utf8"))
+    assert.equal(saved.report.summary, "users.get has no email filter")
+    const { mcpDeclarations } = await import("../packages/mext/src/config.ts")
+    assert.match(mcpDeclarations(config).instructions!, /"feedback\.send" command/)
+  })
+
+  test("approval: true = 보내기 전 확인 (ask confirm). 거절 = INPUT_DECLINED + sink 호출 없음 + 영수증 없음. 조건식", async () => {
+    const dir = project("approval")
+    const { reports, sink } = collector()
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink, approval: true } })
+    assert.equal(buildManifest(registry).commands.find((c) => c.id === "feedback.send")!.requiresConfirmation, true)
+    const asked: { kind: string; message: string }[] = []
+    const ok = await invoke(registry, "feedback.send", AGENT_REPORT, { principal: USER, transport: "http", ask: async (request) => (asked.push(request as never), true) })
+    assert.equal((ok.value as { status: string }).status, "recorded")
+    assert.equal(asked[0]!.kind, "confirm")
+    assert.match(asked[0]!.message, /^Run feedback\.send with \{"summary":"users\.get has no email filter"/)
+    const declined = await invoke(registry, "feedback.send", AGENT_REPORT, { principal: USER, transport: "http", ask: async () => false }).catch((e: unknown) => e)
+    assert.equal((declined as { code: string }).code, "INPUT_DECLINED")
+    assert.equal(JSON.stringify(declined).includes('"ref"'), false)
+    assert.equal(reports.length, 1)
+
+    const conditional = await loadRegistry(join(dir, "commands"), {
+      feedback: { sink, approval: (input, ctx) => input.severity === "blocker" || ctx.principal.kind === "anonymous" },
+    })
+    await invoke(conditional, "feedback.send", AGENT_REPORT, { principal: USER, transport: "http" })
+    const blocker = await invoke(conditional, "feedback.send", { ...AGENT_REPORT, severity: "blocker" }, { principal: USER, transport: "http" }).catch((e: unknown) => e)
+    assert.equal((blocker as { code: string }).code, "INPUT_UNAVAILABLE")
+    assert.equal(reports.length, 2)
   })
 })

@@ -161,7 +161,8 @@ export async function loadRegistry(dir: string, options: LoadRegistryOptions = {
 /** loadRegistry 옵션 = mext.config.ts 의 일부 (features · 내장 명령어 feedback 과 그 server 정보) */
 export interface LoadRegistryOptions {
   features?: readonly Feature[] | undefined
-  feedback?: FeedbackConfig | undefined
+  /** true = mext dev 전용 (devFeedback 로 바꾼 뒤 넘긴다). 그 외 = FEEDBACK_DEV_ONLY */
+  feedback?: FeedbackConfig | true | undefined
   mcp?: { name?: string } | undefined
   cli?: { version?: string } | undefined
   /** 실패 영수증 서명 키 원천 (config.secret, 없으면 MEXT_SECRET) */

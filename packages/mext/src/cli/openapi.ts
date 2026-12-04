@@ -10,6 +10,7 @@ import { loadRegistry } from "../scan.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
+import { devFeedback } from "../feedback.ts"
 
 export const OPENAPI_PROG = "mext openapi"
 
@@ -49,7 +50,7 @@ export async function openApiCommand(argv: readonly string[], io: CliIo): Promis
       io.stderr.write(`error: mext.config.ts has no api, so there is no HTTP API to describe. Add api (specs/http.md §2).\n`)
       return EXIT.error
     }
-    const registry = await loadRegistry(resolveCommandsDir(io.cwd, config), config)
+    const registry = await loadRegistry(resolveCommandsDir(io.cwd, config), devFeedback(config, io.cwd))
     const routes = await loadRoutes(resolveRoutesDir(io.cwd, config))
     const api = resolveApi(config.api)!
     const versionFiles = await loadVersionFiles(resolve(io.cwd, api.versionsDir), registry, api)

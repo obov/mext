@@ -311,7 +311,7 @@ export function registryFromManifest(
   const registry = createLazyRegistry({
     commands: manifest.commands.map((c) => ({
       id: c.id,
-      command: c.module === FEEDBACK_MODULE && feedback ? linked(metadataCommand(c), feedbackRuntimeFor(feedback, options.config?.secret ?? process.env.MEXT_SECRET)) : metadataCommand(c),
+      command: c.module === FEEDBACK_MODULE && feedback && feedback !== true ? linked(metadataCommand(c), feedbackRuntimeFor(feedback, options.config?.secret ?? process.env.MEXT_SECRET)) : metadataCommand(c),
       aliases: c.aliases,
       ...(c.file !== undefined ? { file: c.file } : {}),
       inputSchema: c.inputSchema,

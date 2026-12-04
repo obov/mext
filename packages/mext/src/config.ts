@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
-import { feedbackCommandId, feedbackConfigProblem, feedbackHint, type FeedbackConfig } from "./feedback.ts"
+import { feedbackCommandId, feedbackConfigProblem, feedbackHint, feedbackSettings, type FeedbackConfig } from "./feedback.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import { featureCatalog } from "./catalog.ts"
 import { serverFeatures, type Feature } from "./features.ts"
@@ -95,7 +95,7 @@ export interface MextConfig {
    * 에이전트 개선 요청 (specs/feedback.md). 있으면 내장 명령어 <namespace>.send (기본 feedback.send) 를 만든다.
    * sink = 보고 1건 전달 (메일 · issue · DB · 전화 …). 없으면 기능 없음 (지금과 같은 동작)
    */
-  feedback?: FeedbackConfig
+  feedback?: FeedbackConfig | true
   /**
    * 승인의 표면별 확인 방식 (§4 승인). 없으면 모든 표면 ask (ctx.ask 확인 = requiresConfirmation 의 기존 동작).
    * surfaces: { web: "client" } = web 표면은 클라이언트가 확인받고 요청에 확인 표시를 싣는다
@@ -300,7 +300,8 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
 }
 
 /** instructions + feedback 안내 1줄 (specs/feedback.md §4 hints.instructions). 둘 다 없음 = {} */
-function withFeedbackInstructions(instructions: string | undefined, feedback: FeedbackConfig | undefined): { instructions?: string } {
+function withFeedbackInstructions(instructions: string | undefined, value: FeedbackConfig | true | undefined): { instructions?: string } {
+  const feedback = value === undefined ? undefined : feedbackSettings(value)
   const hint = feedback !== undefined && feedback.hints?.instructions !== false ? feedbackHint(feedbackCommandId(feedback)) : undefined
   if (hint === undefined) return instructions !== undefined ? { instructions } : {}
   return { instructions: instructions !== undefined && instructions !== "" ? `${instructions}\n\n${hint}` : hint }

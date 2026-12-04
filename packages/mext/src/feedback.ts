@@ -6,6 +6,9 @@ import { defineCommand, isCommand, type Command, type CommandContext } from "./c
 import type { BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import { invocationOf } from "./invocation.ts"
+import { appendFile, mkdir } from "node:fs/promises"
+import { join } from "node:path"
+import { renderFeedback, type FeedbackRender } from "./feedback-render.ts"
 import { registryManifestHash } from "./manifest.ts"
 import { resolveCommand, type Registry, type RegistryCommandInput, type RegistryNamespaceInput } from "./registry.ts"
 import type { Transport } from "./instrumentation.ts"
@@ -26,6 +29,8 @@ export interface FeedbackConfig {
   sink: FeedbackSink
   /** 기본 "structured" */
   input?: FeedbackInput
+  /** 보내기 전 사람 확인 (§6). true = 항상, 함수 = 조건식 (needsApproval 과 같다). 기본 false */
+  approval?: boolean | ((input: Record<string, unknown>, ctx: CommandContext) => boolean | Promise<boolean>)
   /** structured 에 더할 필드 (zod object). 기본 필드와 이름이 겹치면 설정 오류 */
   fields?: z.ZodObject
   /** 명령어 네임스페이스. 기본 "feedback" → feedback.send */
@@ -68,6 +73,8 @@ export interface FeedbackSinkContext {
   signal: AbortSignal
   /** 같은 fingerprint 를 합친 수 (§7). dedupe 없음 = 1 */
   occurrences: number
+  /** 내장 sink 와 같은 글 (§5.2) */
+  render: FeedbackRender
 }
 
 export type FeedbackSink = (report: FeedbackReport, ctx: FeedbackSinkContext) => Promise<FeedbackSinkResult | void> | FeedbackSinkResult | void
@@ -109,7 +116,7 @@ export interface FeedbackResult {
 }
 
 export const DEFAULT_FEEDBACK_NAMESPACE = "feedback"
-const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "hints", "context", "onerror"]
+const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "approval", "hints", "context", "onerror"]
 const SUMMARY_MAX = 200
 const TEXT_MAX = 4000
 const MESSAGE_MAX = 8000
@@ -129,6 +136,7 @@ const DEFAULT_MESSAGES: Readonly<Record<FeedbackResult["status"], string>> = {
 
 /** mext.config.ts feedback 형식 문제. 없으면 undefined */
 export function feedbackConfigProblem(value: unknown): string | undefined {
+  if (value === true) return undefined
   if (typeof value !== "object" || value === null || Array.isArray(value)) return "feedback must be an object ({ sink })"
   const f = value as Record<string, unknown>
   const unknown = Object.keys(f).filter((k) => !CONFIG_KEYS.includes(k))
@@ -145,6 +153,9 @@ export function feedbackConfigProblem(value: unknown): string | undefined {
   }
   if (f.namespace !== undefined && (typeof f.namespace !== "string" || !f.namespace.split(".").every(isSegment))) {
     return "feedback.namespace must be a command namespace (dot-separated kebab-case segments)"
+  }
+  if (f.approval !== undefined && typeof f.approval !== "boolean" && typeof f.approval !== "function") {
+    return "feedback.approval must be a boolean or a function"
   }
   if (f.hints !== undefined) {
     if (typeof f.hints !== "object" || f.hints === null || Array.isArray(f.hints)) return "feedback.hints must be an object ({ tool, errors, instructions })"
@@ -210,6 +221,7 @@ export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer, 
     title: "Send feedback",
     description: DESCRIPTION,
     input: feedbackInputSchema(config),
+    ...(config.approval !== undefined && config.approval !== false ? { needsApproval: config.approval } : {}),
     async execute(input, ctx): Promise<FeedbackResult> {
       const { ref: _ref, ...report } = input as Record<string, unknown>
       const context = feedbackContext(config, server, report, ctx)
@@ -226,7 +238,7 @@ export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer, 
       }
       let returned: FeedbackSinkResult | void
       try {
-        returned = await config.sink(full, { signal: ctx.signal, occurrences: 1 })
+        returned = await config.sink(full, { signal: ctx.signal, occurrences: 1, render: renderFeedback })
       } catch (error) {
         reportError(config, error)
         throw new Error("feedback could not be delivered")
@@ -327,11 +339,18 @@ export function feedbackHint(commandId: string): string {
 /** 스캔 결과에 내장 명령어 추가. 같은 ID 의 명령어가 있으면 issue (FEEDBACK_CONFLICT) */
 export function withFeedback(
   commands: readonly RegistryCommandInput[],
-  config: { feedback?: FeedbackConfig | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined; secret?: string | undefined },
+  config: { feedback?: FeedbackConfig | true | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined; secret?: string | undefined },
   env: Record<string, string | undefined> = process.env,
 ): { commands: RegistryCommandInput[]; namespaces: RegistryNamespaceInput[]; issues: BuildIssue[] } {
   const feedback = config.feedback
   if (feedback === undefined) return { commands: [...commands], namespaces: [], issues: [] }
+  if (feedback === true) {
+    return {
+      commands: [...commands],
+      namespaces: [],
+      issues: [{ code: "FEEDBACK_DEV_ONLY", message: "feedback: true only works in mext dev. Set feedback.sink (where reports go) to build, start, serve or run" }],
+    }
+  }
   const id = feedbackCommandId(feedback)
   const clash = commands.find((c) => c.id === id || (c.command.aliases ?? []).some((a) => aliasId(c.id, a) === id))
   if (clash) {
@@ -419,4 +438,28 @@ function reportError(config: FeedbackConfig, error: unknown): void {
     // onerror 자체의 예외는 아래 stderr 로
   }
   process.stderr.write(`feedback: sink failed: ${error instanceof Error ? error.message : String(error)}\n`)
+}
+
+/** feedback 설정 값 (true = mext dev 기본) → 명령어 ID 판정용 설정 */
+export function feedbackSettings(value: FeedbackConfig | true): FeedbackConfig {
+  return value === true ? { sink: () => undefined } : value
+}
+
+/** 개발 기록 위치 (§1 feedback: true) */
+export const DEV_FEEDBACK_FILE = join(".mext", "dev", "feedback.jsonl")
+
+/**
+ * mext dev 의 feedback: true → 기본 sink (.mext/dev/feedback.jsonl + stderr 1줄 "feedback: <category> <summary>").
+ * 그 외 값은 그대로
+ */
+export function devFeedback<T extends { feedback?: FeedbackConfig | true | undefined }>(config: T, cwd: string, stderr: (line: string) => void = (line) => process.stderr.write(line)): T {
+  if (config.feedback !== true) return config
+  const file = join(cwd, DEV_FEEDBACK_FILE)
+  const sink: FeedbackSink = async (report) => {
+    await mkdir(join(file, ".."), { recursive: true })
+    await appendFile(file, `${JSON.stringify(report)}\n`)
+    const category = typeof report.report.category === "string" ? `${report.report.category} ` : ""
+    stderr(`feedback: ${category}${renderFeedback(report, "text").subject}\n`)
+  }
+  return { ...config, feedback: { sink } }
 }

@@ -49,6 +49,11 @@
       "types": "./dist/react/index.d.ts",
       "default": "./dist/react/index.js"
     },
+    "./feedback": {
+      "src": "./src/feedback/index.ts",
+      "types": "./dist/feedback/index.d.ts",
+      "default": "./dist/feedback/index.js"
+    },
     "./inspect": {
       "src": "./src/inspect/index.ts",
       "types": "./dist/inspect/index.d.ts",
