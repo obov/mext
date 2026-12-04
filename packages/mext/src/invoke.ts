@@ -5,7 +5,7 @@ import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./au
 import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { approvalRequired, attachErrorExtras, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
-import { feedbackRuntime } from "./feedback.ts"
+import { feedbackRuntime, isFeedbackCommand } from "./feedback.ts"
 import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
@@ -144,7 +144,8 @@ function attachFeedbackRef(registry: Registry, id: string, error: unknown, optio
   const feedbackEntry = resolveCommand(view, runtime.commandId)
   if (!feedbackEntry) return
   const target = resolveCommand(view, id)
-  if (target?.id === runtime.commandId) return
+  // feedback 명령어 자신 (send · view) 의 오류 = 영수증 없음
+  if (target !== undefined && (target.id === runtime.commandId || isFeedbackCommand(target.command))) return
   const traceId = traceIdOf(options.traceContext)
   const ref = runtime.issue(
     { command: target?.id ?? id.slice(0, 200), code, at: new Date().toISOString(), surface, ...(traceId !== undefined ? { traceId } : {}) },

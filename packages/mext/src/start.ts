@@ -19,6 +19,7 @@ import { metaWarning, serverMeta, type MetaOptions } from "./http/meta.ts"
 import { FEEDBACK_MODULE, feedbackRuntimeFor, linkFeedbackRuntime, withFeedback, type FeedbackRuntime } from "./feedback.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 import { isVersionDefinition, type VersionDefinition, type VersionFileEntry } from "./http/version.ts"
+import { viewHashOf } from "./feedback-view.ts"
 
 /**
  * @obov/mext/start: .mext/ (mext build 산출) 실행 런타임. 소스 스캔 · TypeScript 없음.
@@ -353,6 +354,7 @@ function viewsFromManifest(manifest: BuildManifest, base: URL): UiViews | undefi
   const files = new Map(manifest.commands.flatMap((c) => (c.ui?.file !== undefined ? [[c.id, c.ui.file] as const] : [])))
   if (files.size === 0) return undefined
   const cache = new Map<string, string>()
+  const maps = new Map<string, string>()
   return {
     async html(id) {
       const file = files.get(id)
@@ -360,6 +362,16 @@ function viewsFromManifest(manifest: BuildManifest, base: URL): UiViews | undefi
       let html = cache.get(id)
       if (html === undefined) cache.set(id, (html = await readFile(new URL(file, base), "utf8")))
       return html
+    },
+    // feedback view (specs/feedback.md §9.2): 포착기의 viewHash + .html.map (없음 = 해석 없음)
+    async source(id) {
+      const file = files.get(id)
+      if (file === undefined) return undefined
+      const viewHash = viewHashOf(await this.html(id) ?? "")
+      if (viewHash === undefined) return undefined
+      let map = maps.get(id)
+      if (map === undefined) maps.set(id, (map = await readFile(new URL(`${file}.map`, base), "utf8").catch(() => "")))
+      return { viewHash, ...(map !== "" ? { map } : {}) }
     },
   }
 }

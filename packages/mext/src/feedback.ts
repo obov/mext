@@ -4,12 +4,26 @@ import type { Actor } from "./principal.ts"
 import type { ReportedClient } from "./caller.ts"
 import { defineCommand, isCommand, type Command, type CommandContext } from "./command.ts"
 import { MextError, type BuildIssue } from "./errors.ts"
+import { invalidArgument } from "./invoke.ts"
 import type { MextState, MextStore } from "./state.ts"
 import { isSegment } from "./ids.ts"
 import { invocationOf } from "./invocation.ts"
 import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { renderFeedback, type FeedbackRender } from "./feedback-render.ts"
+import {
+  normalizeViewMessage,
+  resolveFrames,
+  sanitizeStack,
+  VIEW_CAPTURE_KINDS,
+  VIEW_HASH,
+  VIEW_MESSAGE_MAX,
+  VIEW_REPORT_KINDS,
+  VIEW_STACK_MAX,
+  type FeedbackViewConfig,
+  type ViewCapture,
+} from "./feedback-view.ts"
+import { uiCommands, uiUri, type UiViews } from "./ui.ts"
 import { registryManifestHash } from "./manifest.ts"
 import { resolveCommand, type Registry, type RegistryCommandInput, type RegistryNamespaceInput } from "./registry.ts"
 import type { Transport } from "./instrumentation.ts"
@@ -44,9 +58,13 @@ export interface FeedbackConfig {
   rateLimit?: FeedbackRateLimit | false
   /** principal: false = context.principal 을 싣지 않는다 (§3) */
   context?: { principal?: boolean }
+  /** 화면 (MCP Apps) 오류 수집 (§9). 없음 = 수집 없음 (화면 번들 바이트 불변) */
+  view?: FeedbackViewConfig
   /** sink 예외 보고. 기본 stderr 1줄 */
   onerror?: (error: unknown) => void
 }
+
+export type { FeedbackViewConfig, ViewFrame } from "./feedback-view.ts"
 
 export interface FeedbackDedupe {
   windowMs: number
@@ -100,8 +118,8 @@ export interface FeedbackReport {
   id: string
   /** ISO 8601 */
   at: string
-  /** agent = <namespace>.send */
-  source: "agent"
+  /** agent = <namespace>.send, view = <namespace>.view (화면 오류, §9) */
+  source: "agent" | "view"
   /** structured = category + command + failure.code 해시, free · zod = command + failure.code (§7 중복) */
   fingerprint: string
   /** 검증된 에이전트 입력 (ref 제외). 모양 = 입력 형식 (§2) */
@@ -121,6 +139,19 @@ export interface FeedbackContext {
   command?: { id: string; known: boolean; readOnly?: boolean; hidden?: boolean }
   /** 검증된 영수증 (ref). 무효 · 만료 · 다른 principal = 없음 */
   failure?: FeedbackFailure
+  /** source view 만 (§9). 화면이 보낸 값 (자가 신고). stale = viewHash 가 지금 화면과 다르다 (옛 화면 캐시, frames 해석 없음) */
+  view?: { resourceUri: string; viewHash: string; host?: FeedbackViewHost; stale?: boolean }
+}
+
+/** 화면이 알린 호스트 (hostInfo · hostCapabilities 이름 · hostContext 일부). 자가 신고 */
+export interface FeedbackViewHost {
+  name?: string
+  version?: string
+  capabilities?: string[]
+  displayMode?: string
+  theme?: string
+  locale?: string
+  platform?: string
 }
 
 /** 에이전트가 받는 응답 (§2) */
@@ -132,7 +163,7 @@ export interface FeedbackResult {
 }
 
 export const DEFAULT_FEEDBACK_NAMESPACE = "feedback"
-const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "approval", "hints", "context", "dedupe", "rateLimit", "onerror"]
+const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "approval", "hints", "context", "dedupe", "rateLimit", "view", "onerror"]
 const DEFAULT_RATE_LIMIT: FeedbackRateLimit = { perPrincipal: 20, windowMs: 3_600_000 }
 /** 창이 끝난 뒤에도 합친 수를 다음 보고의 occurrences 로 넘기기 위해 기록을 창의 배수만큼 보관 */
 const DEDUPE_TALLY_WINDOWS = 8
@@ -208,6 +239,10 @@ export function feedbackConfigProblem(value: unknown): string | undefined {
     if (!isPositiveInteger(r.perPrincipal)) return "feedback.rateLimit.perPrincipal must be a positive integer"
     if (!isPositiveInteger(r.windowMs)) return "feedback.rateLimit.windowMs must be a positive integer"
   }
+  if (f.view !== undefined) {
+    const problem = viewConfigProblem(f.view)
+    if (problem !== undefined) return problem
+  }
   if (f.onerror !== undefined && typeof f.onerror !== "function") return "feedback.onerror must be a function"
   return undefined
 }
@@ -244,9 +279,51 @@ export function feedbackCommandId(config: FeedbackConfig): string {
   return `${config.namespace ?? DEFAULT_FEEDBACK_NAMESPACE}.send`
 }
 
+export function feedbackViewCommandId(config: FeedbackConfig): string {
+  return `${config.namespace ?? DEFAULT_FEEDBACK_NAMESPACE}.view`
+}
+
 export interface FeedbackServer {
   name: string
   version?: string
+  /** mcp.name 원문 (ui:// 자원 URI, 없음 = "mext") */
+  mcpName?: string
+}
+
+/** 보고 전달 (두 내장 명령어 공통): 제한 → 중복 → sink → 중복 기록 */
+interface Delivery {
+  deliver: (full: Omit<FeedbackReport, "id" | "at">, ctx: CommandContext) => Promise<FeedbackResult>
+}
+
+function delivery(config: FeedbackConfig, commandId: string, state: MextState | undefined): Delivery {
+  if (config.dedupe !== undefined && state?.store === undefined) throw new TypeError("feedback.dedupe needs mext.config.ts state (a shared store)")
+  const limiter = config.rateLimit === false ? undefined : rateLimiter(config.rateLimit ?? DEFAULT_RATE_LIMIT, state?.store, commandId)
+  return {
+    deliver: async (partial, ctx) => {
+      if (limiter) {
+        const retryAfterMs = await limiter(ctx.principal.id)
+        if (retryAfterMs !== undefined) {
+          throw new MextError("RATE_LIMITED", `Too many feedback reports. Try again in ${Math.ceil(retryAfterMs / 1000)}s.`, {
+            command: commandId,
+            retry_after_ms: retryAfterMs,
+          })
+        }
+      }
+      const dedupe = config.dedupe && state?.store ? await dedupeCheck(state.store, config.dedupe, partial.fingerprint) : undefined
+      if (dedupe?.duplicate) return dedupe.duplicate
+      const full: FeedbackReport = { id: randomUUID(), at: new Date().toISOString(), ...partial }
+      let returned: FeedbackSinkResult | void
+      try {
+        returned = await config.sink(full, { signal: ctx.signal, occurrences: dedupe?.occurrences ?? 1, render: renderFeedback })
+      } catch (error) {
+        reportError(config, error)
+        throw new Error("feedback could not be delivered")
+      }
+      const response = sinkResponse(returned)
+      if (dedupe && state?.store) await dedupeRecord(state.store, config.dedupe!, partial.fingerprint, response)
+      return response
+    },
+  }
 }
 
 /** 내장 명령어 (<namespace>.send) */
@@ -257,8 +334,7 @@ export function feedbackCommand(
   state?: MextState,
 ): Command {
   const structured = (config.input ?? "structured") === "structured"
-  if (config.dedupe !== undefined && state?.store === undefined) throw new TypeError("feedback.dedupe needs mext.config.ts state (a shared store)")
-  const limiter = config.rateLimit === false ? undefined : rateLimiter(config.rateLimit ?? DEFAULT_RATE_LIMIT, state?.store)
+  const { deliver } = delivery(config, runtime.commandId, state)
   const command = defineCommand({
     title: "Send feedback",
     description: DESCRIPTION,
@@ -270,40 +346,123 @@ export function feedbackCommand(
       const failure = typeof _ref === "string" ? runtime.verify(_ref, ctx.principal.id) : undefined
       if (failure) context.failure = failure
       const fingerprint = fingerprintOf([structured ? report.category : undefined, context.command?.id ?? failure?.command, failure?.code])
-      if (limiter) {
-        const retryAfterMs = await limiter(ctx.principal.id)
-        if (retryAfterMs !== undefined) {
-          throw new MextError("RATE_LIMITED", `Too many feedback reports. Try again in ${Math.ceil(retryAfterMs / 1000)}s.`, {
-            command: runtime.commandId,
-            retry_after_ms: retryAfterMs,
-          })
-        }
-      }
-      const dedupe = config.dedupe && state?.store ? await dedupeCheck(state.store, config.dedupe, fingerprint) : undefined
-      if (dedupe?.duplicate) return dedupe.duplicate
-      const full: FeedbackReport = {
-        id: randomUUID(),
-        at: new Date().toISOString(),
-        source: "agent",
-        fingerprint,
-        report,
-        context,
-      }
-      let returned: FeedbackSinkResult | void
-      try {
-        returned = await config.sink(full, { signal: ctx.signal, occurrences: dedupe?.occurrences ?? 1, render: renderFeedback })
-      } catch (error) {
-        reportError(config, error)
-        throw new Error("feedback could not be delivered")
-      }
-      const response = sinkResponse(returned)
-      if (dedupe && state?.store) await dedupeRecord(state.store, config.dedupe!, fingerprint, response)
-      return response
+      return deliver({ source: "agent", fingerprint, report, context }, ctx)
     },
   })
   builtins.add(command)
   runtimes.set(command, runtime)
   return command
+}
+
+const VIEW_HOST_TEXT = z.string().max(200).optional()
+const VIEW_INPUT = z.object({
+  kind: z.enum(VIEW_REPORT_KINDS),
+  message: z.string().max(VIEW_MESSAGE_MAX),
+  stack: z.string().max(VIEW_STACK_MAX).optional(),
+  ref: z.string().max(REF_MAX).optional(),
+  count: z.number().int().min(1).max(10_000),
+  viewHash: z.string().regex(VIEW_HASH),
+  resourceUri: z.string().max(500),
+  host: z
+    .object({
+      name: VIEW_HOST_TEXT,
+      version: VIEW_HOST_TEXT,
+      capabilities: z.array(z.string().max(100)).max(50).optional(),
+      displayMode: VIEW_HOST_TEXT,
+      theme: VIEW_HOST_TEXT,
+      locale: VIEW_HOST_TEXT,
+      platform: VIEW_HOST_TEXT,
+    })
+    .strip()
+    .optional(),
+})
+
+/**
+ * 화면 오류 명령어 (<namespace>.view, §9.2). 화면 전용 (visibility ["app"]). 내용 = 자가 신고, ref · principal 만 검증.
+ * resourceUri = 이 서버의 ui:// 자원이 아니면 INVALID_ARGUMENT. viewHash 가 지금 화면과 같으면 소스맵으로 frames 해석
+ */
+export function feedbackViewCommand(config: FeedbackConfig, server: FeedbackServer, runtime: FeedbackRuntime, state?: MextState): Command {
+  const id = feedbackViewCommandId(config)
+  const { deliver } = delivery(config, id, state)
+  const keepStack = config.view?.stack !== false
+  const command = defineCommand({
+    title: "Report a view error",
+    description: "Report an error from this server's MCP Apps view (called by the view, not the model).",
+    input: VIEW_INPUT,
+    ui: { visibility: ["app"] },
+    async execute(input, ctx): Promise<FeedbackResult> {
+      const invocation = invocationOf(ctx)
+      const registry = invocation?.registry
+      const target = registry ? uiCommands(registry).find((c) => c.ui!.entry !== undefined && uiUri(server.mcpName, c.id) === input.resourceUri) : undefined
+      if (!target) {
+        throw invalidArgument(
+          id,
+          input,
+          [{ code: "custom", path: ["resourceUri"], message: "not a view of this server", input: input.resourceUri } as never],
+          z.toJSONSchema(VIEW_INPUT) as never,
+          [],
+        )
+      }
+      const stack = keepStack && input.stack !== undefined ? sanitizeStack(input.stack) : undefined
+      const views = (registry as { views?: UiViews }).views
+      const source = await views?.source?.(target.id).catch(() => undefined)
+      const stale = source !== undefined && source.viewHash !== input.viewHash
+      const frames = stack !== undefined && source !== undefined && !stale ? resolveFrames(stack, source.map) : []
+      const context = feedbackContext(config, server, {}, ctx)
+      const failure = input.ref !== undefined ? runtime.verify(input.ref, ctx.principal.id) : undefined
+      if (failure) context.failure = failure
+      context.view = {
+        resourceUri: input.resourceUri,
+        viewHash: input.viewHash,
+        ...(input.host !== undefined ? { host: definedOnly(input.host) } : {}),
+        ...(stale ? { stale: true } : {}),
+      }
+      const report: Record<string, unknown> = {
+        kind: input.kind,
+        message: input.message,
+        ...(stack !== undefined ? { stack } : {}),
+        count: input.count,
+        ...(frames.length > 0 ? { frames } : {}),
+      }
+      const fingerprint = fingerprintOf(["view", input.kind, input.resourceUri, input.viewHash, normalizeViewMessage(input.message)])
+      return deliver({ source: "view", fingerprint, report, context }, ctx)
+    },
+  })
+  builtins.add(command)
+  runtimes.set(command, runtime)
+  return command
+}
+
+function definedOnly<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T
+}
+
+/** 화면 번들에 넣을 포착 설정. feedback.view 없음 = undefined (포착기 없음) */
+export function feedbackViewCapture(value: FeedbackConfig | true | undefined): ViewCapture | undefined {
+  if (value === undefined || value === true || value.view === undefined) return undefined
+  return { tool: feedbackViewCommandId(value), config: value.view }
+}
+
+/** 내장 feedback 명령어인지 (영수증 대상 아님) */
+export function isFeedbackCommand(command: Command): boolean {
+  return runtimes.has(command)
+}
+
+function viewConfigProblem(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "feedback.view must be an object ({ capture, stack, notifyModel, maxPerLoad })"
+  const v = value as Record<string, unknown>
+  const extra = Object.keys(v).filter((k) => !["capture", "stack", "notifyModel", "maxPerLoad"].includes(k))
+  if (extra.length > 0) return `unknown feedback.view key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")}`
+  if (v.capture !== undefined) {
+    if (!Array.isArray(v.capture) || !v.capture.every((k) => (VIEW_CAPTURE_KINDS as readonly unknown[]).includes(k)) || new Set(v.capture).size !== v.capture.length) {
+      return `feedback.view.capture must be a list of ${VIEW_CAPTURE_KINDS.map((k) => `"${k}"`).join(", ")} without duplicates`
+    }
+  }
+  for (const k of ["stack", "notifyModel"]) {
+    if (v[k] !== undefined && typeof v[k] !== "boolean") return `feedback.view.${k} must be a boolean`
+  }
+  if (v.maxPerLoad !== undefined && !(isPositiveInteger(v.maxPerLoad) && v.maxPerLoad <= 100)) return "feedback.view.maxPerLoad must be an integer from 1 to 100"
+  return undefined
 }
 
 /**
@@ -406,28 +565,32 @@ export function withFeedback(
       issues: [{ code: "FEEDBACK_DEV_ONLY", message: "feedback: true only works in mext dev. Set feedback.sink (where reports go) to build, start, serve or run" }],
     }
   }
-  const id = feedbackCommandId(feedback)
-  const clash = commands.find((c) => c.id === id || (c.command.aliases ?? []).some((a) => aliasId(c.id, a) === id))
-  if (clash) {
-    return {
-      commands: [...commands],
-      namespaces: [],
-      issues: [
-        {
-          code: "FEEDBACK_CONFLICT",
-          message: `command ${id} is reserved by mext.config.ts feedback. Rename the command or set feedback.namespace`,
-          id,
-          ...(clash.file !== undefined ? { file: clash.file } : {}),
-        },
-      ],
+  const ids = [feedbackCommandId(feedback), ...(feedback.view !== undefined ? [feedbackViewCommandId(feedback)] : [])]
+  const issues: BuildIssue[] = []
+  for (const id of ids) {
+    const clash = commands.find((c) => c.id === id || (c.command.aliases ?? []).some((a) => aliasId(c.id, a) === id))
+    if (clash) {
+      issues.push({
+        code: "FEEDBACK_CONFLICT",
+        message: `command ${id} is reserved by mext.config.ts feedback. Rename the command or set feedback.namespace`,
+        id,
+        ...(clash.file !== undefined ? { file: clash.file } : {}),
+      })
     }
   }
+  if (issues.length > 0) return { commands: [...commands], namespaces: [], issues }
   const server: FeedbackServer = {
     name: config.mcp?.name ?? "mext",
     ...(config.cli?.version !== undefined ? { version: config.cli.version } : {}),
+    ...(config.mcp?.name !== undefined ? { mcpName: config.mcp.name } : {}),
   }
+  const runtime = feedbackRuntimeFor(feedback, config.secret ?? env.MEXT_SECRET)
   return {
-    commands: [...commands, { id, command: feedbackCommand(feedback, server, feedbackRuntimeFor(feedback, config.secret ?? env.MEXT_SECRET), config.state) }],
+    commands: [
+      ...commands,
+      { id: ids[0]!, command: feedbackCommand(feedback, server, runtime, config.state) },
+      ...(feedback.view !== undefined ? [{ id: ids[1]!, command: feedbackViewCommand(feedback, server, runtime, config.state) }] : []),
+    ],
     namespaces: [{ id: feedback.namespace ?? DEFAULT_FEEDBACK_NAMESPACE, description: "Report problems with this server to its maintainers." }],
     issues: [],
   }
@@ -524,10 +687,10 @@ function isPositiveInteger(value: unknown): value is number {
 }
 
 /** 고정 창 계수기. 반환 = 초과 시 남은 ms, 통과 = undefined. store 있으면 공유, 없으면 프로세스 메모리 */
-function rateLimiter(limit: FeedbackRateLimit, store: MextStore | undefined): (principalId: string) => Promise<number | undefined> {
+function rateLimiter(limit: FeedbackRateLimit, store: MextStore | undefined, commandId: string): (principalId: string) => Promise<number | undefined> {
   const memory = new Map<string, { start: number; count: number }>()
   return async (principalId) => {
-    const key = `${STATE_PREFIX}rate:${createHash("sha256").update(principalId).digest("hex").slice(0, 32)}`
+    const key = `${STATE_PREFIX}rate:${commandId}:${createHash("sha256").update(principalId).digest("hex").slice(0, 32)}`
     const now = Date.now()
     let entry = store ? parseWindow(await store.get(key)) : memory.get(key)
     if (entry === undefined || now - entry.start >= limit.windowMs) entry = { start: now, count: 0 }

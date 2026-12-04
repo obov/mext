@@ -1,7 +1,7 @@
 # feedback — 에이전트가 보내는 개선 요청
 
-미구현: §1 의 view, §9 (계획 = git log --grep "spec.feedback.plan").
-구현됨: §1 (view 제외), §2, §3 (view 제외), §4 ~ §8.
+미구현: §9.3 (viewTransport · relay · envelope), §9.2 의 inspect "installFeedback was not called" 표시 (계획 = git log --grep "spec.feedback.plan").
+구현됨: §1 ~ §8, §9.1 · §9.2.
 
 에이전트가 명령어를 쓰다 막히거나 돌아갔을 때 (실패 · 헷갈리는 설명 · 없는 기능) 그 경험을 도입 프로젝트가 정한 형식으로
 도입 프로젝트가 정한 곳 (GitHub issue · DB · 파일 · webhook) 에 보낸다. 도입 프로젝트가 켤 때만 동작한다 (opt-in).
@@ -356,21 +356,33 @@ feedback: {
 ### 9.2 구성
 
 ```text
-조기 포착기    mext 가 화면 번들 (apps.md §9) 의 <head> 맨 앞에 고정 스크립트 1개 주입 (약 1KB, 결정적 번들 유지).
+조기 포착기    mext 가 화면 번들 (apps.md §9) 의 <head> 맨 앞 (없으면 <html> · doctype 뒤) 에 고정 classic script 1개 주입
+               (약 1KB, 결정적 번들 유지). 명령어마다 (같은 entry 도 resourceUri 가 달라서) 넣는다.
                도입 프로젝트 스크립트보다 먼저 error · unhandledrejection · securitypolicyviolation 를 받아 메모리 큐에 쌓는다.
-               postMessage 를 직접 쓰지 않는다 (화면의 App 연결과 충돌하지 않게). viewHash = 그 화면 번들 내용 해시 상수
-연결 헬퍼      @obov/mext/ui 의 installFeedback(app). 화면 코드가 ext-apps App 연결 뒤 1회 호출
+               postMessage 를 직접 쓰지 않는다 (화면의 App 연결과 충돌하지 않게). 상수 = window.__mextFeedback
+               { v: viewHash, u: resourceUri, t: feedback.view ID, c: capture, s: stack, m: maxPerLoad, n: notifyModel }
+               viewHash = sha256(resourceUri + 포착기 없는 번들 HTML) 앞 16자. 포착기를 빼면 view 설정 없는 번들과 바이트가 같다
+연결 헬퍼      @obov/mext/ui 의 installFeedback(app) (반환 = 해제). 화면 코드가 ext-apps App 연결 뒤 1회 호출.
+               App 은 구조 타입 (ext-apps 에 의존하지 않는다). 포착기 없음 (view 설정 없음) = 아무것도 하지 않는다
                큐를 비우고 이후 오류를 feedback.view 로 보낸다 (app.callServerTool). app.callServerTool 을 감싸
                isError 결과 · JSON-RPC 오류를 kind tool 로 보고 (결과 본문의 feedback.ref 를 함께 → 서버가 검증, §4)
                reportViewError(app, error, extra?) · reportProblem(app, { message }) = 화면 코드가 직접 보고
                호출하지 않음 = 큐만 쌓이고 보내지 않는다. mext inspect 가 "view errors captured but installFeedback was not called" 표시
                hostCapabilities.serverTools 없음 = 전송 불가 → 호스트 logging 이 있으면 notifications/message 로만 (개발자 도구용), 없으면 버림
-               app.onteardown 에 연결해 큐 비우기 (응답을 기다리지 않는다)
+               app.onteardown 에 연결해 큐 비우기 (응답을 기다리지 않는다). 기존 onteardown 을 감싸므로 그것을 설정한 뒤에 부른다
+               teardown 에 보내는 것 = 이미 보낸 오류의 추가 횟수 (count = 추가분) · 아직 못 보낸 오류. maxPerLoad 는 이것까지 센다
 명령어         feedback.view (mext 생성, 화면 전용). _meta.ui.visibility ["app"] (모델 목록에 없다)
                입력 고정 = { kind: "error" | "rejection" | "tool" | "csp" | "user" | "envelope", message, stack?, envelope?, ref?, count, viewHash, resourceUri, host? }
-               report = { kind, message, stack? }. context.view = { resourceUri, viewHash, host } (자가 신고)
+               (envelope = §9.3). host = { name?, version?, capabilities? (hostCapabilities 키), displayMode?, theme?, locale?, platform? }
+               report = { kind, message, stack?, count, frames? }. context.view = { resourceUri, viewHash, host?, stale? } (자가 신고)
+               권한 = feedback.send 와 같다 (readOnly 아님 → anonymous = PERMISSION_DENIED). rateLimit 는 명령어별 따로 센다
+               UI 미지원 클라이언트 = tools/list 에 없다 (apps.md §7 화면 전용 도구 규칙)
 소스맵         view 설정 시 mext build 가 .mext/ui/<경로>.html.map 생성 (화면 HTML 에 sourceMappingURL 없음). 결정적 (번들과 같은 규칙)
+               형식 = Source Map v3 index map (sections: 인라인 스크립트마다 HTML 안 위치 + rolldown 맵, sources = 프로젝트 기준 경로,
+               sourcesContent 없음). 소스맵 생성은 rolldown sourcemap "hidden" (코드 바이트 같음)
                feedback.view 처리 때 viewHash 가 맞는 소스맵으로 stack 을 원본 파일 · 줄로 바꾼 report.frames 를 더한다 (원문 stack 유지)
+               frames = [{ file, line, column, function? }] 해석된 것만 위에서 20개. 위치 기준: about:srcdoc · URL = 문서 기준 (호스트 srcdoc),
+               "<anonymous>" = 스크립트 기준 (document.write · eval 로 띄운 경우, 해석되는 첫 스크립트)
                viewHash 불일치 (옛 화면 캐시) = 해석 없음 + context.view.stale true. mext dev = 메모리 번들의 소스맵
 ```
 

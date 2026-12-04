@@ -34,7 +34,7 @@ import type { DevChildMessage, DevParentMessage } from "./dev-server.ts"
 import { table } from "./help.ts"
 import type { CliIo, CliWriter } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
-import { devFeedback } from "../feedback.ts"
+import { devFeedback, feedbackViewCapture } from "../feedback.ts"
 
 export const DEV_PROG = "mext dev"
 
@@ -124,6 +124,7 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
     const views = await sourceUiViews(registry, {
       ...uiOptions,
       mode: prog === DEV_PROG ? "lazy" : "eager",
+      capture: feedbackViewCapture(config.feedback),
       importRolldown: () => requireRolldown(io.cwd, prog),
       warn: (line) => void io.stderr.write(`${prog}: ${line}\n`),
     })
