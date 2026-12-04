@@ -305,6 +305,30 @@ CSP 위반                        화면           아니오        securitypoli
 
 에이전트 보고와 성격이 다르다. 화면 오류 = 기계 보고 (Sentry 같은 오류 수집), 에이전트 보고 = 판단이 담긴 개선 요청. 같은 sink · route 로 받고 source 로 나눈다.
 
+포착 (window.onerror · unhandledrejection) 자체는 웹의 전통 방식이다. mext 는 포착을 새로 만들지 않는다 (최소 포착기 + 기존 SDK 연결).
+mext 가 맡는 것 = iframe (MCP Apps 샌드박스) 이라서 전통 방식이 깨지는 지점.
+
+### 9.1 iframe 이라서 다른 점
+
+근거 = ext-apps spec.types (2026-01-26): sandbox proxy · hostCapabilities (serverTools · logging · sandbox.csp) · ui/resource-teardown · hostInfo · hostContext.
+
+```text
+지점            전통 웹 앱                              MCP Apps iframe                                         mext 의 답
+나갈 길         SDK 가 수집 서버로 직접 fetch · beacon   기본 CSP connect-src 'none'. connectDomains 선언 +       postMessage → 호스트 → tools/call → 내 서버 (feedback.view).
+                                                        호스트 승인 (hostCapabilities.sandbox.csp, 선언보다 좁을 수 있다)   CSP 선언 없이 동작. 서버 sink 가 Sentry 등으로 중계 (9.3)
+                                                        필요. 호스트 logging (notifications/message) 은 호스트에서 끝난다 (개발자에게 안 온다)
+                                                        도구 중계도 호스트 선택 (hostCapabilities.serverTools)
+수명            beforeunload · pagehide 에 비우기       호스트가 iframe 을 언제든 만들고 버린다. 대화 스크롤 · 다시 그림     즉시 전송 (모으지 않는다) + ui/resource-teardown 때 남은 큐 비우기
+                                                        origin = 대화별 (기본) → 저장소에 남겼다 다음 로드에 보내기 불가
+환경            user agent · URL                        호스트가 변수: 같은 화면이 Claude · ChatGPT · VS Code 에서 다르게 동작   context.view.host = hostInfo · hostCapabilities 요약 · hostContext
+                                                        (_meta 버림 · 승인 CSP 차이 · displayMode · theme)                     (displayMode · theme · locale · platform). 호스트 탓 · 앱 탓 구분
+스택 해석       소스맵을 수집 서버에 업로드              단일 파일 인라인 번들 · srcdoc · 샌드박스 origin → 스택이              mext 가 번들을 만든다 → 빌드 때 소스맵을 서버 쪽에 보관
+                                                        about:srcdoc · 한 HTML 의 줄 번호                                      (.mext/ui/*.map, 화면에 싣지 않음, viewHash 로 연결) → 서버가 원본 위치로 해석
+사용자 식별     쿠키 · 로그인 세션                      서드파티 iframe 이라 쿠키 없음                                          호스트가 중계한 tools/call 에 사용자 토큰 → principal 이 서버 인증 값 (자가 신고 아님)
+옆의 AI         없음                                    대화 안의 화면. 모델이 다음 턴에 볼 수 있다 (ui/update-model-context)   notifyModel: 에이전트가 알고 우회 · 설명 · feedback.send
+신뢰            자기 도메인 스크립트                    호스트가 중간에 있다. 화면 보고를 서버가 검증할 수 없다                 자가 신고로 취급. ref (§4) · principal 만 검증 값
+```
+
 설정
 
 ```ts
@@ -319,7 +343,7 @@ feedback: {
 }
 ```
 
-구성 세 가지
+### 9.2 구성
 
 ```text
 조기 포착기    mext 가 화면 번들 (apps.md §9) 의 <head> 맨 앞에 고정 스크립트 1개 주입 (약 1KB, 결정적 번들 유지).
@@ -330,9 +354,24 @@ feedback: {
                isError 결과 · JSON-RPC 오류를 kind tool 로 보고 (결과 본문의 feedback.ref 를 함께 → 서버가 검증, §4)
                reportViewError(app, error, extra?) · reportProblem(app, { message }) = 화면 코드가 직접 보고
                호출하지 않음 = 큐만 쌓이고 보내지 않는다. mext inspect 가 "view errors captured but installFeedback was not called" 표시
+               hostCapabilities.serverTools 없음 = 전송 불가 → 호스트 logging 이 있으면 notifications/message 로만 (개발자 도구용), 없으면 버림
+               app.onteardown 에 연결해 큐 비우기 (응답을 기다리지 않는다)
 명령어         feedback.view (mext 생성, 화면 전용). _meta.ui.visibility ["app"] (모델 목록에 없다)
-               입력 고정 = { kind: "error" | "rejection" | "tool" | "csp" | "user", message, stack?, ref?, count, viewHash, resourceUri, host? }
+               입력 고정 = { kind: "error" | "rejection" | "tool" | "csp" | "user" | "envelope", message, stack?, envelope?, ref?, count, viewHash, resourceUri, host? }
                report = { kind, message, stack? }. context.view = { resourceUri, viewHash, host } (자가 신고)
+소스맵         view 설정 시 mext build 가 .mext/ui/<경로>.html.map 생성 (화면 HTML 에 sourceMappingURL 없음). 결정적 (번들과 같은 규칙)
+               feedback.view 처리 때 viewHash 가 맞는 소스맵으로 stack 을 원본 파일 · 줄로 바꾼 report.frames 를 더한다 (원문 stack 유지)
+               viewHash 불일치 (옛 화면 캐시) = 해석 없음 + context.view.stale true. mext dev = 메모리 번들의 소스맵
+```
+
+### 9.3 기존 오류 수집 도구와 함께
+
+```text
+화면 SDK       Sentry 같은 SDK 를 화면에서 그대로 쓰려면 전송만 바꾼다. @obov/mext/ui 의 viewTransport(app) = SDK 의 transport 자리에
+               (envelope 을 feedback.view 의 kind "envelope" 로 보낸다. 크기 상한 64KB). CSP connectDomains 선언 불필요
+서버 중계      sink 에서 원래 수집 서버로 보낸다. 내장 relay(url) = envelope 을 그대로 POST (Sentry DSN 의 envelope 엔드포인트 등)
+               서버 맥락 (principal · host · frames) 은 envelope 에 태그로 더한다 (relay 옵션 tags: true)
+고르기         오류 수집 도구가 이미 있다 = viewTransport + relay. 없다 = 최소 포착기 + 기존 sink (메일 · jsonl …)
 ```
 
 ```text
