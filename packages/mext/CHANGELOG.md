@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.16.0](https://github.com/obov/mext/compare/v0.15.0...v0.16.0) (2026-12-04)
+
+
+### Features
+
+* **feedback:** feedback.send 내장 명령어 · 입력 형식 · 맥락 · sink ([9ec2f2d](https://github.com/obov/mext/commit/9ec2f2d7c68cc878dda664beec1743310513e8e2))
+* **feedback:** render · route · 내장 sink · dev 기본 · approval ([0840786](https://github.com/obov/mext/commit/0840786b2b480ce2e65106a9eb52016a1488fa78))
+* **feedback:** viewTransport · relay 로 화면 SDK envelope 중계 ([356e5fa](https://github.com/obov/mext/commit/356e5fa6e3e98949f94432d5b3701167e19ed90d))
+* **feedback:** 실패 영수증 (feedback.ref) · 도구 설명 · instructions 안내 ([f52e469](https://github.com/obov/mext/commit/f52e4697aaf45376696dd8ec9c427b80deb8dd8b))
+* **feedback:** 에이전트 개선 보고 · MCP Apps 화면 오류 ([652ea8d](https://github.com/obov/mext/commit/652ea8db4b0f9b6b66bd7abfda91aff6b40f167b))
+* **feedback:** 예제 10 · README · CHANGELOG 에 개선 보고 · 화면 오류 ([fd4858f](https://github.com/obov/mext/commit/fd4858fa87f02710f8b1ced0694d92b54e033f63))
+* **feedback:** 중복 합치기 (dedupe) · 보고 수 제한 (rateLimit, RATE_LIMITED) ([a76b647](https://github.com/obov/mext/commit/a76b6470e252b497c464ad44cf039a0c06716d8e))
+* **feedback:** 화면 (MCP Apps) 오류 수집 · feedback.view · 서버 소스맵 해석 ([598f7b8](https://github.com/obov/mext/commit/598f7b8a01d57905f2f4fd955d7082baf500037c))
+
+
+### Bug Fixes
+
+* **ui-bundle:** 화면 번들이 node --conditions 를 따른다 ([fa54f54](https://github.com/obov/mext/commit/fa54f5450563b799ff5ffe3c0680016064cb0d77))
+* **ui-bundle:** 화면 번들이 node --conditions 를 따른다 ([1d353f7](https://github.com/obov/mext/commit/1d353f7c755dc378f40eb5312bf3453bba801e53))
+
 ## [0.15.0](https://github.com/obov/mext/compare/v0.14.0...v0.15.0) (2026-12-02)
 
 
