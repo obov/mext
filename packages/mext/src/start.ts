@@ -16,6 +16,7 @@ import type { RouteEntry, RouteModule } from "./route.ts"
 import { uiFromManifest, type UiViews } from "./ui.ts"
 import { mextVersion } from "./version.ts"
 import { metaWarning, serverMeta, type MetaOptions } from "./http/meta.ts"
+import { FEEDBACK_MODULE, withFeedback } from "./feedback.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 import { isVersionDefinition, type VersionDefinition, type VersionFileEntry } from "./http/version.ts"
 
@@ -229,7 +230,7 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
       : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
   // mcp.icons = 빌드 때 인라인한 값 (번들 설정의 상대 경로는 .mext/ 에서 읽을 수 없다)
   const config: MextConfig = manifest.mcpIcons !== undefined ? { ...bundled, mcp: { ...bundled.mcp, icons: manifest.mcpIcons } } : bundled
-  const registry = registryFromManifest(manifest, base, options)
+  const registry = registryFromManifest(manifest, base, { ...options, config })
   const apiDocuments = manifest.api ? readOpenApiDocuments(manifest, base) : undefined
   const apiVersionFiles = versionFilesFromManifest(manifest, base, options)
   return {
@@ -297,7 +298,11 @@ export function routesFromManifest(manifest: BuildManifest, dir: string | URL, o
  * manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) · 자원 모듈 (resources[].module) ·
  * 프롬프트 모듈 (prompts[].module) 은 load() 에서 import
  */
-export function registryFromManifest(manifest: BuildManifest, dir: string | URL, options: LoadBuildOptions = {}): Registry {
+export function registryFromManifest(
+  manifest: BuildManifest,
+  dir: string | URL,
+  options: LoadBuildOptions & { config?: Pick<MextConfig, "feedback" | "mcp" | "cli"> } = {},
+): Registry {
   const base = dirUrl(dir)
   const importModule = options.importModule ?? ((href: string) => import(href))
   const resources = resourcesFromManifest(manifest, base, importModule)
@@ -315,6 +320,12 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       ...(c.featureMeta !== undefined ? { featureMeta: c.featureMeta } : {}),
       ...(c.icons !== undefined ? { icons: Object.freeze(c.icons) } : {}),
       async load() {
+        // 내장 명령어 (specs/feedback.md): 번들한 config 로 만든다 (모듈 파일 없음)
+        if (c.module === FEEDBACK_MODULE) {
+          const builtin = withFeedback([], options.config ?? {}).commands.find((b) => b.id === c.id)
+          if (!builtin) throw new Error(`${c.id}: built-in feedback command needs mext.config.ts feedback (rebuild with the same config)`)
+          return builtin.command
+        }
         const href = new URL(c.module, base).href
         const mod = (await importModule(href)) as { default?: unknown } | undefined
         if (!isCommand(mod?.default)) throw new Error(`${c.module}: default export is not a defineCommand result (command ${c.id})`)

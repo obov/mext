@@ -94,6 +94,19 @@ export { approvalModeOf, isApprovalMark } from "./approval.ts"
 export type { ApprovalConfig, ApprovalMode, ApprovalSignal } from "./approval.ts"
 export { auditHidden, startAudit } from "./audit.ts"
 export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, AuditTrail } from "./audit.ts"
+export { feedbackCommandId, feedbackInputSchema } from "./feedback.ts"
+export type {
+  FeedbackCategory,
+  FeedbackConfig,
+  FeedbackContext,
+  FeedbackInput,
+  FeedbackReport,
+  FeedbackResult,
+  FeedbackSeverity,
+  FeedbackSink,
+  FeedbackSinkContext,
+  FeedbackSinkResult,
+} from "./feedback.ts"
 export {
   CommandError,
   approvalRequired,

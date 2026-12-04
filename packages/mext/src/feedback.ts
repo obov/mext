@@ -1,0 +1,304 @@
+import { createHash, randomUUID } from "node:crypto"
+import * as z from "zod"
+import type { Actor } from "./principal.ts"
+import type { ReportedClient } from "./caller.ts"
+import { defineCommand, isCommand, type Command, type CommandContext } from "./command.ts"
+import type { BuildIssue } from "./errors.ts"
+import { isSegment } from "./ids.ts"
+import { invocationOf } from "./invocation.ts"
+import { registryManifestHash } from "./manifest.ts"
+import { resolveCommand, type Registry, type RegistryCommandInput, type RegistryNamespaceInput } from "./registry.ts"
+import type { Transport } from "./instrumentation.ts"
+
+/**
+ * 에이전트 개선 요청 (specs/feedback.md). mext.config.ts feedback 이 있을 때만 내장 명령어 <namespace>.send 를 만든다.
+ * 일반 명령어와 같은 invoke 경계를 지나므로 모든 표면 (MCP HTTP · stdio · mext run · 고객 CLI · 타입 client · HTTP API) 에서 같다
+ */
+
+export type FeedbackCategory = "bug" | "confusing" | "missing" | "inefficient"
+export type FeedbackSeverity = "blocker" | "workaround" | "minor"
+
+/** 에이전트 입력 형식 (§2). structured = 기본 필드 + fields, free = message 하나, zod object = 도입 프로젝트 스키마 */
+export type FeedbackInput = "structured" | "free" | z.ZodObject
+
+export interface FeedbackConfig {
+  /** 보고 1건 전달 (§5). 응답 전에 await */
+  sink: FeedbackSink
+  /** 기본 "structured" */
+  input?: FeedbackInput
+  /** structured 에 더할 필드 (zod object). 기본 필드와 이름이 겹치면 설정 오류 */
+  fields?: z.ZodObject
+  /** 명령어 네임스페이스. 기본 "feedback" → feedback.send */
+  namespace?: string
+  /** principal: false = context.principal 을 싣지 않는다 (§3) */
+  context?: { principal?: boolean }
+  /** sink 예외 보고. 기본 stderr 1줄 */
+  onerror?: (error: unknown) => void
+}
+
+export interface FeedbackSinkResult {
+  status: "recorded" | "draft"
+  /** sink 가 정한 ID (issue 번호 · DB id) */
+  id?: string
+  /** draft = 사용자가 열어 제출할 링크, recorded = 기록 위치 */
+  url?: string
+  /** 에이전트가 사용자에게 전할 문장. 없음 = status 별 기본 문장 */
+  message?: string
+}
+
+export interface FeedbackSinkContext {
+  signal: AbortSignal
+  /** 같은 fingerprint 를 합친 수 (§7). dedupe 없음 = 1 */
+  occurrences: number
+}
+
+export type FeedbackSink = (report: FeedbackReport, ctx: FeedbackSinkContext) => Promise<FeedbackSinkResult | void> | FeedbackSinkResult | void
+
+export interface FeedbackReport {
+  /** mext 가 만든 ID */
+  id: string
+  /** ISO 8601 */
+  at: string
+  /** agent = <namespace>.send */
+  source: "agent"
+  /** structured = category + command + failure.code 해시, free · zod = command + failure.code (§7 중복) */
+  fingerprint: string
+  /** 검증된 에이전트 입력 (ref 제외). 모양 = 입력 형식 (§2) */
+  report: Record<string, unknown>
+  context: FeedbackContext
+}
+
+export interface FeedbackContext {
+  server: { name: string; manifestHash: string; version?: string }
+  surface: string
+  transport: Transport
+  actor?: Actor
+  client?: ReportedClient
+  principal?: { id: string; kind: "local" | "token" | "anonymous" }
+  traceId?: string
+  /** report.command 판정. 정식 ID · 별칭 = known true + 정식 ID. 없는 ID = known false (원문). 숨긴 명령어 = known false + hidden true */
+  command?: { id: string; known: boolean; readOnly?: boolean; hidden?: boolean }
+}
+
+/** 에이전트가 받는 응답 (§2) */
+export interface FeedbackResult {
+  status: "recorded" | "draft" | "duplicate"
+  id?: string
+  url?: string
+  message: string
+}
+
+export const DEFAULT_FEEDBACK_NAMESPACE = "feedback"
+const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "context", "onerror"]
+const SUMMARY_MAX = 200
+const TEXT_MAX = 4000
+const MESSAGE_MAX = 8000
+const COMMAND_MAX = 200
+const REF_MAX = 1000
+
+const DESCRIPTION =
+  "Report a problem or missing capability in this server to its maintainers: a command that failed, an error that did not explain itself, " +
+  "a confusing description or schema, a missing filter or command, or a workaround you had to use. " +
+  "Do not include secrets, credentials, personal data or the user's data; describe the user's work in general terms."
+
+const DEFAULT_MESSAGES: Readonly<Record<FeedbackResult["status"], string>> = {
+  recorded: "Feedback recorded. Thank you.",
+  draft: "A draft report was prepared. Ask the user to open the link, review the text, and submit it themselves.",
+  duplicate: "This problem was already reported. The report was counted.",
+}
+
+/** mext.config.ts feedback 형식 문제. 없으면 undefined */
+export function feedbackConfigProblem(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "feedback must be an object ({ sink })"
+  const f = value as Record<string, unknown>
+  const unknown = Object.keys(f).filter((k) => !CONFIG_KEYS.includes(k))
+  if (unknown.length > 0) return `unknown feedback key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`
+  if (typeof f.sink !== "function") return "feedback.sink must be a function"
+  if (f.input !== undefined && f.input !== "structured" && f.input !== "free" && !(f.input instanceof z.ZodObject)) {
+    return 'feedback.input must be "structured", "free" or a zod object'
+  }
+  if (f.fields !== undefined) {
+    if (!(f.fields instanceof z.ZodObject)) return "feedback.fields must be a zod object"
+    if (f.input !== undefined && f.input !== "structured") return 'feedback.fields can only be used with input "structured"'
+    const clash = Object.keys(f.fields.shape).filter((k) => k in STRUCTURED_SHAPE)
+    if (clash.length > 0) return `feedback.fields must not redefine built-in field${clash.length === 1 ? "" : "s"}: ${clash.join(", ")}`
+  }
+  if (f.namespace !== undefined && (typeof f.namespace !== "string" || !f.namespace.split(".").every(isSegment))) {
+    return "feedback.namespace must be a command namespace (dot-separated kebab-case segments)"
+  }
+  if (f.context !== undefined) {
+    if (typeof f.context !== "object" || f.context === null || Array.isArray(f.context)) return "feedback.context must be an object ({ principal })"
+    const extra = Object.keys(f.context).filter((k) => k !== "principal")
+    if (extra.length > 0) return `unknown feedback.context key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")}`
+    const principal = (f.context as Record<string, unknown>).principal
+    if (principal !== undefined && typeof principal !== "boolean") return "feedback.context.principal must be a boolean"
+  }
+  if (f.onerror !== undefined && typeof f.onerror !== "function") return "feedback.onerror must be a function"
+  return undefined
+}
+
+const STRUCTURED_SHAPE = {
+  summary: z.string().min(1).max(SUMMARY_MAX).describe("One line describing the problem."),
+  category: z
+    .enum(["bug", "confusing", "missing", "inefficient"])
+    .describe("bug = failed or wrong result, confusing = unclear description, schema or error, missing = capability you needed, inefficient = too many calls or steps."),
+  severity: z.enum(["blocker", "workaround", "minor"]).describe("blocker = could not finish, workaround = finished another way, minor = small friction."),
+  command: z.string().min(1).max(COMMAND_MAX).optional().describe("The related command ID, or the name you expected to exist."),
+  expected: z.string().max(TEXT_MAX).optional().describe("What you expected."),
+  actual: z.string().max(TEXT_MAX).optional().describe("What actually happened."),
+  proposedFix: z.string().max(TEXT_MAX).optional().describe("Suggested change: description, parameter, error message or new command."),
+}
+
+const FREE_SHAPE = {
+  message: z.string().min(1).max(MESSAGE_MAX).describe("Describe the problem, what you expected, and what would fix it."),
+  command: STRUCTURED_SHAPE.command,
+}
+
+const REF_FIELD = z.string().min(1).max(REF_MAX).optional().describe("The feedback.ref value from a failed command's error, if any. Copy it as is.")
+
+/** 입력 스키마 (§2). ref 는 늘 더한다 (도입 프로젝트 스키마에 ref 가 있으면 그 정의) */
+export function feedbackInputSchema(config: FeedbackConfig): z.ZodObject {
+  const input = config.input ?? "structured"
+  if (input === "structured") return z.object({ ...STRUCTURED_SHAPE, ...config.fields?.shape, ref: REF_FIELD })
+  if (input === "free") return z.object({ ...FREE_SHAPE, ref: REF_FIELD })
+  return "ref" in input.shape ? input : input.extend({ ref: REF_FIELD })
+}
+
+/** <namespace>.send 명령어 ID */
+export function feedbackCommandId(config: FeedbackConfig): string {
+  return `${config.namespace ?? DEFAULT_FEEDBACK_NAMESPACE}.send`
+}
+
+export interface FeedbackServer {
+  name: string
+  version?: string
+}
+
+/** 내장 명령어 (<namespace>.send) */
+export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer): Command {
+  const structured = (config.input ?? "structured") === "structured"
+  const command = defineCommand({
+    title: "Send feedback",
+    description: DESCRIPTION,
+    input: feedbackInputSchema(config),
+    async execute(input, ctx): Promise<FeedbackResult> {
+      const { ref: _ref, ...report } = input as Record<string, unknown>
+      const context = feedbackContext(config, server, report, ctx)
+      const fingerprint = fingerprintOf([structured ? report.category : undefined, context.command?.id, undefined])
+      const full: FeedbackReport = {
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        source: "agent",
+        fingerprint,
+        report,
+        context,
+      }
+      let returned: FeedbackSinkResult | void
+      try {
+        returned = await config.sink(full, { signal: ctx.signal, occurrences: 1 })
+      } catch (error) {
+        reportError(config, error)
+        throw new Error("feedback could not be delivered")
+      }
+      return sinkResponse(returned)
+    },
+  })
+  builtins.add(command)
+  return command
+}
+
+/** 스캔 결과에 내장 명령어 추가. 같은 ID 의 명령어가 있으면 issue (FEEDBACK_CONFLICT) */
+export function withFeedback(
+  commands: readonly RegistryCommandInput[],
+  config: { feedback?: FeedbackConfig | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined },
+): { commands: RegistryCommandInput[]; namespaces: RegistryNamespaceInput[]; issues: BuildIssue[] } {
+  const feedback = config.feedback
+  if (feedback === undefined) return { commands: [...commands], namespaces: [], issues: [] }
+  const id = feedbackCommandId(feedback)
+  const clash = commands.find((c) => c.id === id || (c.command.aliases ?? []).some((a) => aliasId(c.id, a) === id))
+  if (clash) {
+    return {
+      commands: [...commands],
+      namespaces: [],
+      issues: [
+        {
+          code: "FEEDBACK_CONFLICT",
+          message: `command ${id} is reserved by mext.config.ts feedback. Rename the command or set feedback.namespace`,
+          id,
+          ...(clash.file !== undefined ? { file: clash.file } : {}),
+        },
+      ],
+    }
+  }
+  const server: FeedbackServer = {
+    name: config.mcp?.name ?? "mext",
+    ...(config.cli?.version !== undefined ? { version: config.cli.version } : {}),
+  }
+  return {
+    commands: [...commands, { id, command: feedbackCommand(feedback, server) }],
+    namespaces: [{ id: feedback.namespace ?? DEFAULT_FEEDBACK_NAMESPACE, description: "Report problems with this server to its maintainers." }],
+    issues: [],
+  }
+}
+
+/** manifest 의 내장 명령어 module 표시. mext start 는 파일 대신 config 로 만든다 */
+export const FEEDBACK_MODULE = "mext:feedback"
+
+/** 내장 명령어인지 (mext build 가 모듈 파일을 만들지 않는다) */
+export function isFeedbackEntry(entry: { file?: string | undefined; command: unknown }): boolean {
+  return entry.file === undefined && isCommand(entry.command) && builtins.has(entry.command)
+}
+
+const builtins = new WeakSet<object>()
+
+function aliasId(id: string, alias: string): string {
+  const dot = id.lastIndexOf(".")
+  return dot === -1 ? alias : `${id.slice(0, dot)}.${alias}`
+}
+
+function feedbackContext(config: FeedbackConfig, server: FeedbackServer, report: Record<string, unknown>, ctx: CommandContext): FeedbackContext {
+  const invocation = invocationOf(ctx)
+  const registry = invocation?.registry
+  const context: FeedbackContext = {
+    server: { name: server.name, manifestHash: registry ? registryManifestHash(registry) : "", ...(server.version !== undefined ? { version: server.version } : {}) },
+    surface: ctx.caller.surface,
+    transport: ctx.caller.transport,
+    ...(ctx.caller.actor !== undefined ? { actor: ctx.caller.actor } : {}),
+    ...(ctx.caller.client !== undefined ? { client: ctx.caller.client } : {}),
+    ...(config.context?.principal !== false ? { principal: { id: ctx.principal.id, kind: ctx.principal.kind } } : {}),
+    ...(invocation?.traceId !== undefined ? { traceId: invocation.traceId } : {}),
+  }
+  if (typeof report.command === "string" && registry) context.command = commandJudgement(report.command, registry, invocation!.view)
+  return context
+}
+
+function commandJudgement(id: string, registry: Registry, view: Registry): NonNullable<FeedbackContext["command"]> {
+  const entry = resolveCommand(registry, id)
+  if (!entry) return { id, known: false }
+  if (!resolveCommand(view, id)) return { id, known: false, hidden: true }
+  return { id: entry.id, known: true, readOnly: entry.command.readOnly }
+}
+
+function fingerprintOf(parts: readonly unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(parts.map((p) => (p === undefined ? null : p)))).digest("hex").slice(0, 16)
+}
+
+function sinkResponse(returned: FeedbackSinkResult | void): FeedbackResult {
+  if (returned === undefined || returned === null || typeof returned !== "object") return { status: "recorded", message: DEFAULT_MESSAGES.recorded }
+  const status = returned.status === "draft" ? "draft" : "recorded"
+  return {
+    status,
+    ...(typeof returned.id === "string" ? { id: returned.id } : {}),
+    ...(typeof returned.url === "string" ? { url: returned.url } : {}),
+    message: typeof returned.message === "string" && returned.message !== "" ? returned.message : DEFAULT_MESSAGES[status],
+  }
+}
+
+function reportError(config: FeedbackConfig, error: unknown): void {
+  try {
+    if (config.onerror) return config.onerror(error)
+  } catch {
+    // onerror 자체의 예외는 아래 stderr 로
+  }
+  process.stderr.write(`feedback: sink failed: ${error instanceof Error ? error.message : String(error)}\n`)
+}

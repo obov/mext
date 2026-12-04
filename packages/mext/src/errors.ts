@@ -27,6 +27,7 @@ export type BuildIssueCode =
   | "INVALID_ICON"
   | "INVALID_SKILL"
   | "INVALID_PLUGIN"
+  | "FEEDBACK_CONFLICT"
 
 export interface BuildIssue {
   code: BuildIssueCode

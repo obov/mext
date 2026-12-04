@@ -3,6 +3,7 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isCommand } from "./command.ts"
 import type { Feature } from "./features.ts"
+import { withFeedback, type FeedbackConfig } from "./feedback.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import { createRegistry, type Registry, type RegistryCommandInput, type RegistryNamespaceInput } from "./registry.ts"
@@ -144,8 +145,25 @@ async function importCommands(
 }
 
 /** 개발 모드 런타임 스캔: commands/ → Registry. features = mext.config.ts features (specs/extensions.md §2.3) */
-export async function loadRegistry(dir: string, options: { features?: readonly Feature[] | undefined } = {}): Promise<Registry> {
-  return createRegistry({ ...(await scanCommands(dir)), root: dir, ...(options.features ? { features: options.features } : {}) })
+export async function loadRegistry(dir: string, options: LoadRegistryOptions = {}): Promise<Registry> {
+  const scanned = await scanCommands(dir)
+  const builtin = withFeedback(scanned.commands, options)
+  if (builtin.issues.length > 0) throw new MextBuildError(builtin.issues)
+  return createRegistry({
+    ...scanned,
+    commands: builtin.commands,
+    namespaces: [...scanned.namespaces, ...builtin.namespaces],
+    root: dir,
+    ...(options.features ? { features: options.features } : {}),
+  })
+}
+
+/** loadRegistry 옵션 = mext.config.ts 의 일부 (features · 내장 명령어 feedback 과 그 server 정보) */
+export interface LoadRegistryOptions {
+  features?: readonly Feature[] | undefined
+  feedback?: FeedbackConfig | undefined
+  mcp?: { name?: string } | undefined
+  cli?: { version?: string } | undefined
 }
 
 function isDirectory(path: string): boolean {

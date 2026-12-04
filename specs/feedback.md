@@ -1,6 +1,7 @@
 # feedback — 에이전트가 보내는 개선 요청
 
-미구현: 이 문서 전체 (계획 = git log --grep "spec.feedback.plan").
+미구현: §1 의 approval · hints · dedupe · rateLimit · view · feedback: true, §4 ~ §9 (§5.1 sink 제외) (계획 = git log --grep "spec.feedback.plan").
+구현됨: §1 sink · input · fields · namespace · context · onerror, §2, §3 (failure · view 제외), §5.1.
 
 에이전트가 명령어를 쓰다 막히거나 돌아갔을 때 (실패 · 헷갈리는 설명 · 없는 기능) 그 경험을 도입 프로젝트가 정한 형식으로
 도입 프로젝트가 정한 곳 (GitHub issue · DB · 파일 · webhook) 에 보낸다. 도입 프로젝트가 켤 때만 동작한다 (opt-in).
@@ -49,7 +50,8 @@ export default defineConfig({
 true          feedback: true = mext dev 에서만 기본 sink (.mext/dev/feedback.jsonl + stderr 1줄). build · start = 설정 오류
               (운영 sink 를 정하지 않고 배포하지 않게)
 형식 검사     설정 로드 시. sink = 함수 또는 내장 sink 값, input = "structured" · "free" · zod object, fields = zod object, namespace = 명령어 ID 규칙
-ID 충돌       commands/ 에 같은 ID (feedback.send) 가 있으면 빌드 오류 + namespace 안내
+ID 충돌       commands/ 에 같은 ID (feedback.send, 별칭 포함) 가 있으면 빌드 오류 FEEDBACK_CONFLICT + namespace 안내 (mext dev · serve · run = 로드 오류)
+빌드          manifest commands[].module = "mext:feedback" (모듈 파일 없음). mext start · handler.js · 로컬 bin = 번들한 config.feedback 으로 만든다
 ```
 
 ## 2. 명령어 feedback.send
@@ -182,7 +184,7 @@ type FeedbackSink = (report: FeedbackReport, ctx: { signal: AbortSignal; occurre
 
 ```text
 반환          void = { status: "recorded" }. message 없음 = status 별 기본 문장
-예외          응답 = EXECUTION_FAILED "feedback could not be delivered" (에이전트에게 원인 미전달) + onerror
+예외          응답 = EXECUTION_ERROR "feedback could not be delivered" (에이전트에게 원인 미전달) + onerror (기본 stderr 1줄) + onCommandError
 시점          응답 전에 await. 실행 시간 상한 = 명령어 일반 규칙 (progress keepalive)
 자유          sink = 아무 함수. 메일 · 전화 · Slack · DB · 사내 티켓 무엇이든. 아래 내장 sink 는 자주 쓰는 모양의 지름길
 ```
@@ -279,7 +281,7 @@ rateLimit     principal.id 별 windowMs 안 perPrincipal 건. 넘으면 RATE_LIM
 
 ```text
 감사 (§11.1)   feedback.send = readOnly 아님 → audit sink 에 일반 이벤트 (input = report, 가림 규칙 동일)
-관측 (§11)     span mext.command feedback.send. onCommandError = sink 예외만
+관측 (§11)     span mext.command feedback.send. onCommandError = sink 예외만 (EXECUTION_ERROR)
 expose · scopes 도입 프로젝트가 표면 · 권한을 일반 명령어처럼 제한
 타입 client    call("feedback.send", …) 타입 생성 (typegen) 에 포함
 플러그인 묶음  미결: Claude · OpenAI target 의 skill 문서에 feedback 안내 1줄을 넣을지

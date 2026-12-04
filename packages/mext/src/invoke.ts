@@ -8,6 +8,7 @@ import { approvalRequired, inputDeclined, isCommandError, isMextError, MextError
 import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
+import { recordInvocation, traceIdOf } from "./invocation.ts"
 import { hasScope, type Principal } from "./principal.ts"
 import { loadCommand, resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
 import type { SettingsValues } from "./settings.ts"
@@ -152,6 +153,8 @@ export async function invoke(
     }
     trail?.validated(command, input)
     const ctx = createContext(entry, options)
+    const traceId = traceIdOf(options.traceContext)
+    recordInvocation(ctx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
     ctx.signal.throwIfAborted()
     // 가드 = 로드한 명령어의 authorize (lazy Registry 의 메타데이터 명령어에는 함수가 없다)
     await guard(entry, command, input, ctx, options)
@@ -161,6 +164,7 @@ export async function invoke(
       signal = detached.signal
       handoff!({ command: entry.id, value: undefined, detached: detached.handle })
       const taskCtx = createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress })
+      recordInvocation(taskCtx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
       trail?.task(detached.taskId)
       // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전
       try {

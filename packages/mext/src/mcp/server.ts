@@ -23,8 +23,7 @@ import type { Instrumentation, Transport } from "../instrumentation.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
 import { VERSION } from "../index.ts"
-import { describeCommand, manifestHash } from "../manifest.ts"
-import { resourceEntries } from "../resource.ts"
+import { registryManifestHash } from "../manifest.ts"
 import { withoutUnmetFeatureMeta } from "../features.ts"
 import { supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
 import { APPROVAL_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "./constants.ts"
@@ -304,12 +303,8 @@ function installSettingsTools(server: McpServer, settings: SettingsRuntime, prin
   register(update, async (args) => ({ values: await settings.update(principal, args) }))
 }
 
-/** registry 명령어 메타데이터 · 자원 uri · 프롬프트 이름 · 스키마의 manifestHash (빌드 manifest 와 같은 계산) */
-export function registryManifestHash(registry: Registry): string {
-  const resources = registry.resources ? resourceEntries(registry.resources).map((r) => r.uri) : []
-  const prompts = [...(registry.prompts?.values() ?? [])].map((p) => ({ name: p.name, argsSchema: p.argsSchema }))
-  return manifestHash([...registry.commands.values()].map(describeCommand), { resources, prompts })
-}
+/** registry 의 manifestHash (manifest.ts). 이 모듈의 기존 export 경로 유지 */
+export { registryManifestHash }
 
 /** runTool 이 store 예외를 알리는 오류 message (프로세스별 임의 값, 핸들러 오류와 겹치지 않는다) */
 const STORE_ERROR_SENTINEL = `mext.state-store-error.${randomUUID()}`

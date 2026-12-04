@@ -19,6 +19,7 @@ import { collectResources, collectResourceSet, describeResource, resourceEntries
 import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
+import { FEEDBACK_MODULE, isFeedbackEntry, withFeedback } from "./feedback.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
 import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
 import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
@@ -162,7 +163,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   assertBundle(options.target, options.bundle, options.archive)
   if (options.target !== undefined) assertTarget(options.target, config.plugin, { all: true })
   const commandsDir = resolveCommandsDir(cwd, config)
-  const scanned = await collectCommands(commandsDir)
+  const collected = await collectCommands(commandsDir)
+  // 내장 명령어 (specs/feedback.md). 모듈 파일 없음 → manifest module = FEEDBACK_MODULE (mext start 가 config 로 만든다)
+  const builtin = withFeedback(collected.commands, config)
+  const scanned = { ...collected, commands: builtin.commands, namespaces: [...collected.namespaces, ...builtin.namespaces], issues: [...collected.issues, ...builtin.issues] }
   const { registry, issues: registryIssues } = collectRegistry({ ...scanned, root: commandsDir, ...(config.features ? { features: config.features } : {}) })
   const routesDir = resolveRoutesDir(cwd, config)
   const routes = await collectRoutes(routesDir)
@@ -217,6 +221,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const input: Record<string, string> = {}
   const moduleOf = new Map<string, string>()
   for (const entry of registry.commands.values()) {
+    if (isFeedbackEntry(entry)) {
+      moduleOf.set(entry.id, FEEDBACK_MODULE)
+      continue
+    }
     const file = entry.file!
     const name = `commands/${file.replace(/\.ts$/, "")}`
     input[name] = join(commandsDir, file)
