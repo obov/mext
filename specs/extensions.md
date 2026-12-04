@@ -888,9 +888,10 @@ Use the portable-docs skill to review docs/ in this pull request.
 
 ```text
 명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
-                  mext test --target claude | all [--url] [--as] [--json] [--no-codex] [--no-claude] [--baseline <file>]
+                  mext test --target claude | all [--url] [--as] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]
                   --target claude = §6.1 · --target all = openai 단계 다음 claude 단계 (한 보고서, 단계마다 target 필드)
-                  --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 skip (해당 target 이 아니면 무시)
+                  --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 · 4 단계의 claude 항목 skip · --no-install = claude 4 단계 skip
+                  (해당 target 이 아니면 무시)
 대상              mext inspect 와 같다: --url > MEXT_URL > 이 프로젝트의 mext dev (specs/inspector.md §3). 프로필 = inspect/profiles.json
                   plugin 설정 · 카탈로그 = 이 프로젝트 (mext.config.ts)
 단계              1. 산출물: §5 생성을 메모리에서 + T1 검사 (.mext/ 를 쓰지 않는다). 통로 경고 PLUGIN_PASSTHROUGH (§3.5) = info
@@ -986,12 +987,28 @@ review-criteria "Provide tool annotations" · "Tool names must be 64 characters 
                      JSON 아님 · 종료 코드 ≠ 0 인데 errors 없음 = fail (마지막 줄). 시간 제한 60초
                      사용자 설정 (~/.claude) 을 바꾸지 않는다 (validate = 읽기 명령, 설치 · --plugin-dir 세션 없음). claude -p 호출 없음
                      없음 · --no-claude · 단계 1 fail = skip 표시
-                  4. 수동 체크리스트: Claude Code (claude --plugin-dir · /mcp 연결 · /<name>:<skill>) · Chat (Customize > Plugins >
+                  4. CI 설치 (선택): CI 에이전트가 이 묶음을 설치할 수 있는지 (§5.4). 단계 1 묶음을 임시 폴더에 쓰고 항목 2개:
+                     claude = PATH 에 claude 가 있고 묶음에 marketplace.json 이 있으면 claude-code-action 과 같은 순서
+                       claude plugin marketplace add <임시 묶음> → claude plugin install <plugin.name>@<marketplace name> →
+                       claude plugin list --json 에 그 id · version = plugin.version · installPath 의 skills/ 이름 = 묶음과 같음 = pass
+                       명령 실패 · 목록 없음 · 다름 = fail. 환경 = 임시 HOME · CLAUDE_CONFIG_DIR (사용자 ~/.claude · ~/.claude.json 에 쓰지 않는다)
+                       claude 없음 · --no-claude = info. marketplace.json 없음 = info "no marketplace.json (com.anthropic/marketplace):
+                       claude-code-action installs plugins from a marketplace"
+                     gh = gh --version ≥ 2.90.0 (gh-aw GhSkillsMinVersion) 이면 Skill 마다 gh-aw 의 로컬 설치와 같은 명령
+                       gh skill install <임시 묶음>/skills/<이름> <이름> --from-local --dir <임시> --force → <임시> 아래 <이름>/SKILL.md 가
+                       있으면 pass, 명령 실패 · 없음 = fail. 환경 = 임시 HOME · GH_CONFIG_DIR. gh 없음 · 2.90 미만 = info (버전 표시)
+                       Skill 계층은 target 공통 (§5.1) 이나 gh-aw 가 받는 묶음 = claude 묶음 (§5.4) 이라 claude 단계에 둔다
+                     각 명령 시간 제한 60초. 끝나면 임시 폴더를 지운다. 항목이 모두 info = skip, 그 외 = 항목 상태 (fail 있음 = fail)
+                     --no-install · 단계 1 fail = skip 표시
+                  5. 수동 체크리스트: Claude Code (claude --plugin-dir · /mcp 연결 · /<name>:<skill>) · Chat (Customize > Plugins >
                      Upload plugin · Connectors 탭 연결) · Cowork (Connectors 탭) · MCP App 도구마다 화면 표시 ·
                      loopback mcp url = "Chat and Cowork need the public https URL" · 통로 키 (§3.5) 가 있으면
-                     "claude plugin validate reports Unrecognized field for passthrough keys (<키, …>): expected"
+                     "claude plugin validate reports Unrecognized field for passthrough keys (<키, …>): expected" ·
+                     CI "claude-code-action: check out the bundle at a tag and pass it as a local plugin_marketplaces path; gh-aw: skills:
+                     <owner>/<bundle repo>/skills/<skill>@<tag> (specs/extensions.md §5.4)"
 --json · --baseline   §6 과 같다. --target all = 단계마다 target ("openai" · "claude"), 기준 비교 단계 키 = <target>/<name>
-사람용 출력        단계 제목 = "<번호>. <이름>" (claude: 1. artifacts · 2. server checks · 3. claude plugin validate · 4. manual checklist).
+사람용 출력        단계 제목 = "<번호>. <이름>" (claude: 1. artifacts · 2. server checks · 3. claude plugin validate · 4. CI install ·
+                  5. manual checklist).
                   all = 제목 앞 "[openai] " · "[claude] "
 ```
 
@@ -1023,6 +1040,8 @@ mext build (target 없음)              plugin 설정이 있어도 .mext/targets
 --target openai                       claude target 추가 뒤에도 산출물 · 출력 · 오류가 같다 (com.anthropic 선언은 openai 묶음에 들어가지 않는다)
 새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
 commands/ 있는 프로젝트               plugin 전용 판정 (§5.3) 밖: 산출물 · 출력 · 경고가 같다
+mext test --target claude · all     claude 단계 4 (CI 설치) 가 생긴다 (수동 체크리스트 = 5). 단계 이름 install. 이전 --json 기준 파일 =
+                                      단계 추가 차이 1번 (다시 저장), claude · gh 없는 환경 = skip
 Skill 기본 제외 (§5.1)                skills/ 안 점 파일 · node_modules · __pycache__ · *.pyc · 루트 evals/ 가 묶음에서 빠진다 (이전 = 전부 복사).
                                       그 외 파일만 있던 묶음 = 바이트 단위로 같다
 ```
