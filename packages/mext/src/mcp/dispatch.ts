@@ -1,7 +1,8 @@
 import { surfaceOf } from "../caller.ts"
 import type { ContentBlock } from "../content.ts"
 import { exposedRegistry } from "../expose.ts"
-import { isDeclaredError, MextError } from "../errors.ts"
+import { errorExtras, isDeclaredError, MextError } from "../errors.ts"
+import { feedbackHint, feedbackRuntime } from "../feedback.ts"
 import { mergeFeatureMeta, toolFeatureMeta, type FeatureMetaEntry } from "../features.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
@@ -105,10 +106,13 @@ export function dispatcherTools(registry: Registry, exposure: ToolExposure = "ex
   const all = [...registry.commands.values()]
   if (exposure === "command") return all.map((e) => commandTool(e, options))
   const added = all.filter((e) => e.ui !== undefined).map((e): DispatcherTool => ({ ...commandTool(e, options), added: true }))
-  return [...dispatchers(all, exposure), ...added]
+  // feedback 안내 (specs/feedback.md §4 hints.tool): 이 보기에 feedback 명령어가 있을 때만
+  const runtime = feedbackRuntime(registry)
+  const hint = runtime && runtime.hints.tool && registry.commands.has(runtime.commandId) ? feedbackHint(runtime.commandId) : undefined
+  return [...dispatchers(all, exposure, hint), ...added]
 }
 
-function dispatchers(all: readonly RegisteredCommand[], exposure: "execute" | "split"): DispatcherTool[] {
+function dispatchers(all: readonly RegisteredCommand[], exposure: "execute" | "split", hint?: string): DispatcherTool[] {
   const listed = all.filter((e) => !isAppOnly(e.ui))
   if (exposure === "split") {
     const reads = listed.filter((e) => e.command.readOnly)
@@ -128,7 +132,7 @@ function dispatchers(all: readonly RegisteredCommand[], exposure: "execute" | "s
       },
       {
         name: "mutate",
-        description: describeTool("mutate", "Run a command that changes state.", writes),
+        description: describeTool("mutate", "Run a command that changes state.", writes, hint),
         inputSchema: dispatcherInputSchema(),
         annotations: { title: "Mutate", readOnlyHint: false, destructiveHint: true },
         readOnly: false,
@@ -139,7 +143,7 @@ function dispatchers(all: readonly RegisteredCommand[], exposure: "execute" | "s
   return [
     {
       name: "execute",
-      description: describeTool("execute", "Run a command.", listed),
+      description: describeTool("execute", "Run a command.", listed, hint),
       inputSchema: dispatcherInputSchema(),
       // 단일 dispatcher 는 최악값 (researches/others.md 9)
       annotations: readOnly
@@ -323,7 +327,7 @@ function invalidRequestState(tool: DispatcherTool, command: string): MextError<"
 export function errorResult(error: unknown): ToolCallResult {
   const body: Record<string, unknown> & { code: string; message: string } = isDeclaredError(error)
     ? error.toJSON()
-    : { code: EXECUTION_ERROR, message: error instanceof Error ? error.message : String(error) }
+    : { ...errorExtras(error), code: EXECUTION_ERROR, message: error instanceof Error ? error.message : String(error) }
   return {
     content: [{ type: "text", text: `${body.code}: ${body.message}\n${stringify(body)}` }],
     structuredContent: { error: body },

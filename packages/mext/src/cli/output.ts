@@ -1,5 +1,5 @@
 import type { ProgressUpdate } from "../command.ts"
-import { CommandError, isMextError, MextBuildError, MextError } from "../errors.ts"
+import { CommandError, errorExtras, isMextError, MextBuildError, MextError } from "../errors.ts"
 import { toKebab } from "./args.ts"
 import { cliPath, table } from "./help.ts"
 
@@ -49,7 +49,7 @@ export function errorJson(error: unknown): Record<string, unknown> {
   if (error instanceof MextError || error instanceof CommandError) return error.toJSON()
   if (error instanceof MextBuildError) return { code: "BUILD_ERROR", message: error.message, issues: error.issues }
   if (error instanceof CliInterrupted) return { code: "INTERRUPTED", message: error.message }
-  return { code: "EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) }
+  return { ...errorExtras(error), code: "EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) }
 }
 
 /** 사람용 오류 텍스트 (끝 줄바꿈 포함) */

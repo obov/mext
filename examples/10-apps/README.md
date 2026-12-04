@@ -31,6 +31,19 @@ HTTP 호스트 (MCPJam · MCP Inspector 웹): `npm run dev` → `http://127.0.0.
 
 "kr 매출 보여줘" → `sales.report` 결과가 표로 그려진다. 행의 `Request refund` = 화면이 `refunds.request` 를 부른다 (pending).
 
+## 개선 보고 · 화면 오류 (specs/feedback.md)
+
+`mext.config.ts` 의 `feedback` = 내장 명령어 `feedback.send` (에이전트가 겪은 문제) · `feedback.view` (화면 전용, 화면 오류).
+`view: {}` = 빌드한 화면 `<head>` 맨 앞에 조기 포착기, 소스맵은 `.mext/ui/<명령어>.html.map` (서버만, 화면에 싣지 않는다).
+화면은 `installFeedback(app)` (`@obov/mext/ui`) 을 `connect()` 뒤 1번 부른다. 오류는 호스트를 거쳐 서버로 가고, 서버가 원본 위치 (`frames`) 로 풀어 sink 에 넘긴다.
+
+```text
+.mext/feedback/view.jsonl     화면 오류 (source view): kind error · rejection · tool (도구 결과의 feedback.ref) · csp
+.mext/feedback/agent.jsonl    에이전트 보고 (source agent). 실패한 도구 결과의 feedback.ref 를 넣으면 서버가 실패 맥락을 붙인다
+```
+
+이미 Sentry 를 쓴다면: 화면에서 `transport: (o) => createTransport(o, viewTransport(app))`, 서버 sink 에 `relay("<DSN envelope URL>", { tags: true })`.
+
 ## 도메인 상태 승인 (specs/apps.md §8)
 
 승인은 호출의 메타데이터 (확인 표시 · 확인 응답) 가 아니라 저장소의 상태다. 호스트가 화면 호출의 `_meta` 를 어떻게 다루든 같다.

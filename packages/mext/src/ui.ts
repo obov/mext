@@ -210,6 +210,8 @@ export interface UiViews {
   html(id: string): Promise<string | undefined>
   /** UI 자원 read 캐시 ttlMs (§4). 없음 = UI_READ_TTL_MS. mext dev = 0 (화면 수정이 바로 보이게) */
   readonly ttlMs?: number
+  /** feedback view (specs/feedback.md §9.2): 포착기를 넣은 화면의 viewHash · index source map. 포착기 없음 = undefined */
+  source?(id: string): Promise<{ viewHash: string; map?: string } | undefined>
 }
 
 /** UI 자원 read 캐시 ttlMs (tools/list 와 같은 값, specs/apps.md §4) */

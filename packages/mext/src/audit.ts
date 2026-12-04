@@ -257,11 +257,11 @@ function defaultOnError(error: unknown): void {
 }
 
 /**
- * 예외 → outcome · error. 거부 = PERMISSION_DENIED · INPUT_DECLINED · APPROVAL_REQUIRED. 그 외 = error:
+ * 예외 → outcome · error. 거부 = PERMISSION_DENIED · INPUT_DECLINED · APPROVAL_REQUIRED · RATE_LIMITED. 그 외 = error:
  * 취소 후 예외 = INTERRUPTED, MextError · CommandError = 그 code, 나머지 = EXECUTION_ERROR (응답과 같은 code · message)
  */
 function failure(error: unknown, aborted: boolean): Pick<AuditEvent, "outcome" | "error"> {
-  if (isMextError(error, "PERMISSION_DENIED") || isMextError(error, "INPUT_DECLINED") || isMextError(error, "APPROVAL_REQUIRED")) {
+  if (isMextError(error, "PERMISSION_DENIED") || isMextError(error, "INPUT_DECLINED") || isMextError(error, "APPROVAL_REQUIRED") || isMextError(error, "RATE_LIMITED")) {
     return { outcome: "denied", error: { code: error.code, message: error.message } }
   }
   if (aborted) return { outcome: "error", error: { code: AUDIT_INTERRUPTED, message: "Cancelled before completion." } }

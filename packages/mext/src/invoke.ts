@@ -4,10 +4,12 @@ import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
 import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
-import { approvalRequired, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
+import { approvalRequired, attachErrorExtras, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
+import { feedbackRuntime, isFeedbackCommand } from "./feedback.ts"
 import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
+import { recordInvocation, traceIdOf } from "./invocation.ts"
 import { hasScope, type Principal } from "./principal.ts"
 import { loadCommand, resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
 import type { SettingsValues } from "./settings.ts"
@@ -115,6 +117,49 @@ export async function invoke(
   rawInput: unknown,
   options: InvokeOptions,
 ): Promise<InvokeResult> {
+  try {
+    return await invokeCommand(registry, id, rawInput, options)
+  } catch (error) {
+    attachFeedbackRef(registry, id, error, options)
+    throw error
+  }
+}
+
+/** 실패 영수증 코드 (specs/feedback.md §4). undefined = 영수증 없음 (사람의 거절 · 취소 · 입력 대기 · 내부 신호) */
+const RECEIPT_CODES: ReadonlySet<string> = new Set(["UNKNOWN_COMMAND", "INVALID_ARGUMENT", "PERMISSION_DENIED", "APPROVAL_REQUIRED", "INPUT_UNAVAILABLE"])
+
+/**
+ * 오류 본문에 feedback: { command, ref } (specs/feedback.md §4). feedback 설정 · hints.errors · 호출자에게 feedback 명령어가 보일 때만.
+ * feedback 명령어 자신의 오류 · INPUT_DECLINED · 취소 · 입력 대기 라운드 = 없음
+ */
+function attachFeedbackRef(registry: Registry, id: string, error: unknown, options: InvokeOptions): void {
+  const runtime = feedbackRuntime(registry)
+  if (!runtime || !runtime.hints.errors) return
+  // anonymous = feedback 명령어를 부를 수 없다 (readOnly 아님, §4 권한) → 영수증 없음
+  if (options.signal?.aborted || options.pendingInput?.() || options.principal.kind === "anonymous") return
+  const code = isCommandError(error) ? error.code : isMextError(error) ? (RECEIPT_CODES.has(error.code) ? error.code : undefined) : "EXECUTION_ERROR"
+  if (code === undefined) return
+  const surface = surfaceOf(options.principal, options.transport ?? "local", options.surface)
+  const view = exposedRegistry(registry, surface)
+  const feedbackEntry = resolveCommand(view, runtime.commandId)
+  if (!feedbackEntry) return
+  const target = resolveCommand(view, id)
+  // feedback 명령어 자신 (send · view) 의 오류 = 영수증 없음
+  if (target !== undefined && (target.id === runtime.commandId || isFeedbackCommand(target.command))) return
+  const traceId = traceIdOf(options.traceContext)
+  const ref = runtime.issue(
+    { command: target?.id ?? id.slice(0, 200), code, at: new Date().toISOString(), surface, ...(traceId !== undefined ? { traceId } : {}) },
+    options.principal.id,
+  )
+  attachErrorExtras(error, { feedback: { command: runtime.commandId, ref } })
+}
+
+async function invokeCommand(
+  registry: Registry,
+  id: string,
+  rawInput: unknown,
+  options: InvokeOptions,
+): Promise<InvokeResult> {
   // expose (§4): 주체의 표면에서 보이는 명령어만. 숨긴 명령어 = UNKNOWN_COMMAND (없는 ID 와 같은 본문)
   const view = exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local", options.surface))
   let entry: RegisteredCommand
@@ -152,6 +197,8 @@ export async function invoke(
     }
     trail?.validated(command, input)
     const ctx = createContext(entry, options)
+    const traceId = traceIdOf(options.traceContext)
+    recordInvocation(ctx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
     ctx.signal.throwIfAborted()
     // 가드 = 로드한 명령어의 authorize (lazy Registry 의 메타데이터 명령어에는 함수가 없다)
     await guard(entry, command, input, ctx, options)
@@ -161,6 +208,7 @@ export async function invoke(
       signal = detached.signal
       handoff!({ command: entry.id, value: undefined, detached: detached.handle })
       const taskCtx = createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress })
+      recordInvocation(taskCtx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
       trail?.task(detached.taskId)
       // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전
       try {

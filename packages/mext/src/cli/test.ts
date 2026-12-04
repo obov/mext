@@ -81,7 +81,7 @@ export interface BaselineResult {
 }
 
 /** 서버가 정한 경계 (거부) = fail 아님 (specs/extensions.md §6) */
-const REJECTIONS = new Set(["UNAUTHENTICATED", "PERMISSION_DENIED", "APPROVAL_REQUIRED", "INPUT_UNAVAILABLE", "INPUT_DECLINED"])
+const REJECTIONS = new Set(["UNAUTHENTICATED", "PERMISSION_DENIED", "APPROVAL_REQUIRED", "INPUT_UNAVAILABLE", "INPUT_DECLINED", "RATE_LIMITED"])
 /** 호스트가 부르는 모양을 서버가 받지 못함 · 실행 실패 = fail. 그 외 선언 오류 (도메인 오류) = warn */
 const FAILURES = new Set(["INVALID_ARGUMENT", "UNKNOWN_COMMAND", "EXECUTION_ERROR", "CLIENT_ERROR", "PROFILE_UNAVAILABLE", "CANCELLED"])
 const AUDIT_WAIT_MS = 2_000

@@ -6,7 +6,7 @@ import type { ManifestRelease } from "./http/meta.ts"
 import type { ToolExposure } from "./mcp/dispatch.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "./registry.ts"
 import type { ManifestPrompt } from "./prompt.ts"
-import type { ManifestResource } from "./resource.ts"
+import { resourceEntries, type ManifestResource } from "./resource.ts"
 import type { RouteAuth, RouteMethod } from "./route.ts"
 import { loadRegistry } from "./scan.ts"
 import type { CommandUi } from "./ui.ts"
@@ -79,6 +79,13 @@ export function describeCommand(entry: RegisteredCommand): ManifestCommand {
   if (c.task !== undefined) out.task = { ttlMs: c.task.ttlMs }
   if (c.deprecated !== undefined) out.deprecated = { ...c.deprecated }
   return out
+}
+
+/** registry 명령어 메타데이터 · 자원 uri · 프롬프트 이름 · 스키마의 manifestHash (빌드 manifest 와 같은 계산) */
+export function registryManifestHash(registry: Registry): string {
+  const resources = registry.resources ? resourceEntries(registry.resources).map((r) => r.uri) : []
+  const prompts = [...(registry.prompts?.values() ?? [])].map((p) => ({ name: p.name, argsSchema: p.argsSchema }))
+  return manifestHash([...registry.commands.values()].map(describeCommand), { resources, prompts })
 }
 
 export function buildManifest(registry: Registry): Manifest {

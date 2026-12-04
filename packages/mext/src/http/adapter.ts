@@ -3,7 +3,7 @@ import type { AuditConfig } from "../audit.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { coerceValue, jsonFieldKind } from "../cli/args.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
-import { isCommandError, isMextError, MextError, unauthenticated, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
+import { errorExtras, isCommandError, isMextError, MextError, unauthenticated, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
 import { exposedRegistry } from "../expose.ts"
 import { reportCommandError, type Instrumentation } from "../instrumentation.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
@@ -397,6 +397,10 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
         const message = `${entry.id} needs approval. Confirm with the person, then send the same request again with the header ${APPROVAL_HEADER}: confirmed.`
         return { status: 428, body: { error: { code: error.code, message, ...details, header: APPROVAL_HEADER } } }
       }
+      if (isMextError(error, "RATE_LIMITED")) {
+        const retryAfter = String(Math.ceil(error.details.retry_after_ms / 1000))
+        return { status: 429, body: { error: error.toJSON() }, headers: { "retry-after": retryAfter } }
+      }
       return { status: MEXT_STATUS[error.code], body: { error: error.toJSON() } }
     }
     if (isCommandError(error)) {
@@ -409,7 +413,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
       }
     }
     if (error instanceof VersionConversionError) await reportCommandError(error, entry.id, invokeOptions, invokeOptions.signal)
-    return { status: 500, body: { error: { code: "EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) } } }
+    return { status: 500, body: { error: { ...errorExtras(error), code: "EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) } } }
   }
 }
 
@@ -429,6 +433,7 @@ const MEXT_STATUS: Record<keyof MextErrorDetails, number> = {
   UNKNOWN_COMMAND: 404,
   INPUT_DECLINED: 409,
   INPUT_UNAVAILABLE: 422,
+  RATE_LIMITED: 429,
 }
 
 /* 경로 */

@@ -26,6 +26,7 @@ import { assertFeatureProject } from "../features.ts"
 import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
 import { sourceUiViews } from "../ui-bundle.ts"
 import { tapAudit } from "./dev-tap.ts"
+import { devFeedback, feedbackViewCapture } from "../feedback.ts"
 
 /** 자식 → 부모 */
 export type DevChildMessage =
@@ -87,7 +88,7 @@ async function main(): Promise<void> {
     },
   })
   const registry = withPrompts(
-    withResources(await loadRegistry(commandsDir, config), await loadResourceSet(resourcesDir)),
+    withResources(await loadRegistry(commandsDir, devFeedback(config, cwd)), await loadResourceSet(resourcesDir)),
     await loadPromptSet(promptsDir),
   )
   const routes = await loadRoutes(routesDir)
@@ -102,6 +103,7 @@ async function main(): Promise<void> {
   const views = await sourceUiViews(registry, {
     ...uiOptions,
     mode: "lazy",
+    capture: feedbackViewCapture(config.feedback),
     importRolldown: () => requireRolldown(cwd, "mext dev"),
     warn: (line) => void process.stderr.write(`mext dev: ${line}\n`),
     onInputs: (files) => void send({ type: "watch", files: [...files] }),

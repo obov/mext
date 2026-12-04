@@ -413,6 +413,38 @@ mext inspect run --ui packages/mext-ui-playwright/src/index.ts inspect/ui/add-to
 
 드라이버 = `UiDriver` (`@obov/mext/inspect`) 를 구현한 모듈. 저장소의 Playwright 드라이버 = [packages/mext-ui-playwright](packages/mext-ui-playwright/src/index.ts) (private, npm 배포 없음): 설치된 Google Chrome 또는 `MEXT_UI_BROWSER` (Chromium 실행 파일) 을 쓰고 브라우저를 내려받지 않는다. `MEXT_UI_HEADED=1` = 창 보이기. 실행 중 페이지는 확인 · 입력 창을 띄우지 않는다 (아니오 · 거절, `confirmed: true` 단계 = 화면발 호출도 확인 표시). 선택자 = CSS 권장 (드라이버를 바꿔도 같게).
 
+## 개선 보고 (`feedback`, 선택)
+
+에이전트가 쓰다 막힌 곳 (실패 · 헷갈리는 설명 · 빠진 기능) 을 개발자가 원하는 곳으로 보낸다. 사양: [specs/feedback.md](specs/feedback.md). 예제: [examples/10-apps](examples/10-apps/README.md).
+
+```ts
+// mext.config.ts
+import { email, githubIssueLink, jsonl, relay, route } from "@obov/mext/feedback"
+
+feedback: {
+  sink: route([
+    { when: (r) => r.report.severity === "blocker", sink: email({ to: "dev@example.com", send: (mail) => resend.emails.send(mail) }) },
+    { when: (r) => r.source === "view", sink: jsonl(".mext/feedback/view.jsonl") },
+    { sink: githubIssueLink({ repo: "acme/shop" }) },   // 초안 링크 (사람이 열어 제출)
+  ]),
+  input: "structured",        // structured (기본) · free · Zod 스키마
+  approval: false,            // true = 보내기 전 사람 확인 (MRTR)
+  view: {},                   // MCP Apps 화면 오류 (아래)
+}
+```
+
+```text
+feedback.send      내장 명령어 (모든 표면, 같은 invoke). 응답 = { status: recorded | duplicate | draft, id?, url?, message? }
+실패 영수증         실행 · 변경 명령어 실패 결과에 feedback.ref (서명, 1시간). 보고에 넣으면 서버가 실패 맥락 (명령어 · 코드 · 시각) 을 붙인다
+힌트               도구 설명 · instructions 에 한 줄 (hints: false = 끔)
+중복 · 제한         dedupe (같은 fingerprint = duplicate + occurrences) · rateLimit (principal 당, 초과 = RATE_LIMITED · HTTP 429)
+mext dev           feedback: true = .mext/dev/feedback.jsonl + stderr 한 줄 (build · start = FEEDBACK_DEV_ONLY)
+내장 sink          email · mailto · githubIssue · githubIssueLink · webhook · jsonl · relay (render = text · markdown · html · short)
+```
+
+MCP Apps 화면 오류: `view: {}` = 빌드한 화면 `<head>` 맨 앞에 조기 포착기, 소스맵은 서버에만 (`.mext/ui/<명령어>.html.map`). 화면에서 `installFeedback(app)` (`@obov/mext/ui`) 을 `connect()` 뒤 1번. 오류 · rejection · 도구 오류 · CSP 위반이 호스트를 거쳐 화면 전용 도구 `feedback.view` 로 가고, 서버가 원본 위치로 푼다. iframe 이라 CSP connectDomains 를 열지 않아도 된다.
+Sentry 등 기존 SDK = 화면 `createTransport(options, viewTransport(app))` + 서버 `relay("<envelope URL>", { tags: true })`.
+
 ## 관측 (instrumentation.ts)
 
 프로젝트 루트 `instrumentation.ts` (선택). `register()` = 프로세스당 1회, 설정 · 명령어 import 전 (dev · start · run · stdio). OpenTelemetry SDK (`@vercel/otel` · `@opentelemetry/sdk-node` NodeSDK) 를 여기서 시작한다. `onCommandError(error, { command, transport, principal })` = 핸들러 예외 보고.
@@ -430,7 +462,7 @@ examples/06-resources      resources · prompts · completion · tools: "command
 examples/07-stateful       state (memoryState) · tasks · subscriptions/listen · URL 모드 ctx.ask · routes
 examples/08-actions        호출자 (ctx.caller) · expose · authorize · 승인 · 감사 · 타입 client · mext inspect 데모 (npm run demo)
 examples/09-http-api       HTTP API: 쿠키 세션 · 버전 2개 · 변환 파일 · OpenAPI · 타입 client HTTP 모드 · @obov/mext/action 웹 앱 한 장
-examples/10-apps           MCP Apps: 화면 명령어 (ui) · 화면 전용 명령어 (authorize) · 도메인 상태 승인 · 공식 Inspector --app-info
+examples/10-apps           MCP Apps: 화면 명령어 (ui) · 화면 전용 명령어 (authorize) · 도메인 상태 승인 · 공식 Inspector --app-info · feedback (화면 오류)
 examples/11-todo-app       MCP Apps 호스트 실측: 할 일 화면 · 화면 전용 명령어 · needsApproval 경로 · 감사 · 요청 기록 프록시
 examples/12-skills-plugin  plugin 전용 (commands/ 없음): Skill 하나를 ChatGPT · Claude plugin 으로 · skills.exclude
 ```

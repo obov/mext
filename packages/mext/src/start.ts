@@ -16,8 +16,10 @@ import type { RouteEntry, RouteModule } from "./route.ts"
 import { uiFromManifest, type UiViews } from "./ui.ts"
 import { mextVersion } from "./version.ts"
 import { metaWarning, serverMeta, type MetaOptions } from "./http/meta.ts"
+import { FEEDBACK_MODULE, feedbackRuntimeFor, linkFeedbackRuntime, withFeedback, type FeedbackRuntime } from "./feedback.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 import { isVersionDefinition, type VersionDefinition, type VersionFileEntry } from "./http/version.ts"
+import { viewHashOf } from "./feedback-view.ts"
 
 /**
  * @obov/mext/start: .mext/ (mext build 산출) 실행 런타임. 소스 스캔 · TypeScript 없음.
@@ -229,7 +231,7 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
       : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
   // mcp.icons = 빌드 때 인라인한 값 (번들 설정의 상대 경로는 .mext/ 에서 읽을 수 없다)
   const config: MextConfig = manifest.mcpIcons !== undefined ? { ...bundled, mcp: { ...bundled.mcp, icons: manifest.mcpIcons } } : bundled
-  const registry = registryFromManifest(manifest, base, options)
+  const registry = registryFromManifest(manifest, base, { ...options, config })
   const apiDocuments = manifest.api ? readOpenApiDocuments(manifest, base) : undefined
   const apiVersionFiles = versionFilesFromManifest(manifest, base, options)
   return {
@@ -297,15 +299,20 @@ export function routesFromManifest(manifest: BuildManifest, dir: string | URL, o
  * manifest → lazy Registry. 명령어 모듈 (manifest.commands[].module) · 자원 모듈 (resources[].module) ·
  * 프롬프트 모듈 (prompts[].module) 은 load() 에서 import
  */
-export function registryFromManifest(manifest: BuildManifest, dir: string | URL, options: LoadBuildOptions = {}): Registry {
+export function registryFromManifest(
+  manifest: BuildManifest,
+  dir: string | URL,
+  options: LoadBuildOptions & { config?: Pick<MextConfig, "feedback" | "mcp" | "cli" | "secret" | "state"> } = {},
+): Registry {
   const base = dirUrl(dir)
   const importModule = options.importModule ?? ((href: string) => import(href))
   const resources = resourcesFromManifest(manifest, base, importModule)
   const prompts = promptsFromManifest(manifest, base, importModule)
+  const feedback = options.config?.feedback
   const registry = createLazyRegistry({
     commands: manifest.commands.map((c) => ({
       id: c.id,
-      command: metadataCommand(c),
+      command: c.module === FEEDBACK_MODULE && feedback && feedback !== true ? linked(metadataCommand(c), feedbackRuntimeFor(feedback, options.config?.secret ?? process.env.MEXT_SECRET)) : metadataCommand(c),
       aliases: c.aliases,
       ...(c.file !== undefined ? { file: c.file } : {}),
       inputSchema: c.inputSchema,
@@ -315,6 +322,12 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
       ...(c.featureMeta !== undefined ? { featureMeta: c.featureMeta } : {}),
       ...(c.icons !== undefined ? { icons: Object.freeze(c.icons) } : {}),
       async load() {
+        // 내장 명령어 (specs/feedback.md): 번들한 config 로 만든다 (모듈 파일 없음)
+        if (c.module === FEEDBACK_MODULE) {
+          const builtin = withFeedback([], options.config ?? {}).commands.find((b) => b.id === c.id)
+          if (!builtin) throw new Error(`${c.id}: built-in feedback command needs mext.config.ts feedback (rebuild with the same config)`)
+          return builtin.command
+        }
         const href = new URL(c.module, base).href
         const mod = (await importModule(href)) as { default?: unknown } | undefined
         if (!isCommand(mod?.default)) throw new Error(`${c.module}: default export is not a defineCommand result (command ${c.id})`)
@@ -330,11 +343,18 @@ export function registryFromManifest(manifest: BuildManifest, dir: string | URL,
   return { ...registry, ...(resources ? { resources } : {}), ...(prompts ? { prompts } : {}), ...(views ? { views } : {}) }
 }
 
+/** 메타데이터 명령어에 feedback 영수증 · 힌트 연결 (specs/feedback.md §4) */
+function linked(command: Command, runtime: FeedbackRuntime): Command {
+  linkFeedbackRuntime(command, runtime)
+  return command
+}
+
 /** manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). 번들하지 않는다 (specs/apps.md §9) */
 function viewsFromManifest(manifest: BuildManifest, base: URL): UiViews | undefined {
   const files = new Map(manifest.commands.flatMap((c) => (c.ui?.file !== undefined ? [[c.id, c.ui.file] as const] : [])))
   if (files.size === 0) return undefined
   const cache = new Map<string, string>()
+  const maps = new Map<string, string>()
   return {
     async html(id) {
       const file = files.get(id)
@@ -342,6 +362,16 @@ function viewsFromManifest(manifest: BuildManifest, base: URL): UiViews | undefi
       let html = cache.get(id)
       if (html === undefined) cache.set(id, (html = await readFile(new URL(file, base), "utf8")))
       return html
+    },
+    // feedback view (specs/feedback.md §9.2): 포착기의 viewHash + .html.map (없음 = 해석 없음)
+    async source(id) {
+      const file = files.get(id)
+      if (file === undefined) return undefined
+      const viewHash = viewHashOf(await this.html(id) ?? "")
+      if (viewHash === undefined) return undefined
+      let map = maps.get(id)
+      if (map === undefined) maps.set(id, (map = await readFile(new URL(`${file}.map`, base), "utf8").catch(() => "")))
+      return { viewHash, ...(map !== "" ? { map } : {}) }
     },
   }
 }

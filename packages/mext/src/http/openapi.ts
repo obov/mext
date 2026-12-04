@@ -138,6 +138,7 @@ const MEXT_CODES: Readonly<Record<number, readonly string[]>> = {
   413: ["REQUEST_REJECTED"],
   415: ["REQUEST_REJECTED"],
   428: ["APPROVAL_REQUIRED"],
+  429: ["RATE_LIMITED"],
   500: ["EXECUTION_ERROR"],
 }
 

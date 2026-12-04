@@ -19,6 +19,7 @@ import { collectResources, collectResourceSet, describeResource, resourceEntries
 import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands } from "./scan.ts"
+import { FEEDBACK_MODULE, feedbackViewCapture, isFeedbackEntry, withFeedback } from "./feedback.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
 import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
 import { entrypointLabelWarnings } from "./entrypoint-labels.ts"
@@ -162,7 +163,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   assertBundle(options.target, options.bundle, options.archive)
   if (options.target !== undefined) assertTarget(options.target, config.plugin, { all: true })
   const commandsDir = resolveCommandsDir(cwd, config)
-  const scanned = await collectCommands(commandsDir)
+  const collected = await collectCommands(commandsDir)
+  // 내장 명령어 (specs/feedback.md). 모듈 파일 없음 → manifest module = FEEDBACK_MODULE (mext start 가 config 로 만든다)
+  const builtin = withFeedback(collected.commands, config)
+  const scanned = { ...collected, commands: builtin.commands, namespaces: [...collected.namespaces, ...builtin.namespaces], issues: [...collected.issues, ...builtin.issues] }
   const { registry, issues: registryIssues } = collectRegistry({ ...scanned, root: commandsDir, ...(config.features ? { features: config.features } : {}) })
   const routesDir = resolveRoutesDir(cwd, config)
   const routes = await collectRoutes(routesDir)
@@ -185,7 +189,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     resourceUris: resourceEntries(resources).map((r) => r.uri),
   }
   // 화면 번들 (specs/apps.md §9): 검사 단계에서. 번들 실패 = INVALID_UI (다른 issue 와 함께 한 번에)
-  const views = await bundleUiViews(registry, { ...uiOptions, rolldown })
+  const views = await bundleUiViews(registry, { ...uiOptions, rolldown, capture: feedbackViewCapture(config.feedback) })
   // plugin 묶음 (specs/extensions.md §5): 메모리에서 만들고 검사 (INVALID_PLUGIN · INVALID_SKILL 도 한 번에)
   const targets =
     options.target !== undefined
@@ -217,6 +221,10 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const input: Record<string, string> = {}
   const moduleOf = new Map<string, string>()
   for (const entry of registry.commands.values()) {
+    if (isFeedbackEntry(entry)) {
+      moduleOf.set(entry.id, FEEDBACK_MODULE)
+      continue
+    }
     const file = entry.file!
     const name = `commands/${file.replace(/\.ts$/, "")}`
     input[name] = join(commandsDir, file)
@@ -401,7 +409,12 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     "handler.js": HANDLER_JS,
   }
   // 화면 (specs/apps.md §9): .mext/ui/<명령어 경로>.html. mext start 가 manifest ui.file 로 읽는다
-  for (const [id, bundle] of views.bundles) generated[uiViewFile(registry.commands.get(id)!.file!)] = bundle.html
+  // feedback view (specs/feedback.md §9.2): 소스맵 = .html.map (화면 HTML 에 sourceMappingURL 없음, 서버만 읽는다)
+  for (const [id, bundle] of views.bundles) {
+    const file = uiViewFile(registry.commands.get(id)!.file!)
+    generated[file] = bundle.html
+    if (bundle.map !== undefined) generated[`${file}.map`] = `${bundle.map}\n`
+  }
   // OpenAPI (specs/http.md §5): 활성 버전마다 .mext/openapi/<ver>.json. mext start 가 그대로 제공
   if (api) {
     for (const doc of openApiDocuments(registry, api, http.table!, openApiContext(cwd, config, api)).values()) {

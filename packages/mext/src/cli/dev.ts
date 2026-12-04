@@ -34,6 +34,7 @@ import type { DevChildMessage, DevParentMessage } from "./dev-server.ts"
 import { table } from "./help.ts"
 import type { CliIo, CliWriter } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
+import { devFeedback, feedbackViewCapture } from "../feedback.ts"
 
 export const DEV_PROG = "mext dev"
 
@@ -112,7 +113,7 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
     const config = await loadConfig(io.cwd)
     if (isPluginOnlyProject(io.cwd, config)) throw new Error(PLUGIN_ONLY_MESSAGE)
     const registry = withPrompts(
-      withResources(await loadRegistry(resolveCommandsDir(io.cwd, config), config), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
+      withResources(await loadRegistry(resolveCommandsDir(io.cwd, config), devFeedback(config, io.cwd)), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
     // MCP Apps 화면 검사 (specs/apps.md §3 ~ §5). 빌드 오류와 같은 issue = 로드 오류
@@ -123,6 +124,7 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
     const views = await sourceUiViews(registry, {
       ...uiOptions,
       mode: prog === DEV_PROG ? "lazy" : "eager",
+      capture: feedbackViewCapture(config.feedback),
       importRolldown: () => requireRolldown(io.cwd, prog),
       warn: (line) => void io.stderr.write(`${prog}: ${line}\n`),
     })

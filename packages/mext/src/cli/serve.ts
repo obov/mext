@@ -36,6 +36,7 @@ import { sourceStdio } from "./dev.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, exitCodeOf, formatError } from "./output.ts"
+import { feedbackViewCapture } from "../feedback.ts"
 
 export const SERVE_PROG = "mext serve"
 
@@ -85,6 +86,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
     const views = await sourceUiViews(registry, {
       ...uiOptions,
       mode: "eager",
+      capture: feedbackViewCapture(config.feedback),
       importRolldown: () => requireRolldown(io.cwd, SERVE_PROG),
       warn: (line) => void io.stderr.write(`warning: ${line}\n`),
     })

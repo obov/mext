@@ -12,6 +12,7 @@ export type BuildIssueCode =
   | "SCHEMA_UNREPRESENTABLE"
   | "CLI_UNCONVERTIBLE"
   | "BUNDLE_FAILED"
+  | "FEEDBACK_DEV_ONLY"
   | "INVALID_CONFIG"
   | "INVALID_RESOURCE"
   | "INVALID_PROMPT"
@@ -27,6 +28,7 @@ export type BuildIssueCode =
   | "INVALID_ICON"
   | "INVALID_SKILL"
   | "INVALID_PLUGIN"
+  | "FEEDBACK_CONFLICT"
 
 export interface BuildIssue {
   code: BuildIssueCode
@@ -58,6 +60,7 @@ export type MextErrorCode =
   | "INPUT_UNAVAILABLE"
   | "INPUT_DECLINED"
   | "APPROVAL_REQUIRED"
+  | "RATE_LIMITED"
 
 export interface ArgumentIssue {
   /** 점 구분 경로. "" = 입력 전체 */
@@ -117,11 +120,32 @@ export interface MextErrorDetails {
     /** url 요청 (ctx.ask kind url) 의 URL. 사용자가 직접 열고 다시 실행 */
     url?: string
   }
+  /** 호출 수 제한 초과 (feedback rateLimit, specs/feedback.md §7). retry_after_ms 뒤 다시 */
+  RATE_LIMITED: {
+    command: string
+    retry_after_ms: number
+  }
   /** ctx.ask 거절 · 취소. confirm = requiresConfirmation 확인 거절 (실행 안 함), input = 입력 요청 거절 */
   INPUT_DECLINED: {
     command: string
     kind: "confirm" | "input"
   }
+}
+
+/**
+ * 오류 응답 본문에 mext 가 더하는 키 (feedback 실패 영수증, specs/feedback.md §4). 오류 객체별.
+ * MextError · CommandError toJSON 과 어댑터의 EXECUTION_ERROR 본문 (errorExtras) 이 싣는다. details 의 같은 키보다 우선
+ */
+const extras = new WeakMap<object, Record<string, unknown>>()
+
+export function attachErrorExtras(error: unknown, values: Record<string, unknown>): void {
+  if (typeof error !== "object" || error === null) return
+  extras.set(error, { ...extras.get(error), ...values })
+}
+
+/** 본문에 더할 키. 없음 = {} */
+export function errorExtras(error: unknown): Record<string, unknown> {
+  return (typeof error === "object" && error !== null && extras.get(error)) || {}
 }
 
 /** 구조화 오류. 어댑터는 code 로 분기하고 toJSON() 을 응답 본문으로 쓴다 */
@@ -137,7 +161,7 @@ export class MextError<C extends MextErrorCode = MextErrorCode> extends Error {
   }
 
   toJSON(): { code: C; message: string } & MextErrorDetails[C] {
-    return { code: this.code, message: this.message, ...this.details }
+    return { code: this.code, message: this.message, ...this.details, ...errorExtras(this) }
   }
 }
 
@@ -187,6 +211,7 @@ export const RESERVED_ERROR_CODES: readonly string[] = [
   "INPUT_UNAVAILABLE",
   "INPUT_DECLINED",
   "APPROVAL_REQUIRED",
+  "RATE_LIMITED",
   "EXECUTION_ERROR",
   "EXECUTION_FAILED",
   "INTERRUPTED",
@@ -222,7 +247,7 @@ export class CommandError extends Error {
   }
 
   toJSON(): { code: string; message: string } & Record<string, unknown> {
-    return { ...this.details, code: this.code, message: this.message }
+    return { ...this.details, ...errorExtras(this), code: this.code, message: this.message }
   }
 }
 

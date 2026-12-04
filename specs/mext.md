@@ -227,7 +227,7 @@ throw new CommandError("SUBMIT_REJECTED", "2 tasks failed validation", { reasons
 ```text
 응답 본문      { code, message, ...details }. MextError toJSON 과 같은 모양. details 의 code · message 키는 무시
 code           대문자 스네이크 (^[A-Z][A-Z0-9_]*$). mext 예약 code = 생성 시 TypeError
-               예약 = 위 5개 · INPUT_UNAVAILABLE · INPUT_DECLINED · EXECUTION_ERROR · EXECUTION_FAILED · INTERRUPTED · BUILD_ERROR · REMOTE_ERROR
+               예약 = 위 5개 · INPUT_UNAVAILABLE · INPUT_DECLINED · RATE_LIMITED (specs/feedback.md §7) · EXECUTION_ERROR · EXECUTION_FAILED · INTERRUPTED · BUILD_ERROR · REMOTE_ERROR
 details        선택. JSON 직렬화 가능한 객체
 전달           MCP = isError + structuredContent.error (HTTP · stdio). CLI --json = 같은 본문. 고객 CLI · mext run --url = 서버 본문 그대로
 CLI            사람용 = "error: <message>", exit code 1. cli.errors 입력 = code · message · details 그대로

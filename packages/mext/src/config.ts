@@ -3,6 +3,7 @@ import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
+import { feedbackCommandId, feedbackConfigProblem, feedbackHint, feedbackSettings, type FeedbackConfig } from "./feedback.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import { featureCatalog } from "./catalog.ts"
 import { serverFeatures, type Feature } from "./features.ts"
@@ -90,6 +91,11 @@ export interface MextConfig {
    * mext 는 저장소에 의존하지 않는다: 저장 · 조회는 sink 가 한다
    */
   audit?: AuditConfig
+  /**
+   * 에이전트 개선 요청 (specs/feedback.md). 있으면 내장 명령어 <namespace>.send (기본 feedback.send) 를 만든다.
+   * sink = 보고 1건 전달 (메일 · issue · DB · 전화 …). 없으면 기능 없음 (지금과 같은 동작)
+   */
+  feedback?: FeedbackConfig | true
   /**
    * 승인의 표면별 확인 방식 (§4 승인). 없으면 모든 표면 ask (ctx.ask 확인 = requiresConfirmation 의 기존 동작).
    * surfaces: { web: "client" } = web 표면은 클라이언트가 확인받고 요청에 확인 표시를 싣는다
@@ -205,7 +211,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "approval", "types", "api", "meta", "plugin", "features", "skills"]
+const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "feedback", "approval", "types", "api", "meta", "plugin", "features", "skills"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -293,6 +299,14 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
   return value
 }
 
+/** instructions + feedback 안내 1줄 (specs/feedback.md §4 hints.instructions). 둘 다 없음 = {} */
+function withFeedbackInstructions(instructions: string | undefined, value: FeedbackConfig | true | undefined): { instructions?: string } {
+  const feedback = value === undefined ? undefined : feedbackSettings(value)
+  const hint = feedback !== undefined && feedback.hints?.instructions !== false ? feedbackHint(feedbackCommandId(feedback)) : undefined
+  if (hint === undefined) return instructions !== undefined ? { instructions } : {}
+  return { instructions: instructions !== undefined && instructions !== "" ? `${instructions}\n\n${hint}` : hint }
+}
+
 /** 서버 선언 (모든 transport): config.mcp 의 name · instructions · capabilities + secret (requestStateKey) + state + audit. onConnect 는 stdio 만 따로 */
 export function mcpDeclarations(
   config: MextConfig,
@@ -314,7 +328,7 @@ export function mcpDeclarations(
   return {
     ...(extensions !== undefined ? { extensions } : {}),
     ...(mcp?.name !== undefined ? { name: mcp.name } : {}),
-    ...(mcp?.instructions !== undefined ? { instructions: mcp.instructions } : {}),
+    ...withFeedbackInstructions(mcp?.instructions, config.feedback),
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
     ...(mcp?.icons !== undefined ? { icons: mcp.icons } : {}),
     ...(secret !== undefined ? { requestStateKey: secret } : {}),
@@ -494,6 +508,13 @@ function validateConfig(value: unknown): MextConfig {
   if (c.audit !== undefined) {
     const problem = auditConfigProblem(c.audit)
     if (problem !== undefined) fail(problem)
+  }
+  if (c.feedback !== undefined) {
+    const problem = feedbackConfigProblem(c.feedback)
+    if (problem !== undefined) fail(problem)
+    if (typeof c.feedback === "object" && c.feedback !== null && (c.feedback as FeedbackConfig).dedupe !== undefined && c.state === undefined) {
+      fail("feedback.dedupe needs state (a shared store, e.g. memoryState() for a single instance)")
+    }
   }
   if (c.approval !== undefined) {
     const problem = approvalConfigProblem(c.approval)

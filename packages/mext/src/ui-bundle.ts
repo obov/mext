@@ -4,7 +4,8 @@ import { stripVTControlCharacters } from "node:util"
 import type { RolldownModule } from "./build.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import type { Registry } from "./registry.ts"
-import { resolveUiEntry, uiCommands, uiProjectIssues, type UiCsp, type UiProjectOptions, type UiViews } from "./ui.ts"
+import { captureView, type InlineScriptMap, type RawSourceMap, type ViewCapture } from "./feedback-view.ts"
+import { resolveUiEntry, uiCommands, uiProjectIssues, uiUri, type UiCsp, type UiProjectOptions, type UiViews } from "./ui.ts"
 
 /**
  * MCP Apps 화면 번들 (specs/apps.md §9). entry HTML 의 로컬 module script · stylesheet · 이미지를 단일 HTML 로 인라인한다.
@@ -20,6 +21,12 @@ export interface UiBundle {
   inputs: string[]
   /** 그대로 둔 외부 URL (문서 순서, 중복 없음). csp 검사 (uiExternalWarnings) 입력 */
   externals: string[]
+  /** sourcemap 번들만: 인라인 스크립트별 위치 · 소스맵 (feedback view, specs/feedback.md §9.2) */
+  scripts?: InlineScriptMap[]
+  /** 포착기를 넣은 화면만: 화면 번들 해시 */
+  viewHash?: string
+  /** 포착기를 넣은 화면만: index source map (.mext/ui/<경로>.html.map) */
+  map?: string
 }
 
 /** 번들 실패 (entry 파싱 · 로컬 파일 없음 · 인라인할 수 없는 파일 · rolldown 오류). 호출자가 INVALID_UI 로 바꾼다 */
@@ -84,17 +91,18 @@ interface Context {
   rolldown: RolldownModule
   inputs: Set<string>
   externals: Set<string>
+  sourcemap: boolean
 }
 
 /** entry HTML (절대 경로) → 단일 파일 HTML */
-export async function bundleUi(options: { entry: string; cwd: string; rolldown: RolldownModule }): Promise<UiBundle> {
+export async function bundleUi(options: { entry: string; cwd: string; rolldown: RolldownModule; sourcemap?: boolean }): Promise<UiBundle> {
   // 실제 경로 기준 (rolldown 모듈 ID = symlink 해석 경로. 메시지 · 감시 경로를 그와 맞춘다)
   const cwd = realpathSync(resolve(options.cwd))
   const entry = realpathSync(options.entry)
-  const ctx: Context = { cwd, rolldown: options.rolldown, inputs: new Set([entry]), externals: new Set() }
+  const ctx: Context = { cwd, rolldown: options.rolldown, inputs: new Set([entry]), externals: new Set(), sourcemap: options.sourcemap === true }
   const html = readText(entry, entry, ctx)
   const base = dirname(entry)
-  const edits: { start: number; end: number; text: string }[] = []
+  const edits: { start: number; end: number; text: string; map?: { at: number; map: RawSourceMap } }[] = []
   for (const tag of scanTags(html, shown(entry, cwd))) {
     const attr = (name: string): string | undefined => tag.attrs.find((a) => a.name === name)?.value
     if (tag.name === "script") {
@@ -106,10 +114,16 @@ export async function bundleUi(options: { entry: string; cwd: string; rolldown: 
       }
       if (!isLocal(src)) continue
       if (attr("type") !== "module") throw new UiBundleError(`<script src="${src}"> must be type="module" (local scripts are bundled as ES modules)`)
-      const { code, css } = await bundleScript(localPath(src, base, cwd, entry), ctx)
+      const { code, css, map } = await bundleScript(localPath(src, base, cwd, entry), ctx)
       const attrs = serializeAttrs(tag.attrs.filter((a) => a.name !== "src" && a.name !== "type"))
       const style = css === "" ? "" : `<style>${escapeStyle(css)}</style>`
-      edits.push({ start: tag.start, end: tag.content?.close ?? tag.end, text: `${style}<script type="module"${attrs}>${escapeScript(code)}</script>` })
+      const open = `${style}<script type="module"${attrs}>`
+      edits.push({
+        start: tag.start,
+        end: tag.content?.close ?? tag.end,
+        text: `${open}${escapeScript(code)}</script>`,
+        ...(map !== undefined ? { map: { at: open.length, map } } : {}),
+      })
     } else if (tag.name === "link") {
       const href = attr("href")
       const rel = (attr("rel") ?? "").toLowerCase().split(/\s+/)
@@ -140,12 +154,15 @@ export async function bundleUi(options: { entry: string; cwd: string; rolldown: 
   }
   let out = ""
   let at = 0
+  const scripts: InlineScriptMap[] = []
   for (const edit of edits.sort((a, b) => a.start - b.start)) {
-    out += html.slice(at, edit.start) + edit.text
+    out += html.slice(at, edit.start)
+    if (edit.map) scripts.push({ start: out.length + edit.map.at, map: edit.map.map })
+    out += edit.text
     at = edit.end
   }
   out += html.slice(at)
-  return { html: out, inputs: [...ctx.inputs].sort(), externals: [...ctx.externals] }
+  return { html: out, inputs: [...ctx.inputs].sort(), externals: [...ctx.externals], ...(ctx.sourcemap ? { scripts } : {}) }
 }
 
 /** 외부 URL 중 csp[key] (기본 resourceDomains) 밖 origin. origin 당 1줄 (호스트가 막는다, specs/apps.md §9) */
@@ -215,7 +232,7 @@ export interface UiViewSet {
  * entry 가 있는 ui 명령어 전부 번들 (ID 순). 같은 entry 는 1번 (D3). 프로젝트 검사 (uiProjectIssues) 에 걸린 명령어는 건너뛴다
  * (그 issue 는 검사가 보고). 던지지 않는다
  */
-export async function bundleUiViews(registry: Registry, options: UiProjectOptions & { rolldown: RolldownModule }): Promise<UiViewSet> {
+export async function bundleUiViews(registry: Registry, options: UiProjectOptions & { rolldown: RolldownModule; capture?: ViewCapture | undefined }): Promise<UiViewSet> {
   const skip = new Set(uiProjectIssues(registry, options).map((i) => i.id))
   const cache = new Map<string, Promise<UiBundle>>()
   const result: UiViewSet = { bundles: new Map(), issues: [], warnings: [] }
@@ -224,10 +241,10 @@ export async function bundleUiViews(registry: Registry, options: UiProjectOption
     if (entry === undefined || c.file === undefined || skip.has(c.id)) continue
     const abs = resolveUiEntry(options.commandsDir, c.file, entry)
     let pending = cache.get(abs)
-    if (!pending) cache.set(abs, (pending = bundleUi({ entry: abs, cwd: options.cwd, rolldown: options.rolldown })))
+    if (!pending) cache.set(abs, (pending = bundleUi({ entry: abs, cwd: options.cwd, rolldown: options.rolldown, sourcemap: options.capture !== undefined })))
     try {
       const bundle = await pending
-      result.bundles.set(c.id, bundle)
+      result.bundles.set(c.id, captured(bundle, uiUri(options.serverName, c.id), options.capture))
       result.warnings.push(...uiExternalWarnings(bundle.externals, c.ui!.csp).map((w) => `${c.id}: ${w}`))
     } catch (error) {
       result.issues.push({ code: "INVALID_UI", message: `ui.entry ${entry}: ${messageOf(error)}`, id: c.id, file: c.file })
@@ -242,6 +259,8 @@ export function hasUiViews(registry: Registry): boolean {
 }
 
 export interface SourceUiViewsOptions extends UiProjectOptions {
+  /** feedback view (specs/feedback.md §9): 포착기 주입 · 소스맵 */
+  capture?: ViewCapture | undefined
   /** eager = 시작 시 전부 번들, 실패 = MextBuildError (mext serve). lazy = 첫 html() 에서 번들 · 보관 (mext dev) */
   mode: "eager" | "lazy"
   /** rolldown 로더. 없음 = 설치 안내 오류 (RolldownUnavailableError) */
@@ -268,48 +287,67 @@ export async function sourceUiViews(registry: Registry, options: SourceUiViewsOp
   const done = new Map<string, UiBundle>()
   const pending = new Map<string, Promise<UiBundle>>()
   const warned = new Set<string>()
+  /** 명령어별 포착기 화면 (번들 객체가 바뀌면 다시) */
+  const views = new Map<string, { from: UiBundle; view: UiBundle }>()
+  const view = async (id: string): Promise<UiBundle | undefined> => {
+    const c = registry.commands.get(id)
+    const entry = c?.ui?.entry
+    if (c === undefined || entry === undefined || c.file === undefined) return undefined
+    const abs = resolveUiEntry(options.commandsDir, c.file, entry)
+    let bundle = done.get(abs)
+    if (!bundle) {
+      let p = pending.get(abs)
+      if (!p) {
+        p = bundleUi({ entry: abs, cwd: options.cwd, rolldown, sourcemap: options.capture !== undefined })
+        pending.set(abs, p)
+        p.then(
+          (b) => {
+            done.set(abs, b)
+            options.onInputs?.(b.inputs)
+          },
+          () => {},
+        ).finally(() => pending.delete(abs))
+      }
+      try {
+        bundle = await p
+      } catch (error) {
+        const message = `${id}: ui.entry ${entry}: ${messageOf(error)}`
+        options.warn(message)
+        throw new UiBundleError(message, { cause: error })
+      }
+    }
+    if (!warned.has(id)) {
+      warned.add(id)
+      for (const w of uiExternalWarnings(bundle.externals, c.ui!.csp)) options.warn(`${id}: ${w}`)
+    }
+    const cached = views.get(id)
+    if (cached?.from === bundle) return cached.view
+    const out = captured(bundle, uiUri(options.serverName, id), options.capture)
+    views.set(id, { from: bundle, view: out })
+    return out
+  }
   return {
     // 화면 수정이 바로 보이게 (specs/apps.md §4)
     ttlMs: 0,
-    async html(id) {
-      const c = registry.commands.get(id)
-      const entry = c?.ui?.entry
-      if (c === undefined || entry === undefined || c.file === undefined) return undefined
-      const abs = resolveUiEntry(options.commandsDir, c.file, entry)
-      let bundle = done.get(abs)
-      if (!bundle) {
-        let p = pending.get(abs)
-        if (!p) {
-          p = bundleUi({ entry: abs, cwd: options.cwd, rolldown })
-          pending.set(abs, p)
-          p.then(
-            (b) => {
-              done.set(abs, b)
-              options.onInputs?.(b.inputs)
-            },
-            () => {},
-          ).finally(() => pending.delete(abs))
-        }
-        try {
-          bundle = await p
-        } catch (error) {
-          const message = `${id}: ui.entry ${entry}: ${messageOf(error)}`
-          options.warn(message)
-          throw new UiBundleError(message, { cause: error })
-        }
-      }
-      if (!warned.has(id)) {
-        warned.add(id)
-        for (const w of uiExternalWarnings(bundle.externals, c.ui!.csp)) options.warn(`${id}: ${w}`)
-      }
-      return bundle.html
-    },
+    html: async (id) => (await view(id))?.html,
+    source: async (id) => sourceOf(await view(id)),
   }
 }
 
 /** 번들 결과 Map 의 화면 공급 (mext serve) */
 export function memoryUiViews(bundles: ReadonlyMap<string, UiBundle>): UiViews {
-  return { html: async (id) => bundles.get(id)?.html }
+  return { html: async (id) => bundles.get(id)?.html, source: async (id) => sourceOf(bundles.get(id)) }
+}
+
+/** 포착기 주입 (capture 있을 때). 같은 entry 를 쓰는 명령어도 resourceUri 가 달라 명령어마다 만든다 */
+function captured(bundle: UiBundle, uri: string, capture: ViewCapture | undefined): UiBundle {
+  if (capture === undefined) return bundle
+  const view = captureView(bundle.html, bundle.scripts ?? [], uri, capture)
+  return { ...bundle, html: view.html, viewHash: view.viewHash, ...(view.map !== undefined ? { map: view.map } : {}) }
+}
+
+function sourceOf(bundle: UiBundle | undefined): { viewHash: string; map?: string } | undefined {
+  return bundle?.viewHash === undefined ? undefined : { viewHash: bundle.viewHash, ...(bundle.map !== undefined ? { map: bundle.map } : {}) }
 }
 
 /* ---------------------------------------------------------------- HTML */
@@ -402,7 +440,7 @@ function escapeStyle(css: string): string {
 
 /* ---------------------------------------------------------------- 스크립트 · CSS */
 
-async function bundleScript(file: string, ctx: Context): Promise<{ code: string; css: string }> {
+async function bundleScript(file: string, ctx: Context): Promise<{ code: string; css: string; map?: RawSourceMap }> {
   let output: Awaited<ReturnType<RolldownModule["build"]>>["output"]
   /** 해석 못 한 import (rolldown 은 외부로 남긴다. 브라우저에서 깨지므로 오류) */
   const unresolved: string[] = []
@@ -431,7 +469,14 @@ async function bundleScript(file: string, ctx: Context): Promise<{ code: string;
       ],
       // 모듈 경로 주석 없음 (결정적 출력, §9)
       experimental: { attachDebugInfo: "none" },
-      output: { format: "esm", codeSplitting: false, sourcemap: false, comments: { legal: true, annotation: false, jsdoc: false } },
+      // sourcemap = feedback view 설정 시만 (hidden: 코드 바이트 같음, sourceMappingURL 없음). sources = 프로젝트 기준 (dir = cwd)
+      output: {
+        format: "esm",
+        codeSplitting: false,
+        sourcemap: ctx.sourcemap ? "hidden" : false,
+        ...(ctx.sourcemap ? { dir: ctx.cwd, sourcemapExcludeSources: true } : {}),
+        comments: { legal: true, annotation: false, jsdoc: false },
+      },
     }))
   } catch (error) {
     // rolldown 오류 문구의 터미널 색 코드 제거
@@ -440,7 +485,8 @@ async function bundleScript(file: string, ctx: Context): Promise<{ code: string;
   }
   if (unresolved.length > 0) throw new UiBundleError(`cannot bundle ${shown(file, ctx.cwd)}: ${unresolved.join("; ")} (install the package in the project)`)
   const chunks = output.filter((o) => o.type === "chunk")
-  if (chunks.length !== 1 || output.length !== 1) {
+  const extra = output.filter((o) => o.type !== "chunk" && !(ctx.sourcemap && o.fileName.endsWith(".map")))
+  if (chunks.length !== 1 || extra.length > 0) {
     throw new UiBundleError(`${shown(file, ctx.cwd)} emits extra files (${output.map((o) => o.fileName).join(", ")}); a view must bundle into one script`)
   }
   const chunk = chunks[0]!
@@ -453,7 +499,12 @@ async function bundleScript(file: string, ctx: Context): Promise<{ code: string;
     const text = inlineCss(readText(path, file, ctx), path, ctx, new Set([path]))
     css += css === "" || css.endsWith("\n") ? text : `\n${text}`
   }
-  return { code: chunk.code ?? "", css }
+  const raw = (chunk as { map?: { sources?: unknown; names?: unknown; mappings?: unknown } | null }).map
+  const map =
+    ctx.sourcemap && raw && Array.isArray(raw.sources) && typeof raw.mappings === "string"
+      ? { version: 3, sources: (raw.sources as string[]).map((s) => s.replaceAll("\\", "/")), names: Array.isArray(raw.names) ? (raw.names as string[]) : [], mappings: raw.mappings }
+      : undefined
+  return { code: chunk.code ?? "", css, ...(map ? { map } : {}) }
 }
 
 /** url(...) · @import (url 또는 문자열) */
