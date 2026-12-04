@@ -15,7 +15,7 @@ MCP 사양      2026-07-28 에 해당 기능 없음. logging = 서버 → 클라
 현장 교훈     ① 도구 설명이 모델에 닿아야 쓴다. 지연 로딩 · 목록 안에 묻힌 도구 = 0건
               ② 사람이 있는 세션에서는 사람에게 말한다 → 무인 실행에서 가장 효과
               ③ 서버가 중복을 합친다 · 받은 내용은 데이터 (지시 아님) · 비밀 금지 · 읽는 담당자 필요
-결정          mext = 서버 도구 방식 (명령어). 표준이 생기면 §9 로 연결
+결정          mext = 서버 도구 방식 (명령어). 표준이 생기면 §10 으로 연결. 화면 (MCP Apps) 오류 = §9
 ```
 
 ## 1. 설정
@@ -112,6 +112,7 @@ help          help 목록 · tools/list · manifest 에 일반 명령어로 나�
 interface FeedbackReport {
   id: string                       // mext 가 만든 ID (ULID)
   at: string                       // ISO 8601
+  source: "agent" | "view"          // agent = feedback.send, view = 화면 오류 (§9)
   fingerprint: string              // structured = category + command + failure.code 해시, free · zod = command + failure.code (§7 중복)
   report: Record<string, unknown>  // 검증된 에이전트 입력 (ref 제외). 모양 = 입력 형식 (§2)
   context: {
@@ -124,6 +125,7 @@ interface FeedbackReport {
     traceId?: string
     command?: { id: string; known: boolean; readOnly?: boolean; hidden?: boolean }
     failure?: { command: string; code: string; at: string; traceId?: string; surface: string }   // 검증된 영수증 (§4)
+    view?: { resourceUri: string; viewHash: string; host?: { name: string; version: string } }   // source view (§9). 화면 자가 신고
   }
 }
 ```
@@ -285,7 +287,70 @@ dev            feedback: true = .mext/dev/feedback.jsonl + stderr 1줄 "feedback
                mext inspector 표시 = 미결
 ```
 
-## 9. 남은 단계 · 표준 연결
+## 9. 화면 (MCP Apps) 오류
+
+ui 명령어 (specs/apps.md) 의 화면은 호스트 iframe 안에서 돈다. 화면 안 오류는 모델도 서버도 보지 못한다.
+화면 ↔ 호스트 대화에 서버는 참여하지 않는다 (apps.md §2). 그래서 §2 ~ §4 (에이전트가 보고) 만으로는 빠진다.
+
+```text
+종류                           보는 곳        서버가 아나   처리
+화면발 tools/call 실패          화면 (isError)  예 (invoke)   영수증 (§4) 이 이미 오류 본문에 있다 → 화면 런타임이 그대로 전달
+화면 JS 예외                    화면           아니오        error · unhandledrejection 포착
+결과 모양 불일치                화면           아니오        화면 코드가 reportViewError 로 보고 (또는 예외로 포착)
+CSP 위반                        화면           아니오        securitypolicyviolation 포착 (차단된 origin · 지시어만)
+호스트 거부                     화면           아니오        callServerTool 의 JSON-RPC 오류 (visibility 거부 · 미지원 메서드)
+사람이 겪는 불편                사람           아니오        화면의 신고 버튼 → reportProblem (kind user)
+화면이 아예 안 뜸               아무도         아니오        잡지 못한다 (초기화 전 크래시 · 호스트 렌더 거부). 한계. 사전 검증 = mext inspect 시나리오 (apps.md §10.9)
+```
+
+에이전트 보고와 성격이 다르다. 화면 오류 = 기계 보고 (Sentry 같은 오류 수집), 에이전트 보고 = 판단이 담긴 개선 요청. 같은 sink · route 로 받고 source 로 나눈다.
+
+설정
+
+```ts
+feedback: {
+  sink,
+  view: {                           // 선택. 없음 = 화면 오류 수집 없음 (번들 바이트 불변)
+    capture: ["error", "rejection", "tool", "csp"],   // 기본 전부
+    stack: true,                    // false = stack 을 싣지 않는다
+    notifyModel: false,             // true = ui/update-model-context 로 모델에게도 1줄 (아래)
+    maxPerLoad: 10,                 // 화면 1회 로드당 보내는 상한
+  },
+}
+```
+
+구성 세 가지
+
+```text
+조기 포착기    mext 가 화면 번들 (apps.md §9) 의 <head> 맨 앞에 고정 스크립트 1개 주입 (약 1KB, 결정적 번들 유지).
+               도입 프로젝트 스크립트보다 먼저 error · unhandledrejection · securitypolicyviolation 를 받아 메모리 큐에 쌓는다.
+               postMessage 를 직접 쓰지 않는다 (화면의 App 연결과 충돌하지 않게). viewHash = 그 화면 번들 내용 해시 상수
+연결 헬퍼      @obov/mext/ui 의 installFeedback(app). 화면 코드가 ext-apps App 연결 뒤 1회 호출
+               큐를 비우고 이후 오류를 feedback.view 로 보낸다 (app.callServerTool). app.callServerTool 을 감싸
+               isError 결과 · JSON-RPC 오류를 kind tool 로 보고 (결과 본문의 feedback.ref 를 함께 → 서버가 검증, §4)
+               reportViewError(app, error, extra?) · reportProblem(app, { message }) = 화면 코드가 직접 보고
+               호출하지 않음 = 큐만 쌓이고 보내지 않는다. mext inspect 가 "view errors captured but installFeedback was not called" 표시
+명령어         feedback.view (mext 생성, 화면 전용). _meta.ui.visibility ["app"] (모델 목록에 없다)
+               입력 고정 = { kind: "error" | "rejection" | "tool" | "csp" | "user", message, stack?, ref?, count, viewHash, resourceUri, host? }
+               report = { kind, message, stack? }. context.view = { resourceUri, viewHash, host } (자가 신고)
+```
+
+```text
+신뢰           visibility 는 보안 경계가 아니다 (apps.md §6). 누구든 feedback.view 를 부를 수 있다 → 내용 = 자가 신고 데이터
+               context.view 를 판정 근거로 쓰지 않는다. ref 만 서버 검증 (§4). rateLimit (§7) 적용
+               resourceUri = 이 서버의 ui:// 자원이 아니면 INVALID_ARGUMENT
+개인정보       DOM · 입력 값 · 도구 입력 · 결과를 싣지 않는다. message 500자 · stack 4000자, stack 의 URL 은 query · fragment 제거
+               CSP = 차단된 URI 의 origin · violatedDirective 만
+중복           화면 안 = 같은 (kind, message, stack 첫 줄) 은 로드당 1번 + count. 서버 = fingerprint kind + resourceUri + viewHash + message 정규화 (숫자 · id 제거)
+notifyModel    true = 보고와 함께 ui/update-model-context 로 "The view hit an error: <kind> <message 120자>" (호스트가 다음 턴 문맥에 넣는다)
+               에이전트가 상황을 알고 feedback.send 로 판단을 덧붙이거나 우회할 수 있다. 기본 false (문맥 소음 · 사용자에게 보일 수 있음)
+render         source view = 제목 "[view <kind>] <resourceUri>: <message>", 본문 stack · host · viewHash
+route          when 에서 r.source 로 나눈다 (예: 화면 오류 = jsonl 수집, 에이전트 보고 = 메일)
+호스트 차이    화면의 tools/call 을 허용하지 않거나 _meta 를 버리는 호스트 = 전달 실패 (화면 안에서 조용히 버림, 화면 동작에 영향 없음)
+inspector      mext inspect 는 호스트 역할이라 화면 콘솔 오류를 직접 본다. 화면 오류 패널 · 시나리오 expect { viewErrors: 0 } = 미결
+```
+
+## 10. 남은 단계 · 표준 연결
 
 ```text
 관리자 명령어   미결: feedback.list · feedback.resolve (sink 가 store 인터페이스 { list, resolve } 를 줄 때만, 기본 expose 숨김 + scopes)
