@@ -1,7 +1,7 @@
 # feedback — 에이전트가 보내는 개선 요청
 
-미구현: §1 의 approval · hints · dedupe · rateLimit · view · feedback: true, §4 ~ §9 (§5.1 sink 제외) (계획 = git log --grep "spec.feedback.plan").
-구현됨: §1 sink · input · fields · namespace · context · onerror, §2, §3 (failure · view 제외), §5.1.
+미구현: §1 의 approval · dedupe · rateLimit · view · feedback: true, §5 ~ §9 (§5.1 sink 제외) (계획 = git log --grep "spec.feedback.plan").
+구현됨: §1 sink · input · fields · namespace · hints · context · onerror, §2, §3 (view 제외), §4, §5.1.
 
 에이전트가 명령어를 쓰다 막히거나 돌아갔을 때 (실패 · 헷갈리는 설명 · 없는 기능) 그 경험을 도입 프로젝트가 정한 형식으로
 도입 프로젝트가 정한 곳 (GitHub issue · DB · 파일 · webhook) 에 보낸다. 도입 프로젝트가 켤 때만 동작한다 (opt-in).
@@ -90,7 +90,8 @@ zod object    도입 프로젝트 스키마로 기본 필드를 대체. ref · c
               + 비밀 · 개인정보 · 사용자 데이터 원문을 넣지 말 것 + 사용자 프로젝트는 일반 용어로
 category      #2369 분류와 대응: bug = reliability, confusing = usability · documentation, missing = capability_gap, inefficient = efficiency
 길이          문자열 필드마다 상한 (summary 200 · 나머지 4000). 넘으면 INVALID_ARGUMENT
-readOnly      false (감사 대상, §8). destructive false. scopes 없음 (anonymous 도 호출 가능, 막으려면 expose · rateLimit)
+readOnly      false (감사 대상, §8). destructive false. scopes 없음. anonymous = PERMISSION_DENIED (mext.md §4: anonymous 는 readOnly 만)
+              → auth 없는 HTTP 서버에서는 쓸 수 없다. 로컬 (mext run · stdio) · 인증 서버에서 동작
 expose        기본 모든 표면. 설정 expose 로 좁힌다 (§4 표면별 노출 규칙 그대로)
 help          help 목록 · tools/list · manifest 에 일반 명령어로 나타난다. tools: "command" = 도구 1개
 ```
@@ -146,7 +147,8 @@ failure       ref 가 유효할 때만 (§4). 무효 · 만료 · 다른 princip
 
 ```text
 hints.tool          execute · split 도구 description 끝에 1줄
-                    "If a command fails, is confusing, or a capability is missing, report it with `feedback.send`."
+                    "If a command fails, is confusing, or something you need is missing, report it with the \"feedback.send\" command
+                    (pass feedback.ref from the error when there is one)." split = mutate 에만 (query 는 읽기 전용이라 feedback.send 를 부를 수 없다)
                     tools: "command" = feedback.send 도구 자체 description 으로 충분 (추가 없음)
 hints.instructions  mcp.instructions 끝에 같은 1줄 (initialize · server/discover). 도입 프로젝트 instructions 뒤에 붙인다
 hints.errors        오류 응답 본문에 feedback 키 (아래)
@@ -157,16 +159,18 @@ hints.errors        오류 응답 본문에 feedback 키 (아래)
 ```text
 대상          invoke 가 오류로 끝난 호출: error 전부 · denied 의 PERMISSION_DENIED · APPROVAL_REQUIRED · INVALID_ARGUMENT · UNKNOWN_COMMAND
               (INVALID_ARGUMENT · UNKNOWN_COMMAND = 헷갈림의 가장 직접적인 신호라 포함. 감사 §11.1 과 다르다)
-              INPUT_DECLINED (사람이 거절) · INTERRUPTED (취소) · feedback.send 자신의 오류 = 없음
+              INPUT_DECLINED (사람이 거절) · INTERRUPTED (취소) · 입력 대기 라운드 · feedback.send 자신의 오류 = 없음
+              anonymous 호출자 = 없음 (feedback.send 를 부를 수 없다, §2)
 본문          MCP structuredContent.error · CLI --json 에 키 하나 추가
               { code, message, ...details, feedback: { command: "feedback.send", ref: "<token>" } }
               CLI 사람용 출력 = 없음. 고객 CLI · mext run --url = 서버 본문 그대로 (mext.md §5)
-token         HMAC-SHA256 (config.secret, MRTR requestState 와 같은 키) 서명. 내용 = command · code · at · surface · traceId ·
-              principal.id 해시 · manifestHash · 만료 (1시간). base64url, 300바이트 이하. 저장소 없음 (stateless)
+token         "f1.<claims>.<mac>". HMAC-SHA256 서명 (16바이트). 키 = HMAC(config.secret > MEXT_SECRET, "mext.feedbackRef") (MRTR 과 같은 원천,
+              용도 분리), 둘 다 없으면 프로세스별 임의 키. 내용 = command · code · at · surface · traceId · principal.id 해시 · 만료 (1시간).
+              base64url, 300바이트 이하. 저장소 없음 (stateless). manifestHash 는 넣지 않는다 (feedback.send 가 context.server 에 싣는다)
 검증          feedback.send 에서 서명 · 만료 · principal 일치 확인 → context.failure. 다른 principal 의 ref = 무효 (재사용 · 위조 방지)
               다중 인스턴스 = secret 공유 (MRTR 과 같은 조건). 임의 키 = 재시작 후 ref 무효 (기록은 됨, failure 만 없음)
 숨김          expose 로 feedback.send 를 숨긴 표면 = 오류 본문에 feedback 키 없음
-details 키    도입 프로젝트 CommandError details 의 feedback 키는 무시 (code · message 와 같은 예약)
+details 키    영수증이 붙으면 도입 프로젝트 CommandError details 의 feedback 키를 덮어쓴다 (code · message 와 같은 예약)
 ```
 
 ## 5. 전달 (sink · 형식 · 경로)

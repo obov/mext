@@ -4,7 +4,8 @@ import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
 import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
-import { approvalRequired, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
+import { approvalRequired, attachErrorExtras, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
+import { feedbackRuntime } from "./feedback.ts"
 import { exposedRegistry } from "./expose.ts"
 import { observeCommand, reportCommandError, type Instrumentation, type Transport } from "./instrumentation.ts"
 import { findCommand } from "./lookup.ts"
@@ -111,6 +112,48 @@ export interface InvokeResult {
  * options.audit 있으면 호출 1건 = 감사 이벤트 1건 (§11.1. UNKNOWN_COMMAND · 입력 검증 실패 · 입력 대기 라운드 제외).
  */
 export async function invoke(
+  registry: Registry,
+  id: string,
+  rawInput: unknown,
+  options: InvokeOptions,
+): Promise<InvokeResult> {
+  try {
+    return await invokeCommand(registry, id, rawInput, options)
+  } catch (error) {
+    attachFeedbackRef(registry, id, error, options)
+    throw error
+  }
+}
+
+/** 실패 영수증 코드 (specs/feedback.md §4). undefined = 영수증 없음 (사람의 거절 · 취소 · 입력 대기 · 내부 신호) */
+const RECEIPT_CODES: ReadonlySet<string> = new Set(["UNKNOWN_COMMAND", "INVALID_ARGUMENT", "PERMISSION_DENIED", "APPROVAL_REQUIRED", "INPUT_UNAVAILABLE"])
+
+/**
+ * 오류 본문에 feedback: { command, ref } (specs/feedback.md §4). feedback 설정 · hints.errors · 호출자에게 feedback 명령어가 보일 때만.
+ * feedback 명령어 자신의 오류 · INPUT_DECLINED · 취소 · 입력 대기 라운드 = 없음
+ */
+function attachFeedbackRef(registry: Registry, id: string, error: unknown, options: InvokeOptions): void {
+  const runtime = feedbackRuntime(registry)
+  if (!runtime || !runtime.hints.errors) return
+  // anonymous = feedback 명령어를 부를 수 없다 (readOnly 아님, §4 권한) → 영수증 없음
+  if (options.signal?.aborted || options.pendingInput?.() || options.principal.kind === "anonymous") return
+  const code = isCommandError(error) ? error.code : isMextError(error) ? (RECEIPT_CODES.has(error.code) ? error.code : undefined) : "EXECUTION_ERROR"
+  if (code === undefined) return
+  const surface = surfaceOf(options.principal, options.transport ?? "local", options.surface)
+  const view = exposedRegistry(registry, surface)
+  const feedbackEntry = resolveCommand(view, runtime.commandId)
+  if (!feedbackEntry) return
+  const target = resolveCommand(view, id)
+  if (target?.id === runtime.commandId) return
+  const traceId = traceIdOf(options.traceContext)
+  const ref = runtime.issue(
+    { command: target?.id ?? id.slice(0, 200), code, at: new Date().toISOString(), surface, ...(traceId !== undefined ? { traceId } : {}) },
+    options.principal.id,
+  )
+  attachErrorExtras(error, { feedback: { command: runtime.commandId, ref } })
+}
+
+async function invokeCommand(
   registry: Registry,
   id: string,
   rawInput: unknown,

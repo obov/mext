@@ -3,7 +3,7 @@ import type { AuditConfig } from "../audit.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { coerceValue, jsonFieldKind } from "../cli/args.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
-import { isCommandError, isMextError, MextError, unauthenticated, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
+import { errorExtras, isCommandError, isMextError, MextError, unauthenticated, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
 import { exposedRegistry } from "../expose.ts"
 import { reportCommandError, type Instrumentation } from "../instrumentation.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
@@ -409,7 +409,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
       }
     }
     if (error instanceof VersionConversionError) await reportCommandError(error, entry.id, invokeOptions, invokeOptions.signal)
-    return { status: 500, body: { error: { code: "EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) } } }
+    return { status: 500, body: { error: { ...errorExtras(error), code: "EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) } } }
   }
 }
 

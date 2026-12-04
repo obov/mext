@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import * as z from "zod"
 import type { Actor } from "./principal.ts"
 import type { ReportedClient } from "./caller.ts"
@@ -30,10 +30,28 @@ export interface FeedbackConfig {
   fields?: z.ZodObject
   /** 명령어 네임스페이스. 기본 "feedback" → feedback.send */
   namespace?: string
+  /** 발견 경로 (§4). 기본 전부 true: tool = execute · split 도구 설명 1줄, errors = 오류 본문 feedback 키 (실패 영수증), instructions = mcp.instructions 1줄 */
+  hints?: FeedbackHints
   /** principal: false = context.principal 을 싣지 않는다 (§3) */
   context?: { principal?: boolean }
   /** sink 예외 보고. 기본 stderr 1줄 */
   onerror?: (error: unknown) => void
+}
+
+export interface FeedbackHints {
+  tool?: boolean
+  errors?: boolean
+  instructions?: boolean
+}
+
+/** 검증된 실패 영수증 (§4) */
+export interface FeedbackFailure {
+  command: string
+  code: string
+  /** ISO 8601 */
+  at: string
+  surface: string
+  traceId?: string
 }
 
 export interface FeedbackSinkResult {
@@ -78,6 +96,8 @@ export interface FeedbackContext {
   traceId?: string
   /** report.command 판정. 정식 ID · 별칭 = known true + 정식 ID. 없는 ID = known false (원문). 숨긴 명령어 = known false + hidden true */
   command?: { id: string; known: boolean; readOnly?: boolean; hidden?: boolean }
+  /** 검증된 영수증 (ref). 무효 · 만료 · 다른 principal = 없음 */
+  failure?: FeedbackFailure
 }
 
 /** 에이전트가 받는 응답 (§2) */
@@ -89,7 +109,7 @@ export interface FeedbackResult {
 }
 
 export const DEFAULT_FEEDBACK_NAMESPACE = "feedback"
-const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "context", "onerror"]
+const CONFIG_KEYS = ["sink", "input", "fields", "namespace", "hints", "context", "onerror"]
 const SUMMARY_MAX = 200
 const TEXT_MAX = 4000
 const MESSAGE_MAX = 8000
@@ -125,6 +145,15 @@ export function feedbackConfigProblem(value: unknown): string | undefined {
   }
   if (f.namespace !== undefined && (typeof f.namespace !== "string" || !f.namespace.split(".").every(isSegment))) {
     return "feedback.namespace must be a command namespace (dot-separated kebab-case segments)"
+  }
+  if (f.hints !== undefined) {
+    if (typeof f.hints !== "object" || f.hints === null || Array.isArray(f.hints)) return "feedback.hints must be an object ({ tool, errors, instructions })"
+    const h = f.hints as Record<string, unknown>
+    const extra = Object.keys(h).filter((k) => k !== "tool" && k !== "errors" && k !== "instructions")
+    if (extra.length > 0) return `unknown feedback.hints key${extra.length === 1 ? "" : "s"}: ${extra.join(", ")}`
+    for (const k of ["tool", "errors", "instructions"]) {
+      if (h[k] !== undefined && typeof h[k] !== "boolean") return `feedback.hints.${k} must be a boolean`
+    }
   }
   if (f.context !== undefined) {
     if (typeof f.context !== "object" || f.context === null || Array.isArray(f.context)) return "feedback.context must be an object ({ principal })"
@@ -175,7 +204,7 @@ export interface FeedbackServer {
 }
 
 /** 내장 명령어 (<namespace>.send) */
-export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer): Command {
+export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer, runtime: FeedbackRuntime = feedbackRuntimeFor(config)): Command {
   const structured = (config.input ?? "structured") === "structured"
   const command = defineCommand({
     title: "Send feedback",
@@ -184,7 +213,9 @@ export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer):
     async execute(input, ctx): Promise<FeedbackResult> {
       const { ref: _ref, ...report } = input as Record<string, unknown>
       const context = feedbackContext(config, server, report, ctx)
-      const fingerprint = fingerprintOf([structured ? report.category : undefined, context.command?.id, undefined])
+      const failure = typeof _ref === "string" ? runtime.verify(_ref, ctx.principal.id) : undefined
+      if (failure) context.failure = failure
+      const fingerprint = fingerprintOf([structured ? report.category : undefined, context.command?.id ?? failure?.command, failure?.code])
       const full: FeedbackReport = {
         id: randomUUID(),
         at: new Date().toISOString(),
@@ -204,13 +235,100 @@ export function feedbackCommand(config: FeedbackConfig, server: FeedbackServer):
     },
   })
   builtins.add(command)
+  runtimes.set(command, runtime)
   return command
+}
+
+/**
+ * 실패 영수증 · 힌트 (§4). 내장 명령어 객체 (eager) · manifest 메타데이터 명령어 (lazy) 에 연결해
+ * invoke · 도구 설명이 Registry 에서 찾는다
+ */
+export interface FeedbackRuntime {
+  /** <namespace>.send */
+  commandId: string
+  hints: Required<FeedbackHints>
+  issue(failure: FeedbackFailure, principalId: string): string
+  verify(ref: string, principalId: string): FeedbackFailure | undefined
+}
+
+const runtimes = new WeakMap<Command, FeedbackRuntime>()
+const registryRuntimes = new WeakMap<Registry, FeedbackRuntime | null>()
+
+/** 프로세스별 임의 키 (secret 없음). 재시작 · 다른 인스턴스의 영수증 = 무효 */
+const PROCESS_KEY = randomBytes(32)
+const REF_TTL_MS = 60 * 60 * 1000
+const REF_VERSION = "f1"
+
+export function feedbackRuntimeFor(config: FeedbackConfig, secret?: string): FeedbackRuntime {
+  const key = secret !== undefined && secret !== "" ? createHmac("sha256", secret).update("mext.feedbackRef").digest() : PROCESS_KEY
+  const mac = (body: string) => createHmac("sha256", key).update(`mext.feedbackRef:${body}`).digest().subarray(0, 16)
+  const principalTag = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16)
+  return {
+    commandId: feedbackCommandId(config),
+    hints: { tool: config.hints?.tool !== false, errors: config.hints?.errors !== false, instructions: config.hints?.instructions !== false },
+    issue(failure, principalId) {
+      const at = Date.parse(failure.at)
+      const claims = { c: failure.command, k: failure.code, t: at, s: failure.surface, ...(failure.traceId !== undefined ? { r: failure.traceId } : {}), p: principalTag(principalId), e: at + REF_TTL_MS }
+      const body = Buffer.from(JSON.stringify(claims)).toString("base64url")
+      return `${REF_VERSION}.${body}.${mac(body).toString("base64url")}`
+    },
+    verify(ref, principalId) {
+      const [version, body, sig] = ref.split(".")
+      if (version !== REF_VERSION || !body || !sig) return undefined
+      const expected = mac(body)
+      const given = Buffer.from(sig, "base64url")
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return undefined
+      let claims: Record<string, unknown>
+      try {
+        claims = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as Record<string, unknown>
+      } catch {
+        return undefined
+      }
+      if (typeof claims.e !== "number" || claims.e < Date.now() || claims.p !== principalTag(principalId)) return undefined
+      if (typeof claims.c !== "string" || typeof claims.k !== "string" || typeof claims.t !== "number" || typeof claims.s !== "string") return undefined
+      return {
+        command: claims.c,
+        code: claims.k,
+        at: new Date(claims.t).toISOString(),
+        surface: claims.s,
+        ...(typeof claims.r === "string" ? { traceId: claims.r } : {}),
+      }
+    },
+  }
+}
+
+/** lazy Registry (mext start) 의 메타데이터 명령어에 영수증 · 힌트 연결 */
+export function linkFeedbackRuntime(command: Command, runtime: FeedbackRuntime): void {
+  runtimes.set(command, runtime)
+}
+
+/** Registry 의 feedback 내장 명령어 런타임. 없음 = feedback 설정 없음 */
+export function feedbackRuntime(registry: Registry): FeedbackRuntime | undefined {
+  let found = registryRuntimes.get(registry)
+  if (found === undefined) {
+    found = null
+    for (const entry of registry.commands.values()) {
+      const runtime = runtimes.get(entry.command)
+      if (runtime) {
+        found = runtime
+        break
+      }
+    }
+    registryRuntimes.set(registry, found)
+  }
+  return found ?? undefined
+}
+
+/** 도구 설명 · instructions 의 안내 1줄 (§4) */
+export function feedbackHint(commandId: string): string {
+  return `If a command fails, is confusing, or something you need is missing, report it with the "${commandId}" command (pass feedback.ref from the error when there is one).`
 }
 
 /** 스캔 결과에 내장 명령어 추가. 같은 ID 의 명령어가 있으면 issue (FEEDBACK_CONFLICT) */
 export function withFeedback(
   commands: readonly RegistryCommandInput[],
-  config: { feedback?: FeedbackConfig | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined },
+  config: { feedback?: FeedbackConfig | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined; secret?: string | undefined },
+  env: Record<string, string | undefined> = process.env,
 ): { commands: RegistryCommandInput[]; namespaces: RegistryNamespaceInput[]; issues: BuildIssue[] } {
   const feedback = config.feedback
   if (feedback === undefined) return { commands: [...commands], namespaces: [], issues: [] }
@@ -235,7 +353,7 @@ export function withFeedback(
     ...(config.cli?.version !== undefined ? { version: config.cli.version } : {}),
   }
   return {
-    commands: [...commands, { id, command: feedbackCommand(feedback, server) }],
+    commands: [...commands, { id, command: feedbackCommand(feedback, server, feedbackRuntimeFor(feedback, config.secret ?? env.MEXT_SECRET)) }],
     namespaces: [{ id: feedback.namespace ?? DEFAULT_FEEDBACK_NAMESPACE, description: "Report problems with this server to its maintainers." }],
     issues: [],
   }

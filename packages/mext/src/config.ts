@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
-import { feedbackConfigProblem, type FeedbackConfig } from "./feedback.ts"
+import { feedbackCommandId, feedbackConfigProblem, feedbackHint, type FeedbackConfig } from "./feedback.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import { featureCatalog } from "./catalog.ts"
 import { serverFeatures, type Feature } from "./features.ts"
@@ -299,6 +299,13 @@ export function resolveSecret(config: MextConfig, env: Record<string, string | u
   return value
 }
 
+/** instructions + feedback 안내 1줄 (specs/feedback.md §4 hints.instructions). 둘 다 없음 = {} */
+function withFeedbackInstructions(instructions: string | undefined, feedback: FeedbackConfig | undefined): { instructions?: string } {
+  const hint = feedback !== undefined && feedback.hints?.instructions !== false ? feedbackHint(feedbackCommandId(feedback)) : undefined
+  if (hint === undefined) return instructions !== undefined ? { instructions } : {}
+  return { instructions: instructions !== undefined && instructions !== "" ? `${instructions}\n\n${hint}` : hint }
+}
+
 /** 서버 선언 (모든 transport): config.mcp 의 name · instructions · capabilities + secret (requestStateKey) + state + audit. onConnect 는 stdio 만 따로 */
 export function mcpDeclarations(
   config: MextConfig,
@@ -320,7 +327,7 @@ export function mcpDeclarations(
   return {
     ...(extensions !== undefined ? { extensions } : {}),
     ...(mcp?.name !== undefined ? { name: mcp.name } : {}),
-    ...(mcp?.instructions !== undefined ? { instructions: mcp.instructions } : {}),
+    ...withFeedbackInstructions(mcp?.instructions, config.feedback),
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
     ...(mcp?.icons !== undefined ? { icons: mcp.icons } : {}),
     ...(secret !== undefined ? { requestStateKey: secret } : {}),

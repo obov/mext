@@ -16,7 +16,7 @@ import type { RouteEntry, RouteModule } from "./route.ts"
 import { uiFromManifest, type UiViews } from "./ui.ts"
 import { mextVersion } from "./version.ts"
 import { metaWarning, serverMeta, type MetaOptions } from "./http/meta.ts"
-import { FEEDBACK_MODULE, withFeedback } from "./feedback.ts"
+import { FEEDBACK_MODULE, feedbackRuntimeFor, linkFeedbackRuntime, withFeedback, type FeedbackRuntime } from "./feedback.ts"
 import type { OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 import { isVersionDefinition, type VersionDefinition, type VersionFileEntry } from "./http/version.ts"
 
@@ -301,16 +301,17 @@ export function routesFromManifest(manifest: BuildManifest, dir: string | URL, o
 export function registryFromManifest(
   manifest: BuildManifest,
   dir: string | URL,
-  options: LoadBuildOptions & { config?: Pick<MextConfig, "feedback" | "mcp" | "cli"> } = {},
+  options: LoadBuildOptions & { config?: Pick<MextConfig, "feedback" | "mcp" | "cli" | "secret"> } = {},
 ): Registry {
   const base = dirUrl(dir)
   const importModule = options.importModule ?? ((href: string) => import(href))
   const resources = resourcesFromManifest(manifest, base, importModule)
   const prompts = promptsFromManifest(manifest, base, importModule)
+  const feedback = options.config?.feedback
   const registry = createLazyRegistry({
     commands: manifest.commands.map((c) => ({
       id: c.id,
-      command: metadataCommand(c),
+      command: c.module === FEEDBACK_MODULE && feedback ? linked(metadataCommand(c), feedbackRuntimeFor(feedback, options.config?.secret ?? process.env.MEXT_SECRET)) : metadataCommand(c),
       aliases: c.aliases,
       ...(c.file !== undefined ? { file: c.file } : {}),
       inputSchema: c.inputSchema,
@@ -339,6 +340,12 @@ export function registryFromManifest(
   })
   const views = viewsFromManifest(manifest, base)
   return { ...registry, ...(resources ? { resources } : {}), ...(prompts ? { prompts } : {}), ...(views ? { views } : {}) }
+}
+
+/** 메타데이터 명령어에 feedback 영수증 · 힌트 연결 (specs/feedback.md §4) */
+function linked(command: Command, runtime: FeedbackRuntime): Command {
+  linkFeedbackRuntime(command, runtime)
+  return command
 }
 
 /** manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). 번들하지 않는다 (specs/apps.md §9) */

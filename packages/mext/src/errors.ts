@@ -125,6 +125,22 @@ export interface MextErrorDetails {
   }
 }
 
+/**
+ * 오류 응답 본문에 mext 가 더하는 키 (feedback 실패 영수증, specs/feedback.md §4). 오류 객체별.
+ * MextError · CommandError toJSON 과 어댑터의 EXECUTION_ERROR 본문 (errorExtras) 이 싣는다. details 의 같은 키보다 우선
+ */
+const extras = new WeakMap<object, Record<string, unknown>>()
+
+export function attachErrorExtras(error: unknown, values: Record<string, unknown>): void {
+  if (typeof error !== "object" || error === null) return
+  extras.set(error, { ...extras.get(error), ...values })
+}
+
+/** 본문에 더할 키. 없음 = {} */
+export function errorExtras(error: unknown): Record<string, unknown> {
+  return (typeof error === "object" && error !== null && extras.get(error)) || {}
+}
+
 /** 구조화 오류. 어댑터는 code 로 분기하고 toJSON() 을 응답 본문으로 쓴다 */
 export class MextError<C extends MextErrorCode = MextErrorCode> extends Error {
   readonly code: C
@@ -138,7 +154,7 @@ export class MextError<C extends MextErrorCode = MextErrorCode> extends Error {
   }
 
   toJSON(): { code: C; message: string } & MextErrorDetails[C] {
-    return { code: this.code, message: this.message, ...this.details }
+    return { code: this.code, message: this.message, ...this.details, ...errorExtras(this) }
   }
 }
 
@@ -223,7 +239,7 @@ export class CommandError extends Error {
   }
 
   toJSON(): { code: string; message: string } & Record<string, unknown> {
-    return { ...this.details, code: this.code, message: this.message }
+    return { ...this.details, ...errorExtras(this), code: this.code, message: this.message }
   }
 }
 

@@ -17,6 +17,7 @@ import {
   type Registry,
 } from "@obov/mext"
 import { loadBuild } from "@obov/mext/start"
+import { errorOf, exec, result, rpc, withHttp } from "./support/boundary.ts"
 
 // 에이전트 개선 요청 (specs/feedback.md §1 ~ §3 · §5.1): 설정 · feedback.send · 입력 형식 · 맥락 · sink 호출
 
@@ -134,7 +135,7 @@ describe("feedback.send", () => {
   })
 
   test("입력 검증: 기본 필드 필수 · 길이 상한 = INVALID_ARGUMENT", async () => {
-    const registry = await loadRegistry(join(dir, "commands"), { feedback: collector() })
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink: collector().sink } })
     await assert.rejects(send(registry, { summary: "x" }), { code: "INVALID_ARGUMENT" })
     await assert.rejects(send(registry, { ...AGENT_REPORT, summary: "x".repeat(201) }), { code: "INVALID_ARGUMENT" })
     await assert.rejects(send(registry, { ...AGENT_REPORT, category: "rant" }), { code: "INVALID_ARGUMENT" })
@@ -251,5 +252,106 @@ describe("빌드 산출물 (mext start)", () => {
     assert.equal(report.context.server.name, "built")
     assert.equal(report.context.server.manifestHash, build.manifest.manifestHash)
     assert.deepEqual(report.context.command, { id: "users.get", known: true, readOnly: true })
+  })
+})
+
+describe("실패 영수증 · 힌트 (§4)", () => {
+  let dir: string
+  before(() => {
+    dir = project("receipts")
+  })
+  const auth = () => ({ id: "user_1", kind: "token" as const, scopes: ["*"] })
+  const other = () => ({ id: "user_2", kind: "token" as const, scopes: ["*"] })
+
+  test("오류 본문 feedback.ref → feedback.send 가 검증한 failure 를 맥락에 싣는다", async () => {
+    const { reports, sink } = collector()
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink }, secret: "s".repeat(32) })
+    await withHttp({ registry, auth }, async (server) => {
+      const unknown = errorOf(await exec(server.url, "users.search", { email: "a@b.c" }))
+      assert.equal(unknown.code, "UNKNOWN_COMMAND")
+      const { command, ref } = unknown.feedback as { command: string; ref: string }
+      assert.equal(command, "feedback.send")
+      assert.match(ref, /^f1\.[\w-]+\.[\w-]+$/)
+      assert.ok(ref.length <= 300, String(ref.length))
+      const invalid = errorOf(await exec(server.url, "users.get", {}))
+      assert.equal(invalid.code, "INVALID_ARGUMENT")
+      const ok = await exec(server.url, "feedback.send", { ...AGENT_REPORT, command: undefined, ref })
+      assert.equal(ok.isError, undefined, JSON.stringify(ok))
+      await exec(server.url, "feedback.send", { ...AGENT_REPORT, ref: (invalid.feedback as { ref: string }).ref })
+    })
+    assert.deepEqual({ ...reports[0]!.context.failure, at: undefined }, { command: "users.search", code: "UNKNOWN_COMMAND", surface: "mcp", at: undefined })
+    assert.equal(reports[0]!.context.command, undefined)
+    assert.deepEqual(reports[1]!.context.failure?.command, "users.get")
+    assert.equal(reports[1]!.context.failure?.code, "INVALID_ARGUMENT")
+    // fingerprint = category + command + failure.code
+    assert.notEqual(reports[0]!.fingerprint, reports[1]!.fingerprint)
+  })
+
+  test("위조 · 다른 principal · 다른 키의 ref = failure 없음 (기록은 된다)", async () => {
+    const { reports, sink } = collector()
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink }, secret: "s".repeat(32) })
+    const otherKey = await loadRegistry(join(dir, "commands"), { feedback: { sink: collector().sink }, secret: "t".repeat(32) })
+    let ref = ""
+    await withHttp({ registry: otherKey, auth }, async (server) => {
+      ref = ((errorOf(await exec(server.url, "users.get", {})).feedback as { ref: string })).ref
+    })
+    await withHttp({ registry, auth }, async (server) => {
+      const own = ((errorOf(await exec(server.url, "users.get", {})).feedback as { ref: string })).ref
+      const [v, body, sig] = own.split(".")
+      const claims = JSON.parse(Buffer.from(body!, "base64url").toString())
+      const forged = `${v}.${Buffer.from(JSON.stringify({ ...claims, k: "EXECUTION_ERROR" })).toString("base64url")}.${sig}`
+      await exec(server.url, "feedback.send", { ...AGENT_REPORT, ref })
+      await exec(server.url, "feedback.send", { ...AGENT_REPORT, ref: forged })
+      await exec(server.url, "feedback.send", { ...AGENT_REPORT, ref: "garbage" })
+      await withHttp({ registry, auth: other }, async (second) => {
+        await exec(second.url, "feedback.send", { ...AGENT_REPORT, ref: own })
+      })
+    })
+    assert.equal(reports.length, 4)
+    assert.deepEqual(reports.map((r) => r.context.failure), [undefined, undefined, undefined, undefined])
+  })
+
+  test("영수증 없음: feedback 설정 없음 · hints.errors false · anonymous (feedback.send = PERMISSION_DENIED)", async () => {
+    const plain = await loadRegistry(join(dir, "commands"))
+    const off = await loadRegistry(join(dir, "commands"), { feedback: { sink: collector().sink, hints: { errors: false } } })
+    const on = await loadRegistry(join(dir, "commands"), { feedback: { sink: collector().sink } })
+    for (const registry of [plain, off]) {
+      await withHttp({ registry, auth }, async (server) => {
+        assert.equal(errorOf(await exec(server.url, "users.get", {})).feedback, undefined)
+      })
+    }
+    await withHttp({ registry: on }, async (server) => {
+      const anonymous = errorOf(await exec(server.url, "users.get", {}))
+      assert.equal(anonymous.feedback, undefined)
+      assert.equal(errorOf(await exec(server.url, "feedback.send", AGENT_REPORT)).code, "PERMISSION_DENIED")
+    })
+  })
+
+  test("CLI --json · EXECUTION_ERROR 본문에도 같은 키 (invoke 경계)", async () => {
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink: collector().sink } })
+    const error = await invoke(registry, "users.nope", {}, { principal: USER }).catch((e: unknown) => e)
+    const { errorJson } = await import("../packages/mext/src/cli/output.ts")
+    const body = errorJson(error) as { feedback?: { ref: string } }
+    assert.match(body.feedback!.ref, /^f1\./)
+  })
+
+  test("도구 설명 · instructions 에 안내 1줄 (hints.tool · hints.instructions)", async () => {
+    const registry = await loadRegistry(join(dir, "commands"), { feedback: { sink: collector().sink } })
+    const muted = await loadRegistry(join(dir, "commands"), { feedback: { sink: collector().sink, hints: { tool: false } } })
+    const hint = 'report it with the "feedback.send" command'
+    await withHttp({ registry, auth, tools: "split" }, async (server) => {
+      const { tools } = await result<{ tools: { name: string; description: string }[] }>(await rpc(server.url, "tools/list"))
+      assert.equal(tools.find((t) => t.name === "query")!.description.includes(hint), false)
+      assert.ok(tools.find((t) => t.name === "mutate")!.description.includes(hint))
+    })
+    await withHttp({ registry: muted, auth }, async (server) => {
+      const { tools } = await result<{ tools: { name: string; description: string }[] }>(await rpc(server.url, "tools/list"))
+      assert.equal(tools[0]!.description.includes(hint), false)
+    })
+    const cfg = project("instructions", 'export default { mcp: { instructions: "Use users.get." }, feedback: { sink: () => {} } }\n')
+    const { mcpDeclarations } = await import("../packages/mext/src/config.ts")
+    assert.match(mcpDeclarations(await loadConfig(cfg)).instructions!, /^Use users\.get\.\n\nIf a command fails/)
+    const quiet = project("instructions-off", 'export default { feedback: { sink: () => {}, hints: { instructions: false } } }\n')
+    assert.equal(mcpDeclarations(await loadConfig(quiet)).instructions, undefined)
   })
 })

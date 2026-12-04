@@ -164,6 +164,8 @@ export interface LoadRegistryOptions {
   feedback?: FeedbackConfig | undefined
   mcp?: { name?: string } | undefined
   cli?: { version?: string } | undefined
+  /** 실패 영수증 서명 키 원천 (config.secret, 없으면 MEXT_SECRET) */
+  secret?: string | undefined
 }
 
 function isDirectory(path: string): boolean {
