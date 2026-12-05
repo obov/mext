@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.0](https://github.com/obov/mext/compare/v0.17.0...v0.18.0) (2026-12-05)
+
+
+### Features
+
+* **mext:** URL 승인 (approval.surfaces "url", 실험적) ([fe8c18e](https://github.com/obov/mext/commit/fe8c18ea93e73bd3024be791893ccfd03eb28040))
+* **mext:** URL 승인 (approval.surfaces "url", 입력 · 주체 묶기 · 일회성 · 만료) ([c45702d](https://github.com/obov/mext/commit/c45702d23894b1b4dd814bd2832332fe71571aeb))
+* **mext:** 별도 도구 (tool: "standalone", execute · split 의 hybrid 노출) ([6858aa5](https://github.com/obov/mext/commit/6858aa59c85d4a03486ac57f709ff3d3bbbed24c))
+* **mext:** 별도 도구 (tool: "standalone", hybrid 노출) ([9115d62](https://github.com/obov/mext/commit/9115d62df52f9507af3fababafcc1b25f48f673a))
+* **mext:** 이벤트 (ctx.emit · events.sink · webhookSink) ([99c95be](https://github.com/obov/mext/commit/99c95be1244cf722b600749168d63afbab153480))
+* **mext:** 이벤트 (defineCommand events · ctx.emit · config.events.sink · webhookSink) ([870103e](https://github.com/obov/mext/commit/870103e18fcc81a6a612cdf460d0cca1713b4bf2))
+* **mext:** 폴더 단위 정책 _policy.ts (scopes · expose · needsApproval 상속, 좁히기만) ([40b0f57](https://github.com/obov/mext/commit/40b0f57f0e32d62f7bad64d38f8d6b55997a68f6))
+* URL 승인 증명 병합 ([#73](https://github.com/obov/mext/issues/73)) ([fe8c18e](https://github.com/obov/mext/commit/fe8c18ea93e73bd3024be791893ccfd03eb28040))
+* 폴더 단위 정책 _policy.ts 병합 ([722a5b3](https://github.com/obov/mext/commit/722a5b389e652ca6184d79209d27fc717e1cfb1c))
+* 폴더 단위 정책 _policy.ts 병합 ([#72](https://github.com/obov/mext/issues/72)) ([722a5b3](https://github.com/obov/mext/commit/722a5b389e652ca6184d79209d27fc717e1cfb1c))
+
 ## [0.17.0](https://github.com/obov/mext/compare/v0.16.0...v0.17.0) (2026-12-05)
 
 
