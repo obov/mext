@@ -14,6 +14,7 @@ import {
 } from "./approval.ts"
 import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
+import { startEvents, type EventBuffer, type EventsConfig } from "./events.ts"
 import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { approvalRequired, attachErrorExtras, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
@@ -76,6 +77,8 @@ export interface InvokeOptions {
   detach?: (entry: RegisteredCommand) => Promise<DetachedExecution | undefined>
   /** 감사 (config.audit, §11.1). 없음 = 이벤트 없음 */
   audit?: AuditConfig
+  /** 이벤트 (config.events, §11.2). 없음 = ctx.emit 은 검사만 하고 전달하지 않는다 */
+  events?: EventsConfig
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인). 없음 = 모든 표면 ask */
   approval?: ApprovalConfig
   /** config.state (§12.1). URL 승인 (approval "url") 의 요청 · grant 저장소. 기본 = 없음 */
@@ -218,15 +221,21 @@ async function invokeCommand(
       throw error
     }
     trail?.validated(command, input)
-    const ctx = createContext(entry, options)
+    // 이벤트 (§11.2): 호출 1건의 버퍼. 성공 = 전달, 그 외 = 버림. 스키마 = 로드한 명령어의 events
+    const events = startEvents(entry.id, command.events, options)
+    const ctx = createContext(entry, options, events)
     const traceId = traceIdOf(options.traceContext)
     recordInvocation(ctx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
-    ctx.signal.throwIfAborted()
-    // 가드 = 로드한 명령어의 authorize (lazy Registry 의 메타데이터 명령어에는 함수가 없다)
-    await guard(entry, command, input, ctx, options)
-    const consumed = await approve(entry, command, input, ctx, options, trail)
+    let consumed: UrlApproval | undefined
     try {
-      return await execute(command, input, ctx, traceId)
+      ctx.signal.throwIfAborted()
+      // 가드 = 로드한 명령어의 authorize (lazy Registry 의 메타데이터 명령어에는 함수가 없다)
+      await guard(entry, command, input, ctx, options)
+      consumed = await approve(entry, command, input, ctx, options, trail)
+      return await execute(command, input, ctx, traceId, events)
+    } catch (error) {
+      events.drop()
+      throw error
     } finally {
       // URL 승인: grant 를 소비한 라운드가 MRTR 입력 대기 (핸들러 ctx.ask) 로 끝남 = 되돌린다 (실행까지 간 라운드만 소비, §4)
       if (consumed !== undefined && options.pendingInput?.()) {
@@ -234,21 +243,31 @@ async function invokeCommand(
       }
     }
   }
-  const execute = async (command: Command, input: z.output<InputSchema>, ctx: CommandContext, traceId: string | undefined): Promise<InvokeResult> => {
+  const execute = async (
+    command: Command,
+    input: z.output<InputSchema>,
+    ctx: CommandContext,
+    traceId: string | undefined,
+    events: EventBuffer,
+  ): Promise<InvokeResult> => {
     const detached = await options.detach?.(entry)
     if (detached) {
       signal = detached.signal
       handoff!({ command: entry.id, value: undefined, detached: detached.handle })
-      const taskCtx = createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress })
+      const taskCtx = createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress }, events)
       recordInvocation(taskCtx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
       trail?.task(detached.taskId)
       // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전
       try {
         const { value, content } = await settleOutput(entry.id, command, await command.execute(input, taskCtx))
         await trail?.finish({ value }, false)
+        // 이벤트 = 분리 실행이 성공으로 끝날 때 (결과 기록 전). 취소된 실행 = 버림
+        if (taskCtx.signal.aborted) events.drop()
+        else await events.deliver(detached.taskId)
         await detached.settle(content ? { value, content } : { value })
         return { command: entry.id, value, ...(content ? { content } : {}) }
       } catch (error) {
+        events.drop()
         await reportCommandError(error, entry.id, options, taskCtx.signal)
         await trail?.finish({ error }, taskCtx.signal.aborted)
         await detached.settle({ error })
@@ -257,6 +276,9 @@ async function invokeCommand(
     }
     try {
       const { value, content } = await settleOutput(entry.id, command, await command.execute(input, ctx))
+      // 이벤트 (§11.2): 성공 뒤 응답 전. 취소 (반환했어도) · 입력 대기 라운드 (결과를 버린다) = 버림
+      if (ctx.signal.aborted || options.pendingInput?.()) events.drop()
+      else await events.deliver()
       return { command: entry.id, value, ...(content ? { content } : {}) }
     } catch (error) {
       await reportCommandError(error, entry.id, options, ctx.signal)
@@ -553,7 +575,9 @@ export class OutputValidationError extends Error {
 }
 
 /** ctx 생성. ask · progress · signal 은 어댑터 주입 */
-export function createContext(entry: RegisteredCommand, options: InvokeOptions): CommandContext {
+export function createContext(entry: RegisteredCommand, options: InvokeOptions, events?: EventBuffer): CommandContext {
+  // 버퍼 없음 (invoke 밖의 ctx) = 선언 검사만, 전달 없음
+  const emitter = events ?? startEvents(entry.id, entry.command.events, { ...options, events: undefined })
   const handler = options.ask
   const ask = async (request: AskRequest): Promise<unknown> => {
     // url 형식 오류 = 핸들러 버그 (TypeError → EXECUTION_ERROR). 실행 환경과 무관하게 먼저 검사
@@ -591,6 +615,7 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions):
     app: options.app ?? ({} as MextApp),
     resourceUpdated: options.resourceUpdated ?? noResourceUpdates,
     settings: options.settings ?? noSettings,
+    emit: (name, payload) => emitter.emit(name, payload),
   }
 }
 

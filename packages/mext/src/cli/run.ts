@@ -190,6 +190,7 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
         ...(instrumentation ? { instrumentation } : {}),
         transport: "local",
         ...(config.audit ? { audit: config.audit } : {}),
+        ...(config.events ? { events: config.events } : {}),
         ...(config.approval ? { approval: config.approval } : {}),
         ...(config.state ? { state: config.state } : {}),
       })

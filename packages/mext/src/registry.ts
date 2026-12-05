@@ -54,6 +54,8 @@ export interface RegisteredCommand {
   inputSchema: JsonSchema
   /** output 의 JSON Schema 2020-12 (io: output) */
   outputSchema: JsonSchema | undefined
+  /** 이벤트 (§11.2) 이름 → 페이로드 JSON Schema 2020-12 (io: output). 없음 = 선언 없음 */
+  eventSchemas?: Readonly<Record<string, JsonSchema>>
   /** MCP Apps 화면 (specs/apps.md §3). 형식 검사를 통과한 정규형. 없음 = ui 없는 명령어 */
   ui?: Readonly<CommandUi>
   /** 확장 기능 선언 정규형 (specs/extensions.md §2.1). 없음 = 선언 없음 */
@@ -206,9 +208,15 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
     const where = { id: entry.id, file: entry.file }
     let inputSchema: JsonSchema
     let outputSchema: JsonSchema | undefined
+    let eventSchemas: Record<string, JsonSchema> | undefined
     try {
       inputSchema = toJsonSchema(entry.command.input, "input")
       outputSchema = entry.command.output ? toJsonSchema(entry.command.output, "output") : undefined
+      const events = entry.command.events
+      if (events !== undefined) {
+        eventSchemas = {}
+        for (const [name, schema] of Object.entries(events)) eventSchemas[name] = toJsonSchema(schema, "output")
+      }
     } catch (error) {
       issues.push({ code: "SCHEMA_UNREPRESENTABLE", message: errorMessage(error), ...where })
       continue
@@ -220,6 +228,7 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
       file: entry.file,
       inputSchema,
       outputSchema,
+      ...(eventSchemas !== undefined ? { eventSchemas: Object.freeze(eventSchemas) } : {}),
       ...(entry.command.ui !== undefined ? { ui: normalizeUi(entry.command.ui) } : {}),
       ...featuresOf.get(entry.id),
       ...(iconsOf.has(entry.id) ? { icons: iconsOf.get(entry.id)! } : {}),
@@ -241,6 +250,8 @@ export interface LazyCommandInput {
   file?: string
   inputSchema: JsonSchema
   outputSchema?: JsonSchema
+  /** 이벤트 페이로드 JSON Schema (manifest commands[].events) */
+  eventSchemas?: Readonly<Record<string, JsonSchema>>
   /** MCP Apps 화면 (manifest commands[].ui 에서) */
   ui?: Readonly<CommandUi>
   /** 확장 기능 선언 · 도구 _meta 출력 (manifest commands[].extensions · featureMeta, 빌드 때 계산) */
@@ -272,6 +283,7 @@ export function createLazyRegistry(input: {
       file: entry.file,
       inputSchema: entry.inputSchema,
       outputSchema: entry.outputSchema,
+      ...(entry.eventSchemas !== undefined ? { eventSchemas: entry.eventSchemas } : {}),
       ...(entry.ui !== undefined ? { ui: entry.ui } : {}),
       ...(entry.extensions !== undefined ? { extensions: entry.extensions } : {}),
       ...(entry.featureMeta !== undefined ? { featureMeta: entry.featureMeta } : {}),

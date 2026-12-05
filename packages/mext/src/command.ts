@@ -1,6 +1,7 @@
 import type * as z from "zod"
 import { commandAuditProblem, type AuditTarget } from "./audit.ts"
 import { exposeProblem, type Caller, type Exposure } from "./caller.ts"
+import { commandEventsProblem, type EventSchemas } from "./events.ts"
 import {
   commandHttpProblem,
   deprecationProblem,
@@ -76,6 +77,16 @@ export interface CommandContext {
    * MCP 도구 호출 · HTTP API = 서버 state, mext run · 로컬 bin = 그 프로세스 config.state. 선언 없음 = {}. store 예외 = reject
    */
   settings(): Promise<SettingsValues>
+  /**
+   * 도메인 이벤트 (spec §11.2). 명령어 events 에 선언한 이름 · 스키마만. 미선언 이름 · 스키마 불일치 = TypeError (실행 오류).
+   * 호출이 성공으로 끝나야 config.events.sink 로 전달한다 (실패 · 취소 = 버림)
+   */
+  emit(name: string, payload: unknown): void
+}
+
+/** execute 의 ctx: emit 의 이름 · 페이로드 타입 = 명령어 events 선언 */
+export type EventContext<E extends EventSchemas> = Omit<CommandContext, "emit"> & {
+  emit<K extends keyof E & string>(name: K, payload: z.input<E[K]>): void
 }
 
 export type InputSchema = z.ZodObject
@@ -96,7 +107,7 @@ export interface CommandAudit<I extends InputSchema = InputSchema> {
   input?: boolean | ((input: z.output<I>) => unknown)
 }
 
-export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType = z.ZodType> {
+export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType = z.ZodType, E extends EventSchemas = EventSchemas> {
   /** 필수. help · MCP 설명의 원본 */
   description: string
   /** 선택. 사람이 읽는 이름 (spec §4). MCP 명령어별 도구의 title · annotations.title (§12.2). 없음 = 명령어 ID */
@@ -169,7 +180,9 @@ export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType
    * 검사 · 출력 = 기능 카탈로그 (내장 + mext.config.ts features). 모르는 namespace · key = 빌드 오류 INVALID_EXTENSION
    */
   extensions?: CommandExtensions
-  execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
+  /** 도메인 이벤트 선언 (spec §11.2). { "<이름>": Zod 스키마 }. 핸들러가 ctx.emit 으로 낸다 */
+  events?: E
+  execute(input: z.output<I>, ctx: EventContext<E>): R | Promise<R>
 }
 
 /** task 명령어의 기본 ttlMs (1시간) */
@@ -222,13 +235,15 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown, O ext
   readonly ui?: string | Readonly<CommandUi>
   /** 확장 기능 선언 (specs/extensions.md §2.1). 선언 그대로의 사본. 검사 · 정규형 = Registry (RegisteredCommand.extensions) */
   readonly extensions?: Readonly<CommandExtensions>
+  /** 도메인 이벤트 선언 (§11.2). 없음 = 선언 없음 (ctx.emit = 항상 TypeError). lazy Registry 의 메타데이터 명령어에는 없다 */
+  readonly events?: Readonly<EventSchemas>
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
-export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.ZodType>(
-  definition: CommandDefinition<I, R, O>,
+export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.ZodType, E extends EventSchemas = Record<never, never>>(
+  definition: CommandDefinition<I, R, O, E>,
 ): Command<I, R, O> {
-  const d = definition as Partial<CommandDefinition<I, R, O>>
+  const d = definition as Partial<CommandDefinition<I, R, O, E>>
   if (typeof d.description !== "string" || d.description.trim() === "") {
     throw new TypeError("defineCommand: description must be a non-empty string")
   }
@@ -260,6 +275,11 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
   if (d.tool !== undefined && d.tool !== "standalone") {
     throw new TypeError('defineCommand: tool must be "standalone"')
   }
+  if (d.events !== undefined) {
+    const problem = commandEventsProblem(d.events)
+    if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
+  }
+  const events = d.events === undefined || Object.keys(d.events).length === 0 ? undefined : (Object.freeze({ ...d.events }) as Readonly<EventSchemas>)
   if (d.expose !== undefined) {
     const problem = exposeProblem(d.expose)
     if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
@@ -327,6 +347,7 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     ...(deprecated ? { deprecated } : {}),
     ...(ui !== undefined ? { ui } : {}),
     ...(extensions !== undefined ? { extensions } : {}),
+    ...(events !== undefined ? { events } : {}),
     execute(input: z.output<I>, ctx: CommandContext) {
       return execute.call(definition, input, ctx)
     },

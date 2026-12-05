@@ -113,6 +113,8 @@ export interface McpHttpOptions {
   taskExecution?: McpCoreOptions["taskExecution"]
   /** 감사 (config.audit, §11.1) */
   audit?: McpCoreOptions["audit"]
+  /** 이벤트 (config.events, §11.2) */
+  events?: McpCoreOptions["events"]
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
   approval?: McpCoreOptions["approval"]
   /**
@@ -204,6 +206,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
     ...(options.taskExecution ? { taskExecution: options.taskExecution } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
+    ...(options.events ? { events: options.events } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
     transport: "http",
   })
@@ -494,6 +497,7 @@ function httpApiHandler(
     ...(options.auth ? { auth: options.auth } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
+    ...(options.events ? { events: options.events } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
     ...(options.state ? { state: options.state } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),

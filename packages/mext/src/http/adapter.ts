@@ -1,6 +1,7 @@
 import type { ApprovalConfig } from "../approval.ts"
 import type { MextState } from "../state.ts"
 import type { AuditConfig } from "../audit.ts"
+import type { EventsConfig } from "../events.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { coerceValue, jsonFieldKind } from "../cli/args.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
@@ -37,6 +38,7 @@ export interface HttpApiOptions {
   settings?: (principal: Principal) => Promise<SettingsValues>
   instrumentation?: Instrumentation
   audit?: AuditConfig
+  events?: EventsConfig
   approval?: ApprovalConfig
   /** config.state (§12.1). URL 승인 (approval "url") 저장소 */
   state?: MextState
@@ -197,6 +199,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
       ...optional("settings", options.settings ? () => options.settings!(principal) : undefined),
       ...optional("instrumentation", options.instrumentation),
       ...optional("audit", options.audit),
+      ...optional("events", options.events),
       ...optional("approval", options.approval),
       ...optional("state", options.state),
       ...optional("background", context?.waitUntil),

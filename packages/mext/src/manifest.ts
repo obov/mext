@@ -41,6 +41,8 @@ export interface ManifestCommand {
   deprecated?: CommandDeprecation
   /** 별도 도구 (defineCommand tool: "standalone", §12.2). 명령어 ID 도구로 호출. 없음 = dispatcher 경로. 있으면 manifestHash 입력 */
   standalone?: true
+  /** 이벤트 (defineCommand events, §11.2) 이름 → 페이로드 JSON Schema 2020-12. 없음 = 선언 없음. manifestHash 입력 아님 */
+  events?: Record<string, JsonSchema>
 }
 
 export interface ManifestNamespace {
@@ -81,6 +83,7 @@ export function describeCommand(entry: RegisteredCommand): ManifestCommand {
   if (c.task !== undefined) out.task = { ttlMs: c.task.ttlMs }
   if (c.deprecated !== undefined) out.deprecated = { ...c.deprecated }
   if (c.tool === "standalone") out.standalone = true
+  if (entry.eventSchemas !== undefined) out.events = { ...entry.eventSchemas }
   return out
 }
 
