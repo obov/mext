@@ -400,6 +400,7 @@ requiresConfirmation
   ask           mext 가 ctx.ask confirm 으로 묻는다 (기본. 지금의 requiresConfirmation 동작)
                 로컬 CLI = [y/N] 프롬프트 · --yes, MCP 2026-07-28 = MRTR InputRequiredResult (§6), 물을 수 없는 환경 = INPUT_UNAVAILABLE
                 거절 = INPUT_DECLINED. 요청의 확인 표시는 보지 않는다
+  url           승인 페이지 (도입 프로젝트 route) 에서 받는다. 승인 기록은 서버 store 에만 있다 (실험적, 아래 URL 승인)
   client        클라이언트가 자기 화면에서 확인받고 (확인 창), 요청에 확인 표시를 실어 보낸다. mext 는 묻지 않는다 (왕복 없음)
                 통과 = 확인 표시 + 서버가 정한 행위자가 human (principal.actor.kind, §4 호출자 맥락)
                 표시 없음 = APPROVAL_REQUIRED (reason unconfirmed). 행위자가 human 아님 (미지정 포함) = APPROVAL_REQUIRED (reason human_required)
@@ -408,7 +409,8 @@ requiresConfirmation
                 { confirmed: true } 가 아닌 값 = 표시 없음. 다른 키는 무시 (예약)
                 입력 (arguments) 에 싣지 않는다: 입력 스키마 · 감사 입력 · 확인 문구와 섞이지 않는다
                 client 방식 표면에서만 본다. 로컬 실행 (mext run · 로컬 bin) 에는 싣는 자리가 없다 (cli 표면은 ask 로 둔다)
-agent           서버가 정한 행위자가 agent 면 확인 방식과 무관하게 승인할 수 없다 = APPROVAL_REQUIRED (reason human_required)
+agent           서버가 정한 행위자가 agent 면 승인할 수 없다 = APPROVAL_REQUIRED (reason human_required)
+                예외 = url 방식 표면 + approval.url.allowAgent: true (아래 URL 승인)
                 확인 표시를 실어도, ask 의 답 (--yes · MRTR accept) 을 보낼 수 있어도 묻지 않고 거부한다
                 행위자는 auth · localPrincipal 이 정한 값만 (client 신고 값 아님). 행위자 미지정 = ask 표면에서는 지금처럼 묻는다
 위조            확인 표시는 클라이언트가 싣는 값이다. mext 가 보장하는 것 = 도입 프로젝트가 client 방식으로 지정한 표면 +
@@ -435,6 +437,80 @@ manifestHash    조건식 명령어만 값이 바뀐다 (needsApproval: "conditi
                 human_required = 다시 호출하지 않는다 (exit 77). --yes 를 줘도 서버가 거부한다
                 help = 로컬과 같은 표시 (requires confirmation · may require confirmation (--yes to approve))
 대상            명령어만. 자원 · 프롬프트 · route 는 대상 아님
+```
+
+URL 승인 = 확인 방식 `"url"` (실험적).
+승인을 클라이언트 화면이 아니라 도입 프로젝트 서버의 승인 페이지 (route, §12.4) 에서 받는다. 승인은 입력 · 주체에 묶이고, 한 번만 쓰이고, 만료된다.
+클라이언트와 주고받는 부분 = MCP 표준 URL 모드 elicitation (§12.4) 만. 묶기 · 일회성 · 만료 = 서버 안 (mext).
+
+```ts
+// mext.config.ts
+state: memoryState(),                         // 필수. store.take 가 있는 state (§12.1)
+approval: {
+  surfaces: { mcp: "url", web: "client" },
+  url: {
+    page: (id) => `${process.env.APP_URL}/approve/${id}`,   // 필수. 승인 페이지 URL (http(s) 절대 URL)
+    requestTtlMs: 600_000,                    // 선택. 승인 요청 유효 기간. 기본 10분
+    grantTtlMs: 300_000,                      // 선택. 승인 후 실행까지 유효 기간. 기본 5분
+    allowAgent: false,                        // 선택. true = 행위자 agent 의 호출도 이 방식으로 승인할 수 있다
+  },
+},
+```
+
+```ts
+// routes/approve/[id].ts — 도입 프로젝트의 승인 페이지
+export const auth = true
+
+export async function GET(request: Request, ctx: RouteContext) {
+  const pending = await ctx.approvals!.read(ctx.params.id)        // 무엇을 승인하는지 보여 준다
+  if (!pending || pending.principal.id !== ctx.principal!.id) return new Response("not found", { status: 404 })
+  return new Response(page(pending), { headers: { "content-type": "text/html" } })
+}
+
+export async function POST(request: Request, ctx: RouteContext) {
+  const result = await ctx.approvals!.grant(ctx.params.id, { principalId: ctx.principal!.id })
+  return new Response(result.ok ? "approved" : result.reason, { status: result.ok ? 200 : 403 })
+}
+```
+
+```text
+설정            approval.surfaces 에 "url" 이 하나라도 있으면 approval.url (page 필수) + state (store.take 필수) 가 필요. 없으면 설정 오류
+                approval.url 키 = page · requestTtlMs · grantTtlMs · allowAgent. 그 외 키 · 형식 오류 = 설정 오류
+                approval.url 만 있고 "url" 표면이 없음 = 허용 (효과 없음)
+                page 반환값이 http(s) 절대 URL 이 아님 = TypeError (EXECUTION_ERROR, ctx.ask url 과 같다)
+묶기 키         digest = sha256(명령어 정식 ID · 검증된 입력의 키 정렬 JSON · principal.kind:principal.id)
+                입력이 한 글자라도 다르거나 다른 주체 = 다른 키 = 새 승인
+흐름            승인 판정 (needsApproval · requiresConfirmation) 이 필요 + 표면 방식 url 일 때
+                1. 거절 표시 (deny) 가 있으면 소비 → INPUT_DECLINED
+                2. 요청 레코드: digest 의 대기 요청이 있으면 그 id, 없으면 새 id (임의 128bit, base64url) 로 저장 (requestTtlMs)
+                3. ctx.ask({ kind: "url", message, url: page(id) }) — §12.4 경로 그대로
+                   MCP 2026-07-28 = MRTR elicitation url · CLI (로컬 · 원격) = URL 출력 · 브라우저 · Enter 대기 · HTTP API = 428 inputRequired url
+                4. accept → grant 를 take (원자적 소비) → 있으면 실행
+                   없으면 (아직 승인 전) 1 부터 다시 (같은 URL 을 다시 묻는다. MRTR = 다음 입력 요청 라운드)
+                   decline · cancel = INPUT_DECLINED (요청 레코드 삭제)
+                5. 물을 수 없음 (INPUT_UNAVAILABLE) = grant 를 take → 있으면 실행 (승인 후 같은 호출을 다시 보내는 경로)
+                   없으면  MCP 2025-11-25 요청 = UrlElicitationRequiredError (-32042, MCP 표준. data.elicitations = [{ mode: "url", elicitationId, url, message }])
+                           그 외 (2026-07-28 elicitation.url 미선언 · CLI TTY 없음 · --json) = INPUT_UNAVAILABLE (details.url) 그대로 (§12.4)
+                           2026-07-28 에는 -32042 가 없다 (MCP 사양: URL 모드는 InputRequiredResult 로만)
+일회성          grant 는 take 1회로 소비. 같은 grant 를 노린 동시 호출 = 하나만 실행, 나머지 = 다시 승인 요청
+                소비한 라운드가 MRTR 입력 대기 (핸들러의 ctx.ask) 로 끝나면 grant 를 되돌린다 (grantTtlMs 다시). 실행 오류 · 취소 = 소비된 채
+만료            요청 = requestTtlMs, grant = grantTtlMs (store TTL). 만료 후 = 승인 · 실행 불가 (새 요청)
+신원            grant(id, { principalId }) = 요청 레코드의 principal.id 와 다르면 거부 (MCP 사양 URL 모드 사용자 일치 MUST)
+                승인 페이지의 사용자 인증 = 도입 프로젝트 (route export auth · 재인증)
+행위자          agent = allowAgent: true 일 때만 이 방식으로 승인 가능. 기본 = APPROVAL_REQUIRED human_required (지금과 같다)
+                human · 미지정 = 승인 가능. ask · client 방식의 행위자 처리는 바뀌지 않는다
+API             route ctx.approvals (approval.url + state 가 있을 때만. 없음 = undefined)
+                  read(id)   → { id, command, principal: { id, kind }, input?, createdAt, expiresAt } | undefined (없음 · 만료 · 처리됨)
+                  grant(id, { principalId }) → { ok: true } | { ok: false, reason: "not_found" | "principal_mismatch" }
+                             ok = grant 저장 (grantTtlMs) + 요청 레코드 삭제
+                  deny(id)   → boolean (대기 요청이 있었는지). 요청 삭제 + 거절 표시 (requestTtlMs). 다음 같은 호출 = INPUT_DECLINED 1회
+표시 입력       레코드 input = 명령어 audit.input (false = 없음, 함수 = 반환값, 예외 = 없음) · 설정 audit.input: false = 없음 (§11.1 과 같은 가림)
+감사            approval = { required: true, method: "url", confirmed, approvalId?, approver? }
+                confirmed: true = grant 소비 후. approvalId = 요청 id, approver = grant 의 principalId
+보안            확인 창 (ask · client) 과 차이 = 승인 기록이 서버 store 에만 있다. 클라이언트 _meta · MRTR accept 로는 통과할 수 없다
+                남는 경로 = 사용자의 로그인 세션을 쓰는 브라우저 조작 에이전트가 링크를 열고 승인을 누르는 것
+                allowAgent: true 면 승인 페이지는 passkey (WebAuthn userVerification: "required") 같은 재인증을 요구할 것을 권장
+manifest · help 변화 없음 (확인 방식은 서버 설정)
 ```
 
 폴더 정책 = `_policy.ts`.
@@ -823,7 +899,7 @@ Skill 은 Command 없이도 배포된다: commands/ 없이 skills/ 와 plugin �
 04-long-running    ctx.progress · ctx.signal 취소 · instrumentation.ts (register · onCommandError)
 05-local-bin       cli.local 로컬 bin (사용자 PC 파일 처리) · CommandError · cli.errors · <bin> mcp serve
 06-resources       resources · prompts · completion · tools: "command" (outputSchema). stateless
-07-stateful        state (memoryState) · tasks · subscriptions/listen · URL 모드 elicitation · routes
+07-stateful        state (memoryState) · tasks · subscriptions/listen · URL 모드 elicitation · routes · URL 승인 (approval url)
 08-actions         호출자 맥락 (ctx.caller) · expose · authorize · needsApproval (client 방식 표면) · 감사 · task · 입력 요청 · 폴더 정책 (_policy.ts) 을 한 도메인 (posts) 에서
                    호출자별 데모 토큰 · inspector 프로필 · 시나리오 (specs/inspector.md) · 타입 client (mext.gen.ts) · 데모 실행 (mext dev + mext inspect ui)
 09-http-api        HTTP API (specs/http.md): 쿠키 세션 (api.auth · routes/ login) · 버전 2개 (v1 deprecated · v2) · 변환 파일 (versions/v1/) ·
@@ -1075,8 +1151,10 @@ interface AuditEvent {
   error?: { code: string; message: string }   // error · denied
   approval?: {                       // 승인 대상 명령어 (§4 승인) 의 승인 판정까지 간 호출
     required: boolean                //   이번 호출에 승인이 필요했는지 (조건식 결과)
-    method?: "ask" | "client"        //   required: 그 표면의 확인 방식
-    confirmed?: boolean              //   required: 확인됨 (ask 승인 · client 확인 표시 인정)
+    method?: "ask" | "client" | "url"  // required: 그 표면의 확인 방식
+    confirmed?: boolean              //   required: 확인됨 (ask 승인 · client 확인 표시 인정 · url grant 소비)
+    approvalId?: string              //   url: 승인 요청 id
+    approver?: string                //   url: grant 의 principalId (confirmed 일 때)
   }
   input?: unknown                    // 검증된 입력 (가림 후)
   target?: AuditTarget
@@ -1177,6 +1255,7 @@ interface MextStore {
   get(key: string): Promise<string | undefined>
   set(key: string, value: string, options: { ttlMs: number }): Promise<void>   // ttlMs 후 만료
   delete(key: string): Promise<void>
+  take?(key: string): Promise<string | undefined>   // 선택. 원자적 get + delete (Redis GETDEL). URL 승인 (§4) 에 필수
 }
 
 interface MextBus {   // 선택
@@ -1190,6 +1269,8 @@ secret      config.secret > MEXT_SECRET 환경변수 > 프로세스별 임의 �
             mext start (HTTP) 에서 임의 키 = 시작 시 stderr 경고 1줄 (다중 인스턴스 · 재시작 시 2번째 이후 ask 재시도 실패)
 값          문자열. mext 가 JSON 직렬화. 키 접두 "mext:" (도입 프로젝트 키와 분리)
 동시성      키마다 writer 하나 (task 상태 = 실행 프로세스, 답 · 취소 = 요청을 받은 프로세스). compare-and-set 불필요
+take        선택. URL 승인 (§4) 의 grant 소비 = 같은 키를 여러 호출이 노린다 → 원자적 get + delete 가 필요. memoryState() 는 구현
+            approval.surfaces 에 "url" 이 있는데 take 없음 = 설정 오류
 bus 없음    인스턴스 간 즉시 전달 대신 store 폴링 (1초). resourceSubscriptions = 같은 프로세스 스트림만
 검증        state 형식 (store 의 get · set · delete, bus 의 publish · subscribe 함수) = 설정 로드 시 검사, 틀리면 설정 오류
 store 예외  그 요청 실패 (JSON-RPC -32603) + stderr 1줄
@@ -1318,6 +1399,7 @@ routes/**/*.ts   파일 경로 = URL 경로. routes/connect/github.ts → /conne
 export           GET · POST · PUT · PATCH · DELETE 함수 = (request: Request, ctx) => Response | Promise<Response>
                  export 없는 메서드 = 405. HEAD = GET 의 본문 제거
 ctx              params · app · signal · resourceUpdated(uri) · principal (export auth 가 있을 때만, 없으면 undefined)
+                 approvals (URL 승인 API, §4. approval.url + state 가 있을 때만, 없으면 undefined)
 인증             기본 = mext 가 하지 않음. 브라우저 세션 · 웹훅 서명 · URL 모드 사용자 일치 확인 (MCP 사양 MUST) = 도입 프로젝트
                  route 모듈의 export auth 로 설정 auth (§4) 를 재사용한다 (route 단위 선택)
                    export const auth = true          설정 auth 로 주체 생성. UNAUTHENTICATED · anonymous 주체 = 401. ctx.principal = 그 주체
