@@ -4,7 +4,7 @@
 이 파일 = 사람이 정리한 요약 (여러 버전을 한 절로 묶기도 한다). 버전별 · 커밋 단위 기록 = [packages/mext/CHANGELOG.md](packages/mext/CHANGELOG.md)
 (release-please 가 Release PR 에서 생성, 0.6.0 이후 모든 버전). English: per-version notes are in packages/mext/CHANGELOG.md.
 
-## 미릴리스
+## 0.18.0 — 2026-12-05
 
 ### 추가
 
