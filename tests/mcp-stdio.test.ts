@@ -208,15 +208,62 @@ describe("mext dev --stdio", () => {
     }
   })
 
-  test("stdin EOF = 진행 중 요청이 있어도 바로 종료", async () => {
+  test("stdin EOF = 진행 중 요청이 응답을 쓴 뒤 exit 0 (파이프로 한 번 호출)", async () => {
+    const child = stdio()
+    try {
+      child.send({ id: 1, method: "tools/call", params: { name: "execute", arguments: { command: "wait", args: { ms: 300 } }, _meta: META } })
+      child.send({ id: 2, method: "tools/call", params: { name: "execute", arguments: { command: "echo", args: { text: "x" } }, _meta: META } })
+      child.proc.stdin.end()
+      assert.equal(await child.exited, 0, child.stderr)
+      const one = child.messages().find((m) => m.id === 1)?.result as CallResult | undefined
+      assert.deepEqual(one?.structuredContent, { waited: true })
+      assert.ok(child.messages().some((m) => m.id === 2 && "result" in m))
+      assert.doesNotMatch(child.stderr, /wait:aborted/)
+    } finally {
+      await child.kill()
+    }
+  })
+
+  test("stdin EOF 뒤 5초 안에 끝나지 않음 = abort · stderr 1줄 · exit 1. cancelled 된 요청은 기다리지 않는다", async () => {
+    const slow = stdio()
+    try {
+      slow.send({ id: 1, method: "tools/call", params: { name: "execute", arguments: { command: "wait" }, _meta: META } })
+      await slow.until(() => (slow.stderr.includes("wait:started") ? true : undefined), "handler start")
+      const started = Date.now()
+      slow.proc.stdin.end()
+      assert.equal(await slow.exited, 1)
+      const took = Date.now() - started
+      assert.ok(took >= 4_500 && took < 9_000, `${took}ms`)
+      assert.match(slow.stderr, /stdin closed with 1 request still running; aborted after 5000ms/)
+      assert.match(slow.stderr, /wait:aborted/)
+      assert.equal(slow.messages().find((m) => m.id === 1), undefined)
+    } finally {
+      await slow.kill()
+    }
+
+    const cancelled = stdio()
+    try {
+      cancelled.send({ id: 3, method: "tools/call", params: { name: "execute", arguments: { command: "wait" }, _meta: META } })
+      await cancelled.until(() => (cancelled.stderr.includes("wait:started") ? true : undefined), "handler start")
+      cancelled.send({ method: "notifications/cancelled", params: { requestId: 3, reason: "test", _meta: META } })
+      const started = Date.now()
+      cancelled.proc.stdin.end()
+      assert.equal(await cancelled.exited, 0, cancelled.stderr)
+      assert.ok(Date.now() - started < 3_000, "cancelled = 기다리지 않음")
+    } finally {
+      await cancelled.kill()
+    }
+  })
+
+  test("SIGTERM = 진행 중 요청을 기다리지 않고 exit 0", async () => {
     const child = stdio()
     try {
       child.send({ id: 1, method: "tools/call", params: { name: "execute", arguments: { command: "wait" }, _meta: META } })
       await child.until(() => (child.stderr.includes("wait:started") ? true : undefined), "handler start")
       const started = Date.now()
-      child.proc.stdin.end()
-      assert.equal(await child.exited, 0)
-      assert.ok(Date.now() - started < 5_000, "EOF 후 즉시 종료")
+      child.proc.kill("SIGTERM")
+      assert.equal(await child.exited, 0, child.stderr)
+      assert.ok(Date.now() - started < 3_000, "SIGTERM = 즉시")
     } finally {
       await child.kill()
     }

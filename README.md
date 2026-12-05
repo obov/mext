@@ -211,6 +211,15 @@ mext test --target all       서버 점검 · 모의 호스트 = skip (--url 을
                              SKILL.md 가 가리키는 파일 (링크 · `경로`) 이 빠지면 경고 SKILL_EXCLUDED_REF
 ```
 
+## 버전 (선택)
+
+아무것도 안 쓰면 `package.json` 의 `version` 하나가 고객 CLI · 로컬 bin, MCP `serverInfo.version`, plugin 묶음에 같이 쓰인다.
+한 값으로 따로 정하려면 최상위 `version`, 산출물마다 나누려면 `cli.version` · `mcp.version` · `plugin.version`. 사양: [specs/mext.md §10 버전](specs/mext.md).
+
+```ts
+export default defineConfig({ version: "1.4.0", mcp: { version: "1.4.1" } })   // 우선순위 = 산출물별 > version > package.json. 달라도 경고 없음
+```
+
 ## 고객 CLI
 
 `mext.config.ts` 에 `cli` 를 두면 `mext build` 가 `.mext/cli/` (의존성 없는 npm 패키지, 실행 파일 하나) 를 만든다. 핸들러 · 서버 코드 없음, 원격 실행만.

@@ -9,6 +9,7 @@ import {
   resolvePromptsDir,
   resolveResourcesDir,
   resolveRoutesDir,
+  projectVersion,
   resolveSecret,
   SECRET_ENV,
   startApp,
@@ -115,7 +116,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
         ? { api: config.api, apiTitle: openApiTitle(io.cwd, resolveApi(config.api)!, config.mcp?.name), apiVersionFiles: versionFiles }
         : {}),
       ...(meta ? { meta } : {}),
-      ...mcpDeclarations(config, io.env),
+      ...mcpDeclarations(config, io.env, projectVersion(io.cwd)),
       server: { ...httpServerOptions(config), host, port },
       onerror: (error) => void io.stderr.write(`mcp: ${error.message}\n`),
     })

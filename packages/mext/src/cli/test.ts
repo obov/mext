@@ -6,7 +6,7 @@ import type { AuditEvent } from "../audit.ts"
 import { declaredEntrypoints, entrypointLabelFindings, iconLabel, serverIconFindings, type LabelFinding, type LabelTool } from "../entrypoint-labels.ts"
 import type { Icon } from "../icons.ts"
 import { featureCatalog } from "../catalog.ts"
-import { isPluginOnlyProject, loadConfig, resolveCommandsDir, type MextConfig } from "../config.ts"
+import { isPluginOnlyProject, loadConfig, pluginWithVersion, projectVersion, resolveCommandsDir, type MextConfig } from "../config.ts"
 import { MextBuildError } from "../errors.ts"
 import type { Feature, MockHostAction } from "../features.ts"
 import { otherSettingValue, settingsReadProblems, settingsServerFindings } from "../settings.ts"
@@ -251,7 +251,7 @@ async function artifactStep(
     for (const issue of error.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.id ? `${issue.id}: ` : ""}${issue.message}` })
     return { step: { name: "artifacts", status: "fail", items } }
   }
-  const bundle = generate({ cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog, ...(registry ? { registry } : {}), serverIcons: config.mcp?.icons, skills: config.skills })
+  const bundle = generate({ cwd, plugin: pluginWithVersion(config, projectVersion(cwd)), serverName: config.mcp?.name, catalog, ...(registry ? { registry } : {}), serverIcons: config.mcp?.icons, skills: config.skills })
   for (const issue of bundle.issues) items.push({ status: "fail", message: `${issue.code}: ${issue.message}` })
   // 통로 키 = 사용자가 고른 출력이라 info (specs/extensions.md §3.5)
   for (const warning of bundle.warnings) items.push({ status: warning.code === "PLUGIN_PASSTHROUGH" ? "info" : "warn", message: `${warning.code}: ${warning.message}` })

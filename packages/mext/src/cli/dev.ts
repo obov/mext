@@ -12,6 +12,7 @@ import {
   loadConfig,
   PLUGIN_ONLY_MESSAGE,
   mcpStdioDeclarations,
+  projectVersion,
   resolveCommandsDir,
   resolveLocalPrincipal,
   resolvePromptsDir,
@@ -137,7 +138,7 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
       principal,
       ...(started.app ? { app: started.app } : {}),
       ...(config.tools ? { tools: config.tools } : {}),
-      ...mcpStdioDeclarations(config),
+      ...mcpStdioDeclarations(config, process.env, projectVersion(io.cwd)),
       stdin: io.stdin,
       stdout: wire,
       onerror: (error) => io.stderr.write(`mcp: ${error.message}\n`),
@@ -151,7 +152,8 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
     await started.close()
     io.signal?.removeEventListener("abort", onAbort)
     if (redirect) process.off("SIGTERM", onAbort)
-    return io.signal?.aborted ? EXIT.interrupted : EXIT.ok
+    // stdin EOF 뒤 상한 안에 끝나지 않은 요청 = exit 1 (spec §6 종료)
+    return io.signal?.aborted ? EXIT.interrupted : server.abortedOnEof > 0 ? EXIT.error : EXIT.ok
   } catch (error) {
     io.stderr.write(formatError(error, prog))
     return exitCodeOf(error)

@@ -1,5 +1,5 @@
 import { approvalConfigProblem, type ApprovalConfig } from "./approval.ts"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
@@ -24,6 +24,11 @@ import { skillsConfigProblem, type SkillsConfig } from "./skills.ts"
 
 /** mext.config.ts 의 default export */
 export interface MextConfig {
+  /**
+   * 프로젝트 버전 (specs/mext.md §10 버전). 선택. cli.version · mcp.version · plugin.version 이 없을 때의 공통 기본값.
+   * 없음 = 도입 프로젝트 package.json version
+   */
+  version?: string
   /** 명령어 폴더. 설정 파일 위치 (cwd) 기준. 기본 "commands" */
   commandsDir?: string
   /** MCP 자원 폴더 (§12.3). 설정 파일 위치 (cwd) 기준. 기본 "resources". 폴더 없음 = 자원 없음 */
@@ -132,6 +137,8 @@ export interface LocalPrincipalRequest {
 export interface McpConfig {
   /** serverInfo.name. 기본 "mext" */
   name?: string
+  /** serverInfo.version. 기본 = 최상위 version > 도입 프로젝트 package.json version > mext 버전 (specs/mext.md §10 버전) */
+  version?: string
   /** initialize · server/discover 결과 instructions */
   instructions?: string
   /** serverInfo.icons (MCP Icon, spec §4 아이콘). 상대 경로 = 프로젝트 루트 기준, loadConfig 가 data: URI 로 인라인 */
@@ -211,13 +218,13 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "feedback", "approval", "types", "api", "meta", "plugin", "features", "skills"]
+const CONFIG_KEYS: readonly string[] = ["version", "commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "feedback", "approval", "types", "api", "meta", "plugin", "features", "skills"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
 /** secret 환경변수 */
 export const SECRET_ENV = "MEXT_SECRET"
-const MCP_KEYS: readonly string[] = ["name", "instructions", "capabilities", "extensions", "icons", "onConnect", "stdioEra"]
+const MCP_KEYS: readonly string[] = ["name", "version", "instructions", "capabilities", "extensions", "icons", "onConnect", "stdioEra"]
 const CLI_KEYS: readonly string[] = ["bin", "url", "packageName", "version", "manifest", "errors", "local"]
 /** 고객 CLI 의 내장 명령 (루트 세그먼트로 쓸 수 없음) */
 export const CLI_BUILTIN_COMMANDS: readonly string[] = ["help", "login", "logout", "mcp"]
@@ -311,8 +318,10 @@ function withFeedbackInstructions(instructions: string | undefined, value: Feedb
 export function mcpDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
+  project?: string,
 ): {
   name?: string
+  version?: string
   instructions?: string
   capabilities?: McpCapabilities
   extensions?: McpServerExtensions
@@ -328,6 +337,7 @@ export function mcpDeclarations(
   return {
     ...(extensions !== undefined ? { extensions } : {}),
     ...(mcp?.name !== undefined ? { name: mcp.name } : {}),
+    ...withVersion(mcpVersion(config, project)),
     ...withFeedbackInstructions(mcp?.instructions, config.feedback),
     ...(mcp?.capabilities !== undefined ? { capabilities: mcp.capabilities } : {}),
     ...(mcp?.icons !== undefined ? { icons: mcp.icons } : {}),
@@ -365,12 +375,47 @@ export function httpServerOptions(config: MextConfig): { allowedOrigins?: Allowe
 export function mcpStdioDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
+  project?: string,
 ): ReturnType<typeof mcpDeclarations> & { onConnect?: McpConnectHandler; era?: "auto" | "legacy" } {
   return {
-    ...mcpDeclarations(config, env),
+    ...mcpDeclarations(config, env, project),
     ...(config.mcp?.onConnect ? { onConnect: config.mcp.onConnect } : {}),
     ...(config.mcp?.stdioEra ? { era: config.mcp.stdioEra } : {}),
   }
+}
+
+/* 버전 (specs/mext.md §10 버전): 산출물별 값 > 최상위 version > 도입 프로젝트 package.json version (project) */
+
+/** 도입 프로젝트 package.json version. 없음 · 빈 문자열 · 읽기 실패 = undefined */
+export function projectVersion(cwd: string): string | undefined {
+  try {
+    const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { version?: unknown }
+    return typeof pkg.version === "string" && pkg.version !== "" ? pkg.version : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 고객 CLI · 로컬 bin 버전. 모두 없음 = "0.0.0" */
+export function cliVersion(config: MextConfig, project: string | undefined): string {
+  return config.cli?.version ?? config.version ?? project ?? "0.0.0"
+}
+
+/** serverInfo.version. 없음 = undefined (서버 기본 = mext 버전) */
+export function mcpVersion(config: MextConfig, project: string | undefined): string | undefined {
+  return config.mcp?.version ?? config.version ?? project
+}
+
+/** plugin 설정에 버전을 채운 값 (plugin.version > version > project). plugin 없음 = undefined */
+export function pluginWithVersion(config: MextConfig, project: string | undefined): PluginConfig | undefined {
+  const plugin = config.plugin
+  if (plugin === undefined) return undefined
+  const version = plugin.version ?? config.version ?? project
+  return version === undefined || version === plugin.version ? plugin : { ...plugin, version }
+}
+
+function withVersion(version: string | undefined): { version?: string } {
+  return version !== undefined ? { version } : {}
 }
 
 /** cli.errors 절대 경로 (없으면 undefined) */
@@ -446,6 +491,7 @@ function validateConfig(value: unknown): MextConfig {
   const c = value as Record<string, unknown>
   const unknown = Object.keys(c).filter((k) => !CONFIG_KEYS.includes(k))
   if (unknown.length > 0) fail(`unknown key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
+  if (c.version !== undefined && (typeof c.version !== "string" || c.version.trim() === "")) fail("version must be a non-empty string")
   if (c.commandsDir !== undefined && typeof c.commandsDir !== "string") fail("commandsDir must be a string")
   if (c.resourcesDir !== undefined && typeof c.resourcesDir !== "string") fail("resourcesDir must be a string")
   if (c.routesDir !== undefined && typeof c.routesDir !== "string") fail("routesDir must be a string")
@@ -557,6 +603,7 @@ function validateMcp(value: unknown, fail: (message: string) => never): void {
   const unknown = Object.keys(mcp).filter((k) => !MCP_KEYS.includes(k))
   if (unknown.length > 0) fail(`unknown mcp key${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`)
   if (mcp.name !== undefined && (typeof mcp.name !== "string" || mcp.name.trim() === "")) fail("mcp.name must be a non-empty string")
+  if (mcp.version !== undefined && (typeof mcp.version !== "string" || mcp.version.trim() === "")) fail("mcp.version must be a non-empty string")
   if (mcp.instructions !== undefined && typeof mcp.instructions !== "string") fail("mcp.instructions must be a string")
   if (mcp.icons !== undefined) {
     const problem = iconsProblem(mcp.icons, "mcp.icons")

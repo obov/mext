@@ -192,6 +192,8 @@ async function devHttpServer(cwd: string): Promise<McpHttpServer> {
     ...(config.auth ? { auth: config.auth } : {}),
     ...(config.tools ? { tools: config.tools } : {}),
     ...(config.oauth ? { oauth: config.oauth } : {}),
+    // mext dev 와 같은 serverInfo.version (specs/mext.md §10 버전 = package.json version)
+    version: (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { version: string }).version,
     server: { port: 0, ...(config.server?.allowedOrigins ? { allowedOrigins: config.server.allowedOrigins } : {}) },
   })
 }
