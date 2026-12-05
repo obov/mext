@@ -47,6 +47,11 @@ export interface InvokeOptions {
   /** readOnly 명령어만 허용 (split 의 query 도구). 그 외 = PERMISSION_DENIED */
   readOnly?: boolean
   /**
+   * MCP dispatcher 도구 (execute · query · mutate) 로 부른 호출이면 그 도구 이름.
+   * 별도 도구 명령어 (tool: "standalone", §12.2) = UNKNOWN_COMMAND (감사 없음). 없음 = 거부하지 않는다 (명령어별 도구 · CLI · HTTP API)
+   */
+  via?: string
+  /**
    * 응답을 기다리게 하지 않을 작업 (숨긴 명령어 호출 시도의 감사 전달, §11.1) 을 넘겨받는다. MCP 어댑터 = waitUntil 또는 그대로 둠.
    * 없음 = invoke 가 끝까지 기다린다 (로컬 실행: 프로세스가 곧 끝난다)
    */
@@ -192,6 +197,8 @@ async function invokeCommand(
     }
     throw error
   }
+  // 별도 도구 (§12.2): dispatcher 경로에 없다. 숨긴 명령어 판정 (expose) 뒤라 숨김 기록이 먼저다
+  if (options.via !== undefined && entry.command.tool === "standalone") throw separateTool(entry.id)
   // span 의 취소 판정 signal. 분리 실행 후 = task signal
   let signal = options.signal
   let handoff: ((result: InvokeResult) => void) | undefined
@@ -278,6 +285,16 @@ async function invokeCommand(
   )
   // 분리 실행 = handoff 로 먼저 resolve. 이후 run 의 거부는 race 가 받는다 (미처리 거부 없음)
   return handedOff ? Promise.race([handedOff, run]) : run
+}
+
+/** dispatcher 로 부른 별도 도구 명령어 (§12.2). 본문 = UNKNOWN_COMMAND 형식, message = 도구 안내 */
+function separateTool(id: string): MextError<"UNKNOWN_COMMAND"> {
+  return new MextError("UNKNOWN_COMMAND", `Command "${id}" is a separate tool. Call the "${id}" tool directly.`, {
+    command: id,
+    suggested: [],
+    usage: `help ${id}`,
+    tool: id,
+  })
 }
 
 /** ID · 별칭 → 명령어. 없으면 UNKNOWN_COMMAND (suggested · usage). 구현 = lookup.ts (help · 고객 CLI 공용) */

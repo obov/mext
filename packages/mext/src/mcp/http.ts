@@ -303,10 +303,10 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
       void done.then(() => listenBodies.delete(done))
       return response
     }
-    // tools: "command" 의 숨긴 명령어 호출 = SDK 가 등록되지 않은 도구로 거부해 mext 콜백이 없다 → 본문을 넘기기 전에 기록
+    // tools: "command" · 별도 도구 (§12.2) 의 숨긴 명령어 호출 = SDK 가 등록되지 않은 도구로 거부해 mext 콜백이 없다 → 본문을 넘기기 전에 기록
     // (§11.1 includeHidden). 응답은 그대로 SDK 가 만들고, 전달은 기다리지 않는다
-    if (options.audit?.includeHidden === true && options.tools === "command") {
-      const hidden = hiddenToolCall(options.registry, principal, parsedBody)
+    if (options.audit?.includeHidden === true) {
+      const hidden = hiddenToolCall(options.registry, principal, parsedBody, options.tools === "command")
       const work =
         hidden &&
         auditHidden(hidden, {
@@ -830,12 +830,13 @@ function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]
  * tools: "command" 의 tools/call 이 가리키는 명령어가 주체의 표면에서 숨긴 명령어면 그 항목. 도구 이름 = 정식 ID 만 (별칭은 도구가 아니다).
  * 보이는 명령어 · 없는 이름 = undefined
  */
-function hiddenToolCall(registry: Registry, principal: Principal, body: unknown): RegisteredCommand | undefined {
+function hiddenToolCall(registry: Registry, principal: Principal, body: unknown, everyCommand: boolean): RegisteredCommand | undefined {
   if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined
   const { method, params } = body as { method?: unknown; params?: { name?: unknown } | null }
   if (method !== "tools/call" || typeof params?.name !== "string") return undefined
   const entry = registry.commands.get(params.name)
-  if (!entry) return undefined
+  // execute · split = 별도 도구 명령어만 도구 이름이 명령어 ID (그 외 이름 = dispatcher · 더한 도구, 숨김 기록은 invoke 가 한다)
+  if (!entry || (!everyCommand && entry.command.tool !== "standalone")) return undefined
   return exposedRegistry(registry, surfaceOf(principal, "http")).commands.has(entry.id) ? undefined : entry
 }
 

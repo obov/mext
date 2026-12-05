@@ -39,6 +39,8 @@ export interface ManifestCommand {
   task?: { ttlMs: number }
   /** deprecated (specs/http.md §6.2). 없음 = deprecated 아님. 있으면 manifestHash 입력 */
   deprecated?: CommandDeprecation
+  /** 별도 도구 (defineCommand tool: "standalone", §12.2). 명령어 ID 도구로 호출. 없음 = dispatcher 경로. 있으면 manifestHash 입력 */
+  standalone?: true
 }
 
 export interface ManifestNamespace {
@@ -78,6 +80,7 @@ export function describeCommand(entry: RegisteredCommand): ManifestCommand {
   if (entry.outputSchema !== undefined) out.outputSchema = entry.outputSchema
   if (c.task !== undefined) out.task = { ttlMs: c.task.ttlMs }
   if (c.deprecated !== undefined) out.deprecated = { ...c.deprecated }
+  if (c.tool === "standalone") out.standalone = true
   return out
 }
 
@@ -229,7 +232,7 @@ export interface BuildManifestRoute {
 
 /**
  * 명령어 계약의 지문: ID · 별칭 · positional · 입력 스키마 · 안전성 메타데이터 (readOnly · destructive ·
- * requiresConfirmation · needsApproval (조건식일 때만) · scopes) · deprecated (있을 때만) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
+ * requiresConfirmation · needsApproval (조건식일 때만) · scopes) · deprecated · standalone (있을 때만) 의 정규화 JSON (키 정렬, ID 순) sha256 hex.
  * 설명 · examples · outputSchema · task · 파일 경로는 제외 (클라이언트의 help 캐시 · 플래그 파싱에 영향 없음).
  * extra.resources = 자원 uri (고정 URI · 템플릿 원문, §12.3), extra.prompts = 프롬프트 이름 · args JSON Schema (§12.3).
  * 둘 다 없거나 비면 명령어만의 값과 같다.
@@ -253,6 +256,8 @@ export function manifestHash(
       needsApproval: c.needsApproval,
       // deprecated 명령어만 (없으면 속성 생략 = 기존 값과 같다)
       deprecated: c.deprecated,
+      // 별도 도구만 (없으면 속성 생략 = 기존 값과 같다)
+      standalone: c.standalone,
       scopes: [...c.scopes].sort(),
     }))
   const resources = [...(extra.resources ?? [])].sort()

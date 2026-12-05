@@ -77,6 +77,8 @@ export interface MextErrorDetails {
     suggested: string[]
     /** 다음에 볼 help 대상. "help" (루트) · "help users" (네임스페이스) */
     usage: string
+    /** dispatcher 로 부른 별도 도구 명령어 (spec §12.2) 만: 대신 부를 도구 이름 (= 정식 ID) */
+    tool?: string
   }
   INVALID_ARGUMENT: {
     command: string

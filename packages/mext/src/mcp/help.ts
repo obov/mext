@@ -22,7 +22,7 @@ export interface HelpCommandSummary {
   needsApproval?: "conditional"
   /** deprecated 명령어만 (specs/http.md §6.2) */
   deprecated?: CommandDeprecation
-  /** split 노출에서 이 명령어를 호출할 도구 (query · mutate). execute 노출에서는 없음 */
+  /** 이 명령어를 호출할 도구: split = query · mutate, 별도 도구 (§12.2) = 명령어 ID. execute 의 그 외 명령어 = 없음 */
   tool?: string
 }
 
@@ -59,7 +59,7 @@ export interface CommandHelp extends Omit<ManifestCommand, "file"> {
 export type Help = RootHelp | NamespaceHelp | CommandHelp
 
 export interface HelpOptions {
-  /** 명령어 → 호출할 도구 이름. split 노출이 지정 */
+  /** 명령어 → 호출할 도구 이름. split 노출 · 별도 도구가 지정 */
   toolFor?: (entry: RegisteredCommand) => string | undefined
 }
 
@@ -140,7 +140,8 @@ export function formatHelp(value: Help, call = "execute"): string {
     const width = Math.max(...commands.map((c) => c.id.length))
     for (const c of commands) {
       const flags = safetyFlags(c)
-      const via = c.tool !== undefined ? ` (via ${c.tool})` : ""
+      // 별도 도구 (§12.2) = tool 이 명령어 ID
+      const via = c.tool === undefined ? "" : c.tool === c.id ? " (separate tool)" : ` (via ${c.tool})`
       lines.push(`  ${c.id.padEnd(width)}  ${withDeprecation(c.description, c.deprecated)}${flags ? ` [${flags}]` : ""}${via}`)
     }
   }
@@ -157,7 +158,7 @@ export function formatHelp(value: Help, call = "execute"): string {
     const flags = safetyFlags(value)
     lines.push(`Safety: ${flags || "none"}`)
     if (value.scopes.length > 0) lines.push(`Scopes: ${value.scopes.join(", ")}`)
-    if (value.tool !== undefined) lines.push(`Tool: ${value.tool}`)
+    if (value.tool !== undefined) lines.push(`Tool: ${value.tool}${value.tool === value.id ? " (separate tool)" : ""}`)
     lines.push("Input schema:", JSON.stringify(value.inputSchema, null, 2))
     if (value.examples.length > 0) {
       lines.push("Examples:")

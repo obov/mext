@@ -139,6 +139,11 @@ export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType
    */
   expose?: Exposure
   /**
+   * 별도 도구 (spec §12.2). "standalone" = execute · split 노출에서도 이 명령어를 명령어별 도구로 노출하고
+   * dispatcher 경로 (execute · query · mutate) 에서 뺀다. 클라이언트의 도구별 허용 · 거부용. tools: "command" 에서는 효과 없음
+   */
+  tool?: "standalone"
+  /**
    * 실행 가드 (spec §4). 입력 검증 뒤 · 확인 (requiresConfirmation) 과 execute 전에 호출한다. scopes 검사는 그 전에 그대로.
    * true 만 통과. 그 외 반환값 (false · undefined · 반환 없음) · 예외 = PERMISSION_DENIED (reason "authorize").
    * 반환 타입이 boolean 이라 반환 없는 가드 · `return user?.isAdmin` (boolean | undefined) 은 컴파일 오류다.
@@ -205,6 +210,8 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown, O ext
   readonly audit?: Readonly<CommandAudit<I>>
   /** 표면별 노출 (§4). 없음 = 모든 표면 */
   readonly expose?: Exposure
+  /** 별도 도구 (§12.2). 없음 = dispatcher 경로 */
+  readonly tool?: "standalone"
   /** 실행 가드 (§4). 없음 = 가드 없음. lazy Registry 의 메타데이터 명령어에는 없다 (모듈 로드 후의 명령어에서 읽는다) */
   authorize?(input: z.output<I>, ctx: CommandContext): boolean | Promise<boolean>
   /** HTTP API 메타데이터 (specs/http.md §3.1). 없음 = 기본 경로, false = HTTP API 에 없다 */
@@ -250,6 +257,9 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
   }
   const audit = d.audit === undefined ? undefined : Object.freeze({ ...d.audit })
+  if (d.tool !== undefined && d.tool !== "standalone") {
+    throw new TypeError('defineCommand: tool must be "standalone"')
+  }
   if (d.expose !== undefined) {
     const problem = exposeProblem(d.expose)
     if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
@@ -305,6 +315,7 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     ...(task ? { task } : {}),
     ...(audit ? { audit } : {}),
     ...(expose ? { expose } : {}),
+    ...(d.tool === "standalone" ? { tool: "standalone" as const } : {}),
     ...(authorize
       ? {
           authorize(input: z.output<I>, ctx: CommandContext) {

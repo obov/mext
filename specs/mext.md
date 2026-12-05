@@ -1316,7 +1316,7 @@ export default defineCommand({
 값             "standalone" 만. 그 외 = defineCommand TypeError. 없음 = 지금 동작 (dispatcher 경로)
 도구           위 명령어별 도구와 같은 계산: 이름 = 명령어 ID, inputSchema · outputSchema · annotations · title · icons · _meta["dev.mext/command"]
 목록 순서      dispatcher (execute · query, mutate) 뒤에 명령어 ID 순. ui 명령어의 더한 도구 (specs/apps.md §5) 와 같은 줄에 ID 순
-dispatcher     execute · query · mutate 로 그 명령어 (ID · 별칭) 를 부르면 UNKNOWN_COMMAND. 본문 = { command, suggested: [], usage },
+dispatcher     execute · query · mutate 로 그 명령어 (ID · 별칭) 를 부르면 UNKNOWN_COMMAND. 본문 = { command (정식 ID), suggested: [], usage: "help <id>", tool: "<id>" },
                message = 'Command "<id>" is a separate tool. Call the "<id>" tool directly.'. 감사 이벤트 없음 (UNKNOWN_COMMAND 와 같다)
                dispatcher 도구 설명의 명령어 목록에서 빠진다. execute 의 annotations (readOnlyHint · destructiveHint) 계산에서도 빠진다
                split: readOnly 명령어도 query 에서 빠진다
@@ -1329,7 +1329,8 @@ ui 명령어      별도 도구 하나 (_meta.ui 포함). 더한 도구를 따�
 expose         숨긴 표면 = 별도 도구도 목록에 없음. 이름으로 부르면 등록되지 않은 도구 (SDK 오류)
 감사           HTTP 의 숨긴 별도 도구 호출 = includeHidden 기록 (tools: "command" 와 같은 지점, §11.1). stdio = 기록 없음 (같은 제약)
 원격 CLI       help · 내장 manifest 의 standalone: true = 명령어 ID 도구로 호출 (인자 = input). 그 외 = dispatcher 그대로
-타입 client    tools/list 도구 _meta["dev.mext/command"].standalone = 명령어 ID 도구로 호출 (specs/client.md §2.2)
+타입 client    split = help 의 standalone, execute = dispatcher 의 UNKNOWN_COMMAND details.tool 을 배워 그 도구로 1회 다시 부르고 이후 바로 그 도구
+               (execute 의 호출당 요청 1회 유지, specs/client.md §2.2)
 command 노출   효과 없음 (모든 명령어가 이미 도구). manifest 의 standalone 표시는 그대로 싣는다
 ```
 

@@ -97,7 +97,7 @@ npx mext run --url https://api.example.com/mcp users get usr_123
 npx mext logout --url https://api.example.com/mcp
 ```
 
-설정 (`mext.config.ts`, 선택): `commandsDir` · `resourcesDir` · `promptsDir` · `routesDir` · `app` (ctx.app) · `onStart` · `onClose` (app 시작 · 종료 hook: 있으면 app 을 시작 시 만들고 요청 전 `onStart(app, { transport })`, 종료 신호 뒤 서버 정리 후 `onClose`. 시점: [specs/mext.md §10](specs/mext.md)) · `auth` (Authorization → 주체) · `tools` (`execute` · `split` · `command`) · `server` (`host` · `port` · `allowedOrigins` · `allowedHosts` = 허용 Host, 기본 검사 없음. 둘 다 목록 또는 요청마다 부르는 함수 `(origin) => boolean | Promise<boolean>` · `maxBodyBytes` = POST /mcp 본문 상한, 기본 4 MiB) · `routes` (모든 route 의 `auth` · `origin` · `maxBodyBytes` 기본값, route export 가 덮어씀) · `oauth` · `localPrincipal` · `cli` · `mcp` · `secret` · `state`.
+설정 (`mext.config.ts`, 선택): `commandsDir` · `resourcesDir` · `promptsDir` · `routesDir` · `app` (ctx.app) · `onStart` · `onClose` (app 시작 · 종료 hook: 있으면 app 을 시작 시 만들고 요청 전 `onStart(app, { transport })`, 종료 신호 뒤 서버 정리 후 `onClose`. 시점: [specs/mext.md §10](specs/mext.md)) · `auth` (Authorization → 주체) · `tools` (`execute` · `split` · `command`. execute · split 에서도 명령어 `tool: "standalone"` = 그 명령어만 별도 도구로 노출하고 dispatcher 경로에서 뺀다, 클라이언트의 도구별 허용 · 거부용: [specs/mext.md §12.2](specs/mext.md)) · `server` (`host` · `port` · `allowedOrigins` · `allowedHosts` = 허용 Host, 기본 검사 없음. 둘 다 목록 또는 요청마다 부르는 함수 `(origin) => boolean | Promise<boolean>` · `maxBodyBytes` = POST /mcp 본문 상한, 기본 4 MiB) · `routes` (모든 route 의 `auth` · `origin` · `maxBodyBytes` 기본값, route export 가 덮어씀) · `oauth` · `localPrincipal` · `cli` · `mcp` · `secret` · `state`.
 
 ## MCP 확장 기능 (resources · prompts · tasks …)
 

@@ -67,6 +67,8 @@ export interface DispatcherTool {
   appOnly?: true
   /** execute · split 에 ui 명령어마다 더 등록한 도구 (specs/apps.md §5). 미지원 클라이언트의 tools/list 에서 뺀다 */
   added?: true
+  /** execute · split 의 별도 도구 (tool: "standalone", spec §12.2). 미지원 클라이언트에서도 남긴다 (_meta.ui 만 뺀다) */
+  standalone?: true
   /** 확장 기능의 _meta 출력 (specs/extensions.md §4). requires 를 채우지 못한 클라이언트의 tools/list 에서 그 키만 뺀다 */
   featureMeta?: readonly FeatureMetaEntry[]
   /** command 노출: 도구 title (명령어 title, 없으면 ID = annotations.title 과 같은 값). dispatcher = annotations.title */
@@ -107,11 +109,20 @@ const DESCRIPTION_COMMAND_LIMIT = 50
 export function dispatcherTools(registry: Registry, exposure: ToolExposure = "execute", options: DispatcherToolOptions = {}): DispatcherTool[] {
   const all = [...registry.commands.values()]
   if (exposure === "command") return all.map((e) => commandTool(e, options))
-  const added = all.filter((e) => e.ui !== undefined).map((e): DispatcherTool => ({ ...commandTool(e, options), added: true }))
-  // feedback 안내 (specs/feedback.md §4 hints.tool): 이 보기에 feedback 명령어가 있을 때만
+  // 별도 도구 (§12.2) = 명령어별 도구 하나 (ui 명령어도 더한 도구를 따로 두지 않는다), ui 명령어 = 더한 도구 (specs/apps.md §5). ID 순
+  const extra = all
+    .filter((e) => isStandalone(e) || e.ui !== undefined)
+    .map((e): DispatcherTool => (isStandalone(e) ? { ...commandTool(e, options), standalone: true } : { ...commandTool(e, options), added: true }))
+  // feedback 안내 (specs/feedback.md §4 hints.tool): 이 보기에 feedback 명령어가 있을 때만 (별도 도구면 dispatcher 안내 없음)
   const runtime = feedbackRuntime(registry)
-  const hint = runtime && runtime.hints.tool && registry.commands.has(runtime.commandId) ? feedbackHint(runtime.commandId) : undefined
-  return [...dispatchers(all, exposure, hint), ...added]
+  const feedback = runtime && runtime.hints.tool ? registry.commands.get(runtime.commandId) : undefined
+  const hint = runtime && feedback && !isStandalone(feedback) ? feedbackHint(runtime.commandId) : undefined
+  return [...dispatchers(all.filter((e) => !isStandalone(e)), exposure, hint), ...extra]
+}
+
+/** 별도 도구 명령어 (defineCommand tool: "standalone", spec §12.2) */
+export function isStandalone(entry: RegisteredCommand): boolean {
+  return entry.command.tool === "standalone"
 }
 
 function dispatchers(all: readonly RegisteredCommand[], exposure: "execute" | "split", hint?: string): DispatcherTool[] {
@@ -233,7 +244,7 @@ export async function callDispatcher(
           message: "expected string",
         })
       }
-      const toolFor = splitToolFor(options.tools)
+      const toolFor = helpToolFor(options.tools)
       // help = 주체의 표면에서 보이는 명령어만 (§4 expose). 실행은 invoke 가 같은 판정을 한다.
       // 화면 전용 명령어 = 목록 · 대상 모두 없다 (호스트가 거를 수 없는 목록, specs/apps.md §5). 호출은 된다
       const view = withoutAppOnly(exposedRegistry(registry, surfaceOf(options.principal, options.transport ?? "local")))
@@ -243,7 +254,7 @@ export async function callDispatcher(
     const { input, tools: _tools, urlElicitationError: _legacy, ...invokeOptions } = options
     const result = input
       ? await invokeRound(registry, tool, command, args, invokeOptions, input)
-      : await invoke(registry, command, args, { ...invokeOptions, readOnly: tool.readOnly })
+      : await invoke(registry, command, args, { ...invokeOptions, readOnly: tool.readOnly, ...viaOf(tool) })
     if ("resultType" in result) return result
     if (result.detached !== undefined) return result.detached as CreateTaskResult
     return valueResult(result.value, result.content)
@@ -282,7 +293,7 @@ async function invokeRound(
 ): Promise<InvokeResult | InputRequiredResult> {
   const { ask: _ask, ...rest } = options
   const modes = { form: input.elicitation, url: input.urlElicitation === true }
-  if (!modes.form && !modes.url) return invoke(registry, command, args, { ...rest, readOnly: tool.readOnly })
+  if (!modes.form && !modes.url) return invoke(registry, command, args, { ...rest, readOnly: tool.readOnly, ...viaOf(tool) })
   const binding: RequestStateBinding = {
     principal: `${options.principal.kind}:${options.principal.id}`,
     tool: tool.name,
@@ -303,6 +314,7 @@ async function invokeRound(
       signal,
       ask: session.ask,
       readOnly: tool.readOnly,
+      ...viaOf(tool),
       // 입력 대기로 끝난 라운드 = 감사 이벤트 없음 (§11.1)
       pendingInput: () => hasPending(session),
     })
@@ -425,12 +437,24 @@ function dispatcherArgumentError(
   })
 }
 
-function splitToolFor(tools: readonly DispatcherTool[] | undefined): ((e: RegisteredCommand) => string) | undefined {
-  if (!tools || tools.length < 2) return undefined
-  const query = tools.find((t) => t.readOnly)?.name
-  const mutate = tools.find((t) => !t.readOnly)?.name
-  if (query === undefined || mutate === undefined) return undefined
-  return (e) => (e.command.readOnly ? query : mutate)
+/** dispatcher 도구 호출 = invoke 의 via (별도 도구 명령어 거부, §12.2). 명령어별 도구 = 없음 */
+function viaOf(tool: DispatcherTool): { via?: string } {
+  return tool.command === undefined ? { via: tool.name } : {}
+}
+
+/**
+ * help 의 tool 필드: 별도 도구 명령어 = 명령어 ID (§12.2), split = query · mutate. execute 의 그 외 명령어 = 없음.
+ * 별도 도구도 split 도 없으면 undefined (help 결과 = 지금과 같다)
+ */
+function helpToolFor(tools: readonly DispatcherTool[] | undefined): ((e: RegisteredCommand) => string | undefined) | undefined {
+  if (!tools) return undefined
+  const dispatchers = tools.filter((t) => t.command === undefined)
+  const query = dispatchers.find((t) => t.readOnly)?.name
+  const mutate = dispatchers.find((t) => !t.readOnly)?.name
+  const split = dispatchers.length >= 2 && query !== undefined && mutate !== undefined
+  const standalone = tools.some((t) => t.standalone === true)
+  if (!split && !standalone) return undefined
+  return (e) => (isStandalone(e) ? e.id : split ? (e.command.readOnly ? query : mutate) : undefined)
 }
 
 function describeTool(name: string, lead: string, commands: readonly RegisteredCommand[], note?: string): string {

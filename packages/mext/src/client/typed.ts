@@ -217,6 +217,8 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
   let server: Promise<ServerInfo> | undefined
   let listing: Promise<RemoteTool[]> | undefined
   let helps = new Map<string, Promise<Help>>()
+  /** 별도 도구 명령어 (mext.md §12.2): 부른 ID · 별칭 → 도구 이름 (정식 ID). dispatcher 의 UNKNOWN_COMMAND details.tool 로 배운다 */
+  const standaloneIds = new Map<string, string>()
   let knownHash: string | undefined
   const refresh = (): void => {
     server = undefined
@@ -341,8 +343,12 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
   const target = async (id: string, input: Record<string, unknown>, o: RequestOptions): Promise<{ tool: RemoteTool; args: Record<string, unknown> }> => {
     const exposure = await exposureOf(o)
     if (exposure === "command") return { tool: { name: id }, args: input }
+    // 별도 도구 (mext.md §12.2) = 명령어 ID 도구, 인자 = input. 알게 된 ID (UNKNOWN_COMMAND details.tool) 만 (execute 의 요청 수 유지)
+    const known = standaloneIds.get(id)
+    if (known !== undefined) return { tool: { name: known }, args: input }
     if (exposure === "execute") return { tool: dispatcherTool("execute"), args: { command: id, args: input } }
     const info = await describe(id, o)
+    if (info.tool === info.id && info.standalone === true) return { tool: { name: info.id }, args: input }
     return { tool: dispatcherTool(info.tool ?? (info.readOnly ? "query" : "mutate")), args: { command: id, args: input } }
   }
 
@@ -428,6 +434,12 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
         const canonical = error instanceof RemoteRpcError && tool.name === id ? await canonicalId(id, o) : undefined
         if (canonical === undefined) throw error
         result = await remote.callTool({ name: canonical }, args, callOptions)
+      }
+      // dispatcher 로 부른 별도 도구 명령어 (§12.2) = UNKNOWN_COMMAND details.tool → 그 도구로 1회 다시 (이후 바로 그 도구)
+      const separate = tool.name !== id ? separateToolOf(result) : undefined
+      if (separate !== undefined) {
+        standaloneIds.set(id, separate)
+        result = await remote.callTool({ name: separate }, input, callOptions)
       }
       if (isTaskResult(result)) result = await waitTask(result, id, o)
       return finish(result, id, o)
@@ -659,6 +671,14 @@ function taskStatus(taskId: string, view: Record<string, unknown>): TaskStatus {
 }
 
 /* 노출 방식 */
+
+/** dispatcher 결과가 별도 도구 안내 (UNKNOWN_COMMAND details.tool, mext.md §12.2) 면 그 도구 이름 */
+function separateToolOf(result: CallToolResult): string | undefined {
+  if (result.isError !== true) return undefined
+  const sc = result.structuredContent
+  const body = isRecord(sc) && isRecord(sc.error) ? sc.error : undefined
+  return body?.code === "UNKNOWN_COMMAND" && typeof body.tool === "string" ? body.tool : undefined
+}
 
 function isExposure(value: unknown): value is ToolExposure {
   return value === "execute" || value === "split" || value === "command"
