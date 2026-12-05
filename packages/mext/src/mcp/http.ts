@@ -1,3 +1,4 @@
+import { createApprovals, type Approvals } from "../approval.ts"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
@@ -179,6 +180,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
         routes: options.routes,
         app: onceApp(app),
         resourceUpdated,
+        ...optionalApprovals(createApprovals(options.approval, options.state)),
         guard: routeGuard(options, originOk, report),
         maxBodyBytes: options.server?.maxBodyBytes ?? MAX_BODY_BYTES,
         ...(options.routeDefaults ? { defaults: options.routeDefaults } : {}),
@@ -493,6 +495,7 @@ function httpApiHandler(
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
+    ...(options.state ? { state: options.state } : {}),
     ...(options.requestStateKey !== undefined ? { requestStateKey: options.requestStateKey } : {}),
     // ctx.settings = MCP 도구 호출과 같은 저장값 (specs/extensions.md §3.3). state 없음은 서버 factory 가 먼저 거부한다
     ...(options.extensions?.settings && options.state
@@ -844,4 +847,9 @@ function hasProgressToken(body: unknown): boolean {
 
 function formatHost(host: string): string {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
+}
+
+/** route ctx.approvals (URL 승인, §4). approval.url + state 가 있을 때만 */
+function optionalApprovals(approvals: Approvals | undefined): { approvals?: Approvals } {
+  return approvals ? { approvals } : {}
 }

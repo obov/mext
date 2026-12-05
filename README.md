@@ -121,6 +121,11 @@ secret: process.env.APP_SECRET,   // 선택. MRTR requestState 서명 (다중 �
 state: memoryState(),             // 단일 프로세스. 다중 인스턴스 = 도입 프로젝트가 구현한 { store, bus } (Redis 등)
 ```
 
+URL 승인 (실험적): `approval: { surfaces: { mcp: "url" }, url: { page: (id) => \`${APP_URL}/approve/${id}\` } }` = 승인 필요 명령어를 도입 프로젝트의 승인 페이지 (route) 에서 승인받는다.
+승인은 명령어 · 검증된 입력 · 주체에 묶이고 한 번만 쓰이며 만료된다 (요청 10분 · 승인 5분, `requestTtlMs` · `grantTtlMs`). `state.store.take` (원자적 get + delete) 필수 (`memoryState()` 는 있음).
+승인 페이지 = route `ctx.approvals` 의 `read(id)` · `grant(id, { principalId })` (요청 주체와 다르면 거부) · `deny(id)`. 클라이언트 = MCP 표준 URL 모드 (2025-11-25 = `-32042`).
+agent 행위자는 기본 거부, `allowAgent: true` 면 허용. 이때 승인 페이지는 passkey (WebAuthn `userVerification: "required"`) 재확인을 둔다: 브라우저를 조작하는 에이전트가 사용자 세션으로 승인을 누를 수 있다. 예제 07 · 사양 [specs/mext.md §4 URL 승인](specs/mext.md).
+
 task 명령어: tasks 확장을 선언한 MCP 클라이언트 = `CreateTaskResult` → `tasks/get` 폴링 (`ctx.ask` = input_required → `tasks/update`, 취소 = `tasks/cancel`). 그 외 = 동기 실행.
 `mext run --url` 은 task 를 끝날 때까지 폴링한다 (진행 = statusMessage, input_required = 같은 프롬프트, Ctrl-C = `tasks/cancel` 후 exit 130). 출력 · exit code = 동기 실행과 같다.
 자원 · 프롬프트 · route 는 CLI 에 노출하지 않는다. 사양: [specs/mext.md §12](specs/mext.md).
@@ -472,7 +477,7 @@ examples/03-auth-confirm   auth · scopes · destructive 확인 (MRTR) · mext l
 examples/04-long-running   ctx.progress · ctx.signal 취소 · instrumentation.ts
 examples/05-local-bin      로컬 bin (cli.local) · CommandError · cli.errors · mcp serve
 examples/06-resources      resources · prompts · completion · tools: "command" (outputSchema)
-examples/07-stateful       state (memoryState) · tasks · subscriptions/listen · URL 모드 ctx.ask · routes
+examples/07-stateful       state (memoryState) · tasks · subscriptions/listen · URL 모드 ctx.ask · routes · URL 승인 (실험적)
 examples/08-actions        호출자 (ctx.caller) · expose · authorize · 승인 · 감사 · 타입 client · mext inspect 데모 (npm run demo)
 examples/09-http-api       HTTP API: 쿠키 세션 · 버전 2개 · 변환 파일 · OpenAPI · 타입 client HTTP 모드 · @obov/mext/action 웹 앱 한 장
 examples/10-apps           MCP Apps: 화면 명령어 (ui) · 화면 전용 명령어 (authorize) · 도메인 상태 승인 · 공식 Inspector --app-info · feedback (화면 오류)

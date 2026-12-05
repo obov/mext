@@ -14,11 +14,18 @@
                       scopes 합집합 · expose 표면마다 AND · 승인 = 어느 단계든 true 면 항상, 조건식은 루트부터 OR (명령어 false 로 못 풂).
                       invoke · help · manifest (commands[].policies) · tools: "command" _meta · 고객 CLI · OpenAPI 가 합친 값.
                       mext build 표 Policy 열 (정책이 있을 때만) · mext dev 감시 대상. export definePolicy · isPolicy · applyPolicies
+URL 승인 (실험적)     approval.surfaces 값 "url" + approval.url { page, requestTtlMs?, grantTtlMs?, allowAgent? } (specs/mext.md §4 URL 승인).
+                      승인 = 도입 프로젝트 승인 페이지 (route ctx.approvals: read · grant(id, { principalId }) · deny). 명령어 · 검증된 입력 ·
+                      주체에 묶인 일회성 grant (store.take 로 소비), 요청 10분 · 승인 5분 만료. 클라이언트 = MCP URL 모드 elicitation
+                      (2025-11-25 = UrlElicitationRequiredError -32042, 2026-07-28 url 미선언 = INPUT_UNAVAILABLE + url). agent 행위자 =
+                      allowAgent: true 일 때만 (승인 페이지 passkey 권장). 감사 approval.approvalId · approver. MextStore.take? (선택,
+                      memoryState 구현). 예제 07 rollback · routes/approve/[id]
 ```
 
 ### 바뀜
 
 ```text
+approval 설정 오류    approval.surfaces 값 오류 문구 = must be "ask", "client" or "url". "url" 표면 = approval.url · state.store.take 없으면 설정 오류
 _policy.ts 파일명     commands/ 아래 _policy.ts 는 명령어 정책으로 읽는다. default export 가 definePolicy 아님 · 모르는 키 · 형식 오류 =
                       빌드 오류 INVALID_POLICY (mext dev = 로드 오류), import 실패 = LOAD_FAILED. _ 폴더 안의 _policy.ts 는 무시
 ```

@@ -4,7 +4,9 @@ import { exposedRegistry } from "../expose.ts"
 import { errorExtras, isDeclaredError, MextError } from "../errors.ts"
 import { feedbackHint, feedbackRuntime } from "../feedback.ts"
 import { mergeFeatureMeta, toolFeatureMeta, type FeatureMetaEntry } from "../features.ts"
-import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
+import { randomUUID } from "node:crypto"
+import { UrlElicitationRequiredError } from "@modelcontextprotocol/server"
+import { approvalLinkOf, invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
 import type { JsonSchema, RegisteredCommand, Registry } from "../registry.ts"
 import { describeCommand } from "../manifest.ts"
 import { withDeprecation } from "../http/definition.ts"
@@ -197,6 +199,11 @@ export interface DispatchOptions extends Omit<InvokeOptions, "readOnly"> {
    * (ask 옵션 무시). requiresConfirmation 확인도 이 경로
    */
   input?: InputRound & { signer: RequestStateSigner }
+  /**
+   * MCP 2025-11-25 요청 (envelope 없음). URL 승인 (§4) 의 "물을 수 없음" = UrlElicitationRequiredError (-32042, MCP 표준) 로 던진다.
+   * 2026-07-28 에는 -32042 가 없다 (URL 모드 = InputRequiredResult 만)
+   */
+  urlElicitationError?: boolean
 }
 
 /** tools/call 결과: 완료 (CallToolResult 형태) · 입력 요청 (InputRequiredResult) · task 생성 (options.detach, §12.6) */
@@ -233,7 +240,7 @@ export async function callDispatcher(
       const value = help(view, target, toolFor ? { toolFor } : {})
       return { content: [{ type: "text", text: formatHelp(value, tool.name) }], structuredContent: value }
     }
-    const { input, tools: _tools, ...invokeOptions } = options
+    const { input, tools: _tools, urlElicitationError: _legacy, ...invokeOptions } = options
     const result = input
       ? await invokeRound(registry, tool, command, args, invokeOptions, input)
       : await invoke(registry, command, args, { ...invokeOptions, readOnly: tool.readOnly })
@@ -241,6 +248,10 @@ export async function callDispatcher(
     if (result.detached !== undefined) return result.detached as CreateTaskResult
     return valueResult(result.value, result.content)
   } catch (error) {
+    const link = options.urlElicitationError === true ? approvalLinkOf(error) : undefined
+    if (link) {
+      throw new UrlElicitationRequiredError([{ mode: "url", elicitationId: randomUUID(), url: link.url, message: link.message }], link.message)
+    }
     return errorResult(error)
   }
 }

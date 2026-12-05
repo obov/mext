@@ -8,6 +8,9 @@ export const CALLERS = {
   anon: ANONYMOUS,
   web: { id: "u_web", kind: "token", scopes: ["*"], surface: "web", actor: { kind: "human", id: "u_web" } },
   agent: { id: "u_agent", kind: "token", scopes: ["*"], actor: { kind: "agent", id: "bot" } },
+  // URL 승인 표면 (mext.md §4 URL 승인): approval.surfaces.kiosk = "url"
+  kiosk: { id: "u_kiosk", kind: "token", scopes: ["*"], surface: "kiosk", actor: { kind: "human", id: "u_kiosk" } },
+  kioskbot: { id: "u_kioskbot", kind: "token", scopes: ["*"], surface: "kiosk", actor: { kind: "agent", id: "bot" } },
 } satisfies Record<string, Principal>
 
 export type CallerName = keyof typeof CALLERS

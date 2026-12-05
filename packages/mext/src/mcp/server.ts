@@ -444,6 +444,9 @@ async function runTool(
       ...(options.transport ? { transport: options.transport } : {}),
       ...(options.audit ? { audit: options.audit } : {}),
       ...(options.approval ? { approval: options.approval } : {}),
+      ...(options.state ? { state: options.state } : {}),
+      // 2025 레거시 요청 = URL 승인 링크를 -32042 로 (§4 URL 승인)
+      ...(requestEnvelope(ctx) === undefined ? { urlElicitationError: true } : {}),
       // 요청 _meta 의 확인 표시 (§4 승인). 인정 여부는 invoke 가 표면의 확인 방식 · 행위자로 판정한다
       confirmed: isApprovalMark((ctx.mcpReq._meta as Record<string, unknown> | undefined)?.[APPROVAL_META_KEY]),
       ...(task ? { detach: task.detach } : {}),

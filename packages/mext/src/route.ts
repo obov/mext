@@ -1,3 +1,4 @@
+import type { Approvals } from "./approval.ts"
 import { readdirSync, statSync, type Dirent } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -28,6 +29,8 @@ export interface RouteContext {
   resourceUpdated(uri: string): Promise<void>
   /** 설정 auth 가 만든 주체. 모듈이 export auth (true · "optional") 를 둔 route 만, 그 외 undefined */
   principal?: Principal
+  /** URL 승인 API (§4, 실험적). approval.url + state 가 있을 때만, 그 외 undefined */
+  approvals?: Approvals
 }
 
 /** routes/ 모듈의 GET · POST · PUT · PATCH · DELETE export */
@@ -279,6 +282,8 @@ export interface RouteDispatchOptions {
   log?: (line: string) => void
   /** ctx.resourceUpdated. 기본 = no-op (uri 형식만 검사) */
   resourceUpdated?: (uri: string) => Promise<void>
+  /** ctx.approvals (URL 승인). 기본 = 없음 */
+  approvals?: Approvals
   /** export origin · auth 판정 (HTTP 어댑터). 없으면 그 export 를 둔 route = 500 (구성 오류) */
   guard?: RouteGuard
   /** export maxBodyBytes = true 의 상한 (server.maxBodyBytes). 기본 MAX_BODY_BYTES */
@@ -395,6 +400,7 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
         signal: request.signal,
         resourceUpdated,
         ...(principal !== undefined ? { principal } : {}),
+        ...(options.approvals ? { approvals: options.approvals } : {}),
       }
       const response: unknown = await handler(input, ctx)
       if (limited?.exceeded()) {

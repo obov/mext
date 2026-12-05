@@ -1254,6 +1254,65 @@ describe("07-stateful: memoryState · tasks · subscriptions/listen · URL 모�
     assert.deepEqual(retry.structuredContent, { user: "carol", repos: ["carol/api", "carol/web"] })
   })
 
+  test("rollback: URL 승인 (실험적) → routes/approve/[id] 에서 그 사용자가 승인 → 재시도 = 실행. 일회성", async () => {
+    const urlClient: CallOptions = { token: "demo-dave", capabilities: { elicitation: { url: {} } } }
+    const first = await call(http.url, "rollback", { env: "staging" }, urlClient)
+    assert.equal(first.resultType, "input_required")
+    const request = first.inputRequests["ask-0"].params
+    assert.equal(request.mode, "url")
+    assert.match(request.message, /^Approve rollback on the approval page, then continue\. This command is destructive\.$/)
+    const link = new URL(request.url)
+    assert.match(link.pathname, /^\/approve\/[A-Za-z0-9_-]+$/)
+    const page = (token: string, body?: unknown) =>
+      fetch(new URL(link.pathname, http.url), {
+        method: body === undefined ? "GET" : "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+
+    // 승인 페이지: 로그인 필수 · 요청 주체만 본다 · 다른 사용자의 승인 = 403
+    assert.equal((await page("bad")).status, 401)
+    const view = await page("demo-dave")
+    assert.equal(view.status, 200)
+    const shown = await view.json()
+    assert.equal(shown.command, "rollback")
+    assert.deepEqual(shown.input, { env: "staging" })
+    assert.equal(shown.principal.id, "dave")
+    assert.equal((await page("demo-erin")).status, 404)
+    assert.equal((await page("demo-erin", { decision: "approve" })).status, 403)
+
+    // 승인 전 재시도 = 다시 같은 URL 을 묻는다 (같은 라운드의 다음 입력 요청 ask-1)
+    const accept = { "ask-0": { action: "accept" } }
+    const waiting = await call(http.url, "rollback", { env: "staging" }, { ...urlClient, inputResponses: accept })
+    assert.equal(waiting.resultType, "input_required")
+    assert.equal(waiting.inputRequests["ask-1"].params.url, request.url)
+
+    assert.deepEqual(await (await page("demo-dave", { decision: "approve" })).json(), { ok: true })
+    const done = await call(http.url, "rollback", { env: "staging" }, { ...urlClient, inputResponses: accept })
+    assert.equal(done.resultType, "complete", JSON.stringify(done))
+    assert.deepEqual(done.structuredContent, { env: "staging", status: "rolled_back" })
+    // 일회성: 같은 호출 = 새 승인 요청. url 미선언 클라이언트 = INPUT_UNAVAILABLE + url
+    const again = errorOf(await call(http.url, "rollback", { env: "staging" }, { token: "demo-dave" }))
+    assert.equal(again.code, "INPUT_UNAVAILABLE")
+    assert.match(again.url, /\/approve\//)
+    assert.notEqual(again.url, request.url)
+
+    // 거절 = 다음 같은 호출 INPUT_DECLINED
+    const pending = new URL(again.url)
+    const denied = await fetch(new URL(pending.pathname, http.url), {
+      method: "POST",
+      headers: { authorization: "Bearer demo-dave", "content-type": "application/json" },
+      body: JSON.stringify({ decision: "deny" }),
+    })
+    assert.deepEqual(await denied.json(), { ok: true, decision: "deny" })
+    assert.equal(errorOf(await call(http.url, "rollback", { env: "staging" }, { token: "demo-dave" })).code, "INPUT_DECLINED")
+
+    // 로컬 CLI = ask 방식 그대로 (--yes)
+    const local = await mext(STATEFUL, ["run", "rollback", "staging", "--yes", "--json"])
+    assert.equal(local.code, 0, local.stderr)
+    assert.deepEqual(json(local.stdout), { env: "staging", status: "rolled_back" })
+  })
+
   test("mext build → mext start: 선언 · task · 자원 · route = mext dev", async () => {
     const built = await buildCopy(STATEFUL)
     const start = await startHttp(built, {}, "start")

@@ -816,8 +816,8 @@ describe("승인 설정 형식", () => {
         ["[]", /approval must be an object/],
         ["{ surface: {} }", /unknown approval key: surface/],
         ["{ surfaces: ['web'] }", /approval\.surfaces must be an object/],
-        ["{ surfaces: { web: 'attest' } }", /approval\.surfaces\.web must be "ask" or "client"/],
-        ["{ surfaces: { web: true } }", /approval\.surfaces\.web must be "ask" or "client"/],
+        ["{ surfaces: { web: 'attest' } }", /approval\.surfaces\.web must be "ask", "client" or "url"/],
+        ["{ surfaces: { web: true } }", /approval\.surfaces\.web must be "ask", "client" or "url"/],
         ["{ surfaces: { 'Web App': 'client' } }", /approval\.surfaces key "Web App" must be a surface name/],
       ]
       for (const [i, [value, message]] of cases.entries()) {
