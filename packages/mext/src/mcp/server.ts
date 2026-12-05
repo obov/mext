@@ -15,6 +15,7 @@ import {
 } from "@modelcontextprotocol/server"
 import { isApprovalMark, type ApprovalConfig } from "../approval.ts"
 import type { AuditConfig } from "../audit.ts"
+import type { EventsConfig } from "../events.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
@@ -91,6 +92,8 @@ export interface McpCoreOptions {
   transport?: Transport
   /** 감사 (config.audit, §11.1) */
   audit?: AuditConfig
+  /** 이벤트 (config.events, §11.2) */
+  events?: EventsConfig
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
   approval?: ApprovalConfig
   /**
@@ -443,6 +446,7 @@ async function runTool(
       ...(carrier ? { traceContext: carrier } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
       ...(options.audit ? { audit: options.audit } : {}),
+      ...(options.events ? { events: options.events } : {}),
       ...(options.approval ? { approval: options.approval } : {}),
       ...(options.state ? { state: options.state } : {}),
       // 2025 레거시 요청 = URL 승인 링크를 -32042 로 (§4 URL 승인)

@@ -319,6 +319,7 @@ export function registryFromManifest(
       ...(c.file !== undefined ? { file: c.file } : {}),
       inputSchema: c.inputSchema,
       ...(c.outputSchema !== undefined ? { outputSchema: c.outputSchema } : {}),
+      ...(c.events !== undefined ? { eventSchemas: Object.freeze(c.events) } : {}),
       ...(c.ui !== undefined ? { ui: uiFromManifest(c.ui)! } : {}),
       ...(c.extensions !== undefined ? { extensions: c.extensions } : {}),
       ...(c.featureMeta !== undefined ? { featureMeta: c.featureMeta } : {}),

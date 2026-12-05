@@ -187,7 +187,7 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
 }
 
 /** 이벤트의 호출자 필드 (ctx.caller 와 같은 계산) · apiVersion */
-function callerFields(context: AuditContext): Pick<AuditEvent, "surface" | "transport" | "actor" | "client" | "principal" | "apiVersion"> {
+export function callerFields(context: AuditContext): Pick<AuditEvent, "surface" | "transport" | "actor" | "client" | "principal" | "apiVersion"> {
   const caller = callerOf(context.principal, context.transport ?? "local", context.client, context.surface)
   return {
     surface: caller.surface,

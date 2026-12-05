@@ -25,6 +25,12 @@ URL 승인 (실험적)     approval.surfaces 값 "url" + approval.url { page, re
                       UNKNOWN_COMMAND (details.tool = 부를 도구, 감사 없음), dispatcher 설명 · annotations 에서 빠진다. help 의 tool = 명령어 ID
                       "(separate tool)". manifest standalone: true (그 명령어만 manifestHash 변화). 원격 CLI · 타입 client 가 그 도구로 부른다.
                       HTTP 의 숨긴 별도 도구 호출 = includeHidden 기록. tools: "command" 에는 효과 없음
+이벤트 (webhook)      defineCommand events: { "<이름>": Zod } + ctx.emit(name, payload) (specs/mext.md §11.2). 미선언 이름 · 스키마 불일치 =
+                      TypeError (EXECUTION_ERROR). 성공한 호출만 mext.config.ts events.sink 로 emit 순서대로 응답 전에 전달 (task = 성공 종료 시
+                      + taskId). 실패 · output 검증 실패 · 취소 · MRTR 입력 대기 라운드 = 버림. 이벤트 = { id, name, payload, command, at,
+                      surface, transport, actor, client, principal, traceId, taskId, apiVersion }. sink 예외 = 응답 불변 · onerror (기본 stderr).
+                      manifest commands[].events = JSON Schema (manifestHash 입력 아님). webhookSink({ url, secret }) = Standard Webhooks 서명
+                      JSON POST (secret whsec_ 24–64 바이트, https · 루프백 http, 2xx 아님 · 리디렉션 = 예외). 재시도 · 영속 = core 밖
 ```
 
 ### 바뀜

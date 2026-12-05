@@ -97,7 +97,16 @@ npx mext run --url https://api.example.com/mcp users get usr_123
 npx mext logout --url https://api.example.com/mcp
 ```
 
-설정 (`mext.config.ts`, 선택): `commandsDir` · `resourcesDir` · `promptsDir` · `routesDir` · `app` (ctx.app) · `onStart` · `onClose` (app 시작 · 종료 hook: 있으면 app 을 시작 시 만들고 요청 전 `onStart(app, { transport })`, 종료 신호 뒤 서버 정리 후 `onClose`. 시점: [specs/mext.md §10](specs/mext.md)) · `auth` (Authorization → 주체) · `tools` (`execute` · `split` · `command`. execute · split 에서도 명령어 `tool: "standalone"` = 그 명령어만 별도 도구로 노출하고 dispatcher 경로에서 뺀다, 클라이언트의 도구별 허용 · 거부용: [specs/mext.md §12.2](specs/mext.md)) · `server` (`host` · `port` · `allowedOrigins` · `allowedHosts` = 허용 Host, 기본 검사 없음. 둘 다 목록 또는 요청마다 부르는 함수 `(origin) => boolean | Promise<boolean>` · `maxBodyBytes` = POST /mcp 본문 상한, 기본 4 MiB) · `routes` (모든 route 의 `auth` · `origin` · `maxBodyBytes` 기본값, route export 가 덮어씀) · `oauth` · `localPrincipal` · `cli` · `mcp` · `secret` · `state`.
+설정 (`mext.config.ts`, 선택): `commandsDir` · `resourcesDir` · `promptsDir` · `routesDir` · `app` (ctx.app) · `onStart` · `onClose` (app 시작 · 종료 hook: 있으면 app 을 시작 시 만들고 요청 전 `onStart(app, { transport })`, 종료 신호 뒤 서버 정리 후 `onClose`. 시점: [specs/mext.md §10](specs/mext.md)) · `auth` (Authorization → 주체) · `tools` (`execute` · `split` · `command`. execute · split 에서도 명령어 `tool: "standalone"` = 그 명령어만 별도 도구로 노출하고 dispatcher 경로에서 뺀다, 클라이언트의 도구별 허용 · 거부용: [specs/mext.md §12.2](specs/mext.md)) · `server` (`host` · `port` · `allowedOrigins` · `allowedHosts` = 허용 Host, 기본 검사 없음. 둘 다 목록 또는 요청마다 부르는 함수 `(origin) => boolean | Promise<boolean>` · `maxBodyBytes` = POST /mcp 본문 상한, 기본 4 MiB) · `routes` (모든 route 의 `auth` · `origin` · `maxBodyBytes` 기본값, route export 가 덮어씀) · `oauth` · `localPrincipal` · `cli` · `mcp` · `secret` · `state` · `audit` · `events`.
+
+이벤트 (webhook): 명령어가 `events: { "post.published": z.object({ id: z.string() }) }` 를 선언하고 핸들러가 `ctx.emit("post.published", { id })` 로 내면, 호출이 성공했을 때만 `events.sink` 로 넘긴다 (실패 · 취소 = 버림, task = 성공 종료 시). `webhookSink({ url, secret })` = Standard Webhooks 서명 (`webhook-id` · `webhook-timestamp` · `webhook-signature: v1,…`, secret = `whsec_…`) JSON POST.
+mext 는 1회만 전달한다: 재시도 · 큐 · 영속 (outbox) 은 sink 안에서 도입 프로젝트가 한다. 감사 (`audit`) · `ctx.resourceUpdated` 와는 별개 ([specs/mext.md §11.2](specs/mext.md)).
+
+```ts
+// mext.config.ts
+import { webhookSink } from "@obov/mext"
+events: { sink: webhookSink({ url: "https://hooks.example.com/mext", secret: process.env.WEBHOOK_SECRET! }) },
+```
 
 ## MCP 확장 기능 (resources · prompts · tasks …)
 

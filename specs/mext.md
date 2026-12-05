@@ -141,6 +141,7 @@ examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
 tool                   선택. "standalone" = execute · split 노출에서도 이 명령어를 별도 도구로 노출하고 dispatcher 경로에서 뺀다 (§12.2 별도 도구)
+events                 선택. { "<이름>": Zod 스키마 }. 이 명령어가 ctx.emit 으로 낼 수 있는 이벤트 (§11.2)
 ```
 
 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
@@ -207,6 +208,8 @@ ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (M
                  task 실행 중 = 재실행 없이 대기, tasks/update 로 답 수신 (§12.6)
 ctx.resourceUpdated(uri)
                  자원 갱신 알림 (§12.5). 구독 없음 · 로컬 CLI 실행 = no-op
+ctx.emit(name, payload)
+                 도메인 이벤트 (§11.2). 선언한 이름 · 스키마만. 호출이 성공해야 config.events.sink 로 전달
 ```
 
 구조화 오류
@@ -1215,6 +1218,85 @@ sink 실패     응답을 바꾸지 않는다 (결정). sink 예외는 onerror �
               도입 프로젝트가 한다
 기록 보장     mext 감사 = 실행 후 기록 (핸들러가 끝난 뒤 sink 호출). sink 가 실패하면 실행은 됐고 기록만 없다
               기록이 반드시 남아야 하는 action 은 도입 프로젝트가 핸들러 안에서 자체 저장소에 먼저 기록한다 (실행 전 기록 · 같은 트랜잭션)
+```
+
+### 11.2 이벤트 (events)
+
+명령어가 낸 도메인 이벤트 (`post.published` 등) 를 외부 시스템 (webhook · 큐) 으로 넘긴다. 명령어가 이름 · 페이로드 스키마를 선언하고
+핸들러가 `ctx.emit` 으로 내면, 호출이 성공했을 때만 config.events.sink 로 전달한다. 모양은 감사 (§11.1) 의 sink 와 같다.
+
+```ts
+// commands/posts/publish.ts
+export default defineCommand({
+  description: "Publish a post",
+  input: z.object({ id: z.string() }),
+  events: { "post.published": z.object({ id: z.string(), url: z.string() }) },
+  async execute({ id }, ctx) {
+    const post = await ctx.app.db.posts.publish(id)
+    ctx.emit("post.published", { id, url: post.url })   // 이름 · 페이로드 타입 = events 선언
+    return post
+  },
+})
+
+// mext.config.ts
+import { webhookSink } from "@obov/mext"
+events: {
+  sink: webhookSink({ url: "https://hooks.example.com/mext", secret: process.env.WEBHOOK_SECRET! }),   // 필수. 함수 (event) => unknown
+  onerror: (error) => {},   // 선택. sink 예외 보고. 기본 stderr 1줄
+}
+```
+
+```ts
+interface MextEvent {
+  id: string                         // "evt_<uuid>". 이벤트마다 새 값 (webhook-id)
+  name: string                       // 선언한 이름
+  payload: unknown                   // 스키마로 파싱한 값 (output)
+  command: string                    // 정식 ID (별칭으로 불러도)
+  at: string                         // emit 시각 (ISO 8601)
+  surface: string                    // 감사 이벤트와 같은 호출자 필드 (§11.1)
+  transport: "local" | "http" | "stdio"
+  actor?: Actor
+  client?: ReportedClient            // 자가 신고
+  principal: { id: string; kind: "local" | "token" | "anonymous" }
+  traceId?: string                   // 요청 traceparent 의 traceId
+  taskId?: string                    // 분리 실행 (§12.6)
+  apiVersion?: string                // HTTP API 요청 경로 버전
+}
+```
+
+```text
+선언          defineCommand events = { "<이름>": Zod 스키마 }. 이름 = 소문자 · 숫자 · - · _ 세그먼트를 . 으로 잇는다 (post.published), 128자 이하
+              형식 오류 (이름 · 스키마 아님) = defineCommand TypeError. JSON Schema 로 표현할 수 없는 스키마 = 빌드 오류 SCHEMA_UNREPRESENTABLE
+manifest      commands[].events = { "<이름>": JSON Schema 2020-12 (io output) }. 선언 없음 = 필드 없음
+              manifestHash 입력이 아니다 (outputSchema 와 같은 이유: 호출 계약 · help 캐시 · 플래그 파싱에 영향 없음) (결정)
+ctx.emit      동기. 선언하지 않은 이름 · 스키마 불일치 = TypeError (핸들러가 잡지 않으면 실행 오류 EXECUTION_ERROR)
+              스키마 safeParse (동기). 비동기 refine 스키마 = 불일치와 같다. 실릴 값 = 파싱 결과
+              config.events 가 없어도 검사한다 (전달만 없다)
+전달          핸들러 성공 (output 검증 통과) 뒤, 응답 전에 emit 순서대로 sink 를 1건씩 await. task = 분리 실행이 성공으로 끝날 때 (결과 기록 전)
+버림          핸들러 예외 · output 검증 실패 · 취소 (ctx.signal abort, 반환했어도) · MRTR 입력 대기 라운드 (결과를 버리는 라운드) = 그 호출의
+              이벤트를 전부 버린다. 끝난 호출의 ctx.emit (핸들러가 기다리지 않은 비동기 작업) = 버린다
+대상          모든 어댑터 (mext run · 로컬 bin · HTTP · stdio · HTTP API). readOnly 명령어도 낼 수 있다
+sink 실패     응답을 바꾸지 않는다. 예외 = onerror (기본 stderr "mext: events threw: …"), 다음 이벤트는 계속 전달 (감사 sink 와 같은 원칙)
+재시도 · 저장 core 밖 (결정). mext 는 1회 전달만 한다. 재시도 · 큐 · 영속 (outbox) = sink 안에서 도입 프로젝트가 한다
+              반드시 전달돼야 하는 이벤트 = 핸들러 안에서 자체 저장소 (outbox) 에 같은 트랜잭션으로 기록
+구분          감사 (§11.1) = 누가 무엇을 바꿨는지의 기록 (모든 호출, 실패 포함, mext 가 만든 필드)
+              resourceUpdated (§12.5) = 구독 중인 MCP 클라이언트에 자원 갱신 알림 (uri 만, MCP 세션 안)
+              events = 명령어가 선언한 도메인 이벤트를 외부 시스템으로 (성공한 호출만, 선언한 페이로드)
+              셋은 서로 대체하지 않고 독립이다 (한 호출이 셋 다 낼 수 있다)
+```
+
+webhookSink (Standard Webhooks)
+
+```text
+형식          webhookSink({ url, secret, headers?, timeoutMs?, fetch? }) → sink. 이벤트 1건 = POST 1회
+              서명 규약 = Standard Webhooks (standardwebhooks.com) (결정: 검증 라이브러리가 여러 언어에 있다)
+본문          JSON.stringify(event) (MextEvent 그대로). Content-Type application/json
+헤더          webhook-id = event.id · webhook-timestamp = 전송 시각 (초, 정수) ·
+              webhook-signature = "v1," + base64(HMAC-SHA256(key, `${id}.${timestamp}.${body}`))
+secret        "whsec_" + base64. key = base64 디코드한 바이트, 24–64 바이트. 그 외 = TypeError (생성 시)
+url           https. http = 루프백 (localhost · 127.0.0.1 · [::1]) 만. 그 외 = TypeError (생성 시)
+응답          2xx = 성공. 그 외 상태 · 네트워크 오류 · 시간 초과 (기본 10초) = 예외 (→ onerror). 리디렉션은 따르지 않는다 (예외)
+재시도        없음 (위 재시도 · 저장)
 ```
 
 ## 12. 상태 · MCP 확장 기능

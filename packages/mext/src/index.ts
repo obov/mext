@@ -10,6 +10,7 @@ export type {
   CommandAudit,
   CommandContext,
   CommandDefinition,
+  EventContext,
   ConfirmRequest,
   InputRequest,
   InputSchema,
@@ -96,6 +97,8 @@ export { approvalModeOf, isApprovalMark } from "./approval.ts"
 export type { ApprovalConfig, ApprovalGrantResult, ApprovalMode, ApprovalSignal, ApprovalUrlConfig, Approvals, PendingApproval } from "./approval.ts"
 export { auditHidden, startAudit } from "./audit.ts"
 export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, AuditTrail } from "./audit.ts"
+export { webhookSink } from "./events.ts"
+export type { EventsConfig, EventSchemas, MextEvent, WebhookSinkOptions } from "./events.ts"
 export { feedbackCommandId, feedbackInputSchema } from "./feedback.ts"
 export type {
   FeedbackCategory,
