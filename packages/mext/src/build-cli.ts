@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -6,6 +6,8 @@ import type { RolldownModule, RolldownOutputItem } from "./build.ts"
 import { clientManifest } from "./client/manifest.ts"
 import type { CustomerCliConfig } from "./client/main.ts"
 import { CLI_BUILTIN_COMMANDS, LOCAL_BIN_BUILTIN_COMMANDS, type CliConfig } from "./config.ts"
+import { projectVersion } from "./config.ts"
+export { projectVersion }
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import type { BuildManifest } from "./manifest.ts"
 import type { Registry } from "./registry.ts"
@@ -69,6 +71,8 @@ export interface BuildCustomerCliOptions {
   /** .mext/ 절대 경로 */
   outDir: string
   cli: CliConfig
+  /** 해석한 CLI 버전 (config.ts cliVersion). 없음 = cli.version > package.json version > "0.0.0" */
+  version?: string
   /** 고객 CLI 에 내장할 manifest · manifestHash. expose 사용 시 = mcp 표면에서 보이는 명령어 기준 (§4) */
   manifest: BuildManifest
 }
@@ -79,7 +83,7 @@ export async function buildCustomerCli(options: BuildCustomerCliOptions): Promis
   const url = cli.url
   const dir = join(options.outDir, CLI_DIR)
   mkdirSync(dir, { recursive: true })
-  const version = cli.version ?? projectVersion(options.cwd) ?? "0.0.0"
+  const version = options.version ?? cli.version ?? projectVersion(options.cwd) ?? "0.0.0"
   const packageName = cli.packageName ?? cli.bin
   const bundled = cli.manifest !== false
   const config: CustomerCliConfig = {
@@ -162,15 +166,6 @@ export async function buildCustomerCli(options: BuildCustomerCliOptions): Promis
     form: bundled ? "bundled" : "universal",
     files: [CLI_BIN_FILE, "README.md", "package.json"],
     size: statSync(binPath).size,
-  }
-}
-
-export function projectVersion(cwd: string): string | undefined {
-  try {
-    const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { version?: unknown }
-    return typeof pkg.version === "string" && pkg.version !== "" ? pkg.version : undefined
-  } catch {
-    return undefined
   }
 }
 

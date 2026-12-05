@@ -101,6 +101,7 @@ plugin            선택. target 산출물 manifest 의 원천 (openai = Agent P
 name              필수. Agent Plugins name 규칙: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ · 64자 이하 · -- · .. 없음
 version · description · homepage · repository · license
                   선택. 문자열 (빈 문자열 = 오류)
+version           생략 = 최상위 version > 도입 프로젝트 package.json version (specs/mext.md §10 버전). 셋 다 없음 = plugin.json 에 version 없음
 author            선택. { name?, email?, url? } 문자열
 keywords          선택. 문자열 배열
 readme            선택. "./" 프로젝트 파일 → 모든 묶음의 plugin 루트 README.md (Claude 디렉터리 = README 필수, 40 단어 이상)
@@ -1042,6 +1043,8 @@ mext build (target 없음)              plugin 설정이 있어도 .mext/targets
 commands/ 있는 프로젝트               plugin 전용 판정 (§5.3) 밖: 산출물 · 출력 · 경고가 같다
 mext test --target claude · all     claude 단계 4 (CI 설치) 가 생긴다 (수동 체크리스트 = 5). 단계 이름 install. 이전 --json 기준 파일 =
                                       단계 추가 차이 1번 (다시 저장), claude · gh 없는 환경 = skip
+plugin.version 없음                  최상위 version · package.json version 이 있으면 plugin.json version 이 그 값 (이전 = version 없음).
+                                      openai target = 이전 plugin_version 오류가 그 값으로 통과할 수 있다
 Skill 기본 제외 (§5.1)                skills/ 안 점 파일 · node_modules · __pycache__ · *.pyc · 루트 evals/ 가 묶음에서 빠진다 (이전 = 전부 복사).
                                       그 외 파일만 있던 묶음 = 바이트 단위로 같다
 ```

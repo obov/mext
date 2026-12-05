@@ -188,6 +188,8 @@ export interface BuildManifest extends Omit<Manifest, "commands"> {
   release?: ManifestRelease
   /** mext.config.ts mcp.icons (인라인 값, spec §6). mext start 는 번들 설정의 상대 경로 대신 이 값을 쓴다 */
   mcpIcons?: Icon[]
+  /** 빌드 시점 도입 프로젝트 package.json version (spec §10 버전). mext start 의 serverInfo.version 기본값. 없음 = 생략 */
+  projectVersion?: string
 }
 
 /** .mext/manifest.json 의 변환 파일. 모듈은 그 버전 · 명령어를 처음 부를 때 import */

@@ -562,7 +562,7 @@ export function feedbackHint(commandId: string): string {
 /** 스캔 결과에 내장 명령어 추가. 같은 ID 의 명령어가 있으면 issue (FEEDBACK_CONFLICT) */
 export function withFeedback(
   commands: readonly RegistryCommandInput[],
-  config: { feedback?: FeedbackConfig | true | undefined; state?: MextState | undefined; mcp?: { name?: string } | undefined; cli?: { version?: string } | undefined; secret?: string | undefined },
+  config: { feedback?: FeedbackConfig | true | undefined; state?: MextState | undefined; version?: string | undefined; mcp?: { name?: string; version?: string } | undefined; cli?: { version?: string } | undefined; secret?: string | undefined },
   env: Record<string, string | undefined> = process.env,
 ): { commands: RegistryCommandInput[]; namespaces: RegistryNamespaceInput[]; issues: BuildIssue[] } {
   const feedback = config.feedback
@@ -590,7 +590,8 @@ export function withFeedback(
   if (issues.length > 0) return { commands: [...commands], namespaces: [], issues }
   const server: FeedbackServer = {
     name: config.mcp?.name ?? "mext",
-    ...(config.cli?.version !== undefined ? { version: config.cli.version } : {}),
+    // 보고의 서버 버전 = 설정에 적힌 값만 (mcp.version > version > cli.version). package.json 은 읽지 않는다
+    ...((config.mcp?.version ?? config.version ?? config.cli?.version) !== undefined ? { version: (config.mcp?.version ?? config.version ?? config.cli?.version)! } : {}),
     ...(config.mcp?.name !== undefined ? { mcpName: config.mcp.name } : {}),
   }
   const runtime = feedbackRuntimeFor(feedback, config.secret ?? env.MEXT_SECRET)

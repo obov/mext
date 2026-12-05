@@ -111,6 +111,7 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
         ]
       : []),
     `Start: ${runtimeExec} ${dir}/server.js [--stdio]`,
+    `MCP server: ${result.server.name}@${result.server.version}`,
   ]
   const cli = result.cli
   if (cli) {

@@ -12,12 +12,17 @@
 mext test CI 설치      --target claude · all 단계 4 "CI install" (specs/extensions.md §6.1): 임시 HOME 에서 claude plugin marketplace add →
                       install (claude-code-action 순서) · gh skill install --from-local (gh-aw, gh ≥ 2.90). 없으면 info, --no-install = skip.
                       수동 체크리스트에 CI 버전 고정 안내. CI 에서 묶음 받기 = specs/extensions.md §5.4 · 예제 12 README
+버전 설정             최상위 version · mcp.version (specs/mext.md §10 버전). 우선순위 = 산출물별 (cli · mcp · plugin) > version >
+                      package.json version. 서로 달라도 경고 없음. mext build 출력에 "MCP server: <name>@<version>" 줄
 ```
 
 ### 바뀜
 
 ```text
 mext test 단계        --target claude 의 수동 체크리스트 = 단계 5 (이전 4). --json 기준 파일 = 단계 install 추가 차이 1번 (다시 저장)
+serverInfo.version    기본 = 도입 프로젝트 package.json version (이전 = mext 버전). package.json version 도 없으면 이전과 같다.
+                      mext start 는 빌드 때 값 (manifest projectVersion), 이전 빌드 = 다시 빌드해야 바뀐다
+plugin.version 생략   version · package.json version 이 있으면 plugin.json 에 그 값 (이전 = version 없음)
 ```
 
 ## 0.16.0 — 2026-12-05

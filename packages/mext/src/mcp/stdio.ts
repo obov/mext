@@ -20,6 +20,8 @@ export interface McpStdioOptions {
   tools?: ToolExposure
   /** serverInfo.name. 기본 "mext" */
   name?: string
+  /** serverInfo.version (specs/mext.md §10 버전). 기본 mext 버전 */
+  version?: string
   /** initialize · server/discover 결과 instructions */
   instructions?: string
   /** 서버 capabilities 에 병합 (experimental) */
@@ -87,6 +89,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.app ? { app: options.app } : {}),
     ...(options.tools ? { tools: options.tools } : {}),
     ...(options.name ? { name: options.name } : {}),
+    ...(options.version ? { version: options.version } : {}),
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.extensions ? { extensions: options.extensions } : {}),

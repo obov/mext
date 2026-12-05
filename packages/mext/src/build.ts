@@ -2,9 +2,9 @@ import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import { buildCustomerCli, CLI_DIR, customerCliIssues, projectVersion, type CustomerCliBuild } from "./build-cli.ts"
+import { buildCustomerCli, CLI_DIR, customerCliIssues, type CustomerCliBuild } from "./build-cli.ts"
 import { cliBuildIssues } from "./cli/args.ts"
-import { CONFIG_FILE, isPluginOnlyProject, loadConfig, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
+import { cliVersion, CONFIG_FILE, isPluginOnlyProject, loadConfig, mcpVersion, pluginWithVersion, projectVersion, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir } from "./config.ts"
 import { MextBuildError } from "./errors.ts"
 import { exposedRegistry } from "./expose.ts"
 import { manifestApi, resolveApi } from "./http/config.ts"
@@ -115,6 +115,8 @@ export interface BuildResult {
   cli?: CustomerCliBuild
   /** 로컬 bin (.mext/bin.js). config.cli.local 일 때 */
   localBin?: { bin: string; version: string }
+  /** MCP serverInfo (name · version, spec §10 버전). version 없음 = mext 버전 */
+  server: { name: string; version: string }
   /** 명령어 타입 생성 파일 (config.types 가 있을 때, specs/client.md §4). 절대 경로 */
   types?: string
   /** --target 묶음 (target 하나일 때). dir = 절대 경로 (.mext/targets/<이름>) */
@@ -160,6 +162,8 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const rolldown = await requireRolldown(cwd, "mext build", options.importRolldown)
 
   const config = await loadConfig(cwd)
+  // 버전 (spec §10 버전): package.json version = 빌드 시점 값 (manifest projectVersion)
+  const project = projectVersion(cwd)
   assertBundle(options.target, options.bundle, options.archive)
   if (options.target !== undefined) assertTarget(options.target, config.plugin, { all: true })
   const commandsDir = resolveCommandsDir(cwd, config)
@@ -193,7 +197,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   // plugin 묶음 (specs/extensions.md §5): 메모리에서 만들고 검사 (INVALID_PLUGIN · INVALID_SKILL 도 한 번에)
   const targets =
     options.target !== undefined
-      ? targetBundles(options.target, { cwd, plugin: config.plugin, serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons, bundle: options.bundle as BundleKind | undefined, archive: options.archive, skills: config.skills })
+      ? targetBundles(options.target, { cwd, plugin: pluginWithVersion(config, project), serverName: config.mcp?.name, catalog: featureCatalog(config.features ?? []), registry, serverIcons: config.mcp?.icons, bundle: options.bundle as BundleKind | undefined, archive: options.archive, skills: config.skills })
       : []
   const issues = [
     ...scanned.issues,
@@ -388,6 +392,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     ...(config.meta === "public" || config.meta === "auth" ? { release: buildRelease(cwd, options.env ?? process.env) } : {}),
     // mcp.icons = loadConfig 가 인라인한 값 (spec §4 아이콘). mext start 는 번들 설정의 상대 경로 대신 이 값
     ...(config.mcp?.icons !== undefined ? { mcpIcons: structuredClone([...config.mcp.icons]) } : {}),
+    ...(project !== undefined ? { projectVersion: project } : {}),
     ...(versionScan && versionScan.entries.length > 0
       ? {
           versions: versionScan.entries.map((f) => ({
@@ -421,7 +426,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
       generated[`${OPENAPI_DIR}/${doc.version}.json`] = doc.json
     }
   }
-  const localBin = local ? { bin: local.bin, version: local.version ?? projectVersion(cwd) ?? "0.0.0" } : undefined
+  const localBin = local ? { bin: local.bin, version: cliVersion(config, project) } : undefined
   if (localBin) {
     generated[LOCAL_BIN_FILE] = localBinJs({ ...localBin, ...(local?.errors !== undefined ? { errors: `${LOCAL_BIN_ERRORS}.js` } : {}) })
     const declaredBin = packageBin(cwd, localBin.bin)
@@ -455,7 +460,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
             { resources: resourceList.map((r) => r.uri), prompts: promptList.map((p) => ({ name: p.name, argsSchema: p.argsSchema })) },
           ),
         }
-  const cli = config.cli && !local ? await buildCustomerCli({ rolldown, cwd, outDir, cli: config.cli, manifest: cliManifest }) : undefined
+  const cli = config.cli && !local ? await buildCustomerCli({ rolldown, cwd, outDir, cli: config.cli, version: cliVersion(config, project), manifest: cliManifest }) : undefined
 
   // manifest.json 은 마지막: 중간 실패한 빌드는 manifest 가 없어 mext start 가 "mext build 먼저" 로 거부
   writeFileSync(join(outDir, BUILD_MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)
@@ -481,6 +486,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     warnings,
     ...(cli ? { cli } : {}),
     ...(localBin ? { localBin } : {}),
+    server: { name: config.mcp?.name ?? "mext", version: mcpVersion(config, project) ?? version },
     ...(typesPath !== undefined ? { types: typesPath } : {}),
     ...(written.length === 1 ? { target: { ...written[0]!.target, dir: join(outDir, written[0]!.targetDir) } } : {}),
     ...(written.length > 0 ? { targets: written.map(({ target, targetDir }) => ({ ...target, dir: join(outDir, targetDir) })) } : {}),
@@ -500,7 +506,7 @@ export async function buildPlugin(options: BuildOptions = {}): Promise<PluginBui
   assertTarget(options.target, config.plugin, { all: true })
   const targets = targetBundles(options.target, {
     cwd,
-    plugin: config.plugin,
+    plugin: pluginWithVersion(config, projectVersion(cwd)),
     serverName: config.mcp?.name,
     catalog: featureCatalog(config.features ?? []),
     serverIcons: config.mcp?.icons,

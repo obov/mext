@@ -102,7 +102,7 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
         principal,
         ...(started.app ? { app: started.app } : {}),
         ...(build.config.tools ? { tools: build.config.tools } : {}),
-        ...mcpStdioDeclarations(build.config, env),
+        ...mcpStdioDeclarations(build.config, env, build.manifest.projectVersion),
         stdout: redirect!.wire,
         onerror,
       })
@@ -478,7 +478,7 @@ function httpOptions(
     ...(build.apiDocuments ? { apiDocuments: build.apiDocuments, apiTitle: openApiDocTitle(build.apiDocuments, build.manifest) } : {}),
     ...(build.apiVersionFiles ? { apiVersionFiles: build.apiVersionFiles } : {}),
     ...buildMeta(build, env),
-    ...mcpDeclarations(config, env),
+    ...mcpDeclarations(config, env, build.manifest.projectVersion),
     server: httpServerOptions(config),
     onerror,
   }
