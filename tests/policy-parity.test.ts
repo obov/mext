@@ -5,6 +5,7 @@ import { Readable } from "node:stream"
 import {
   APPROVAL_META_KEY,
   loadConfig,
+  memoryState,
   loadRegistry,
   runCli,
   serveMcpStdio,
@@ -15,6 +16,7 @@ import {
   type Registry,
   type ToolExposure,
 } from "@obov/mext"
+import { createApprovals } from "../packages/mext/src/approval.ts"
 import { CALLERS, type CallerName } from "./fixtures/parity/callers.ts"
 import { state } from "./fixtures/parity/state.ts"
 import { CLIENT_CAPABILITIES_KEY, envelope, legacyRpc, readRpc, rpc, StdioClient } from "./support/boundary.ts"
@@ -52,12 +54,17 @@ interface Row {
   command: string
   input: Record<string, unknown>
   answer: Answer
+  /** URL 승인 (mext.md §4): 한 번 호출 → 승인 페이지에서 그 주체로 승인 → 같은 호출을 다시 보낸 결과 · 감사 (두 번째 호출만 비교) */
+  grant?: true
   expect: Outcome
   /** 이 호출의 감사 이벤트. null = 이벤트 없음 */
   audit: AuditBrief | null
 }
 
 const ASK = (confirmed: boolean) => ({ required: true, method: "ask", confirmed }) as const
+/** URL 승인 감사. approvalId = 무작위 → 비교 전에 "<id>" 로 바꾼다 (brief) */
+const URL_PENDING = { required: true, method: "url", confirmed: false, approvalId: "<id>" } as const
+const URL_GRANTED = { required: true, method: "url", confirmed: true, approvalId: "<id>", approver: "u_kiosk" } as const
 const CLIENT = (confirmed: boolean) => ({ required: true, method: "client", confirmed }) as const
 
 const ROWS: Row[] = [
@@ -278,6 +285,35 @@ const ROWS: Row[] = [
     expect: { outcome: "denied", code: "APPROVAL_REQUIRED", reason: "human_required" },
     audit: { outcome: "denied", code: "APPROVAL_REQUIRED", approval: ASK(false) },
   },
+  // URL 승인 (mext.md §4 URL 승인, 실험적): kiosk 표면 = url 방식. 승인 = 승인 페이지 grant (입력 · 주체 묶기 · 일회성)
+  {
+    name: "url 승인 전",
+    caller: "kiosk",
+    command: "posts.publish",
+    input: { id: "p1" },
+    answer: "none",
+    expect: { outcome: "error", code: "INPUT_UNAVAILABLE" },
+    audit: { outcome: "error", code: "INPUT_UNAVAILABLE", approval: URL_PENDING },
+  },
+  {
+    name: "url 승인 후 같은 호출",
+    caller: "kiosk",
+    command: "posts.publish",
+    input: { id: "p1" },
+    answer: "none",
+    grant: true,
+    expect: { outcome: "success", value: { ok: "posts.publish", id: "p1" } },
+    audit: { outcome: "success", approval: URL_GRANTED },
+  },
+  {
+    name: "url agent 행위자 (allowAgent 없음)",
+    caller: "kioskbot",
+    command: "posts.publish",
+    input: { id: "p1" },
+    answer: "yes",
+    expect: { outcome: "denied", code: "APPROVAL_REQUIRED", reason: "human_required" },
+    audit: { outcome: "denied", code: "APPROVAL_REQUIRED", approval: { required: true, method: "url", confirmed: false } },
+  },
 ]
 
 interface Column {
@@ -354,6 +390,41 @@ const EXCEPTIONS: Record<string, Exception> = {
     audit: null,
     why: "http.md §4.4: 이전 버전도 같은 428 inputRequired",
   },
+  // URL 승인 (mext.md §4 URL 승인)
+  ...Object.fromEntries(
+    MCP_2025.map((column) => [
+      `${column}|url 승인 전`,
+      {
+        expect: { outcome: "error", code: "JSONRPC_-32042" },
+        audit: { outcome: "error", code: "INPUT_UNAVAILABLE", approval: URL_PENDING },
+        why: "mext.md §4 URL 승인: 2025-11-25 요청 = 표준 UrlElicitationRequiredError (-32042, 승인 URL). 판정 · 감사는 같다 (INPUT_UNAVAILABLE)",
+      },
+    ]),
+  ),
+  ...Object.fromEntries(
+    (["execute", "split", "command"] as const).flatMap((mode) =>
+      ["url 승인 전", "url 승인 후 같은 호출"].map((row) => [
+        `mext run --url (${mode})|${row}`,
+        {
+          expect: { outcome: "error", code: "INPUT_UNAVAILABLE" },
+          audit: null,
+          why: "mext.md §4 URL 승인 · §11.1: 원격 CLI 는 url 입력 요청을 받아 TTY 가 없으면 로컬에서 INPUT_UNAVAILABLE (승인 확인은 입력 응답 재시도로만). 서버에는 대기 라운드만 (감사 없음)",
+        },
+      ]),
+    ),
+  ),
+  ...Object.fromEntries(
+    (["v1", "v2"] as const).flatMap((version) =>
+      ["url 승인 전", "url 승인 후 같은 호출"].map((row) => [
+        `http api ${version}|${row}`,
+        {
+          expect: { outcome: "input_required" },
+          audit: null,
+          why: "http.md §4.4 · mext.md §4 URL 승인: HTTP API 의 url 입력 요청 = 428 inputRequired. 승인 확인은 입력 응답 (mext-input-responses) 재시도로만. 대기 라운드 = 감사 없음",
+        },
+      ]),
+    ),
+  ),
 }
 
 /**
@@ -436,7 +507,10 @@ before(async () => {
   config = await loadConfig(FIXTURE)
   registry = await loadRegistry(join(FIXTURE, "commands"))
   for (const tools of ["execute", "split", "command"] as const) {
-    servers.set(tools, await startMcpHttpServer({ registry, auth: config.auth!, approval: config.approval!, audit: config.audit!, api: config.api!, tools, server: { port: 0 } }))
+    servers.set(
+      tools,
+      await startMcpHttpServer({ registry, auth: config.auth!, approval: config.approval!, state: config.state!, audit: config.audit!, api: config.api!, tools, server: { port: 0 } }),
+    )
   }
 })
 after(async () => {
@@ -540,7 +614,7 @@ function mcpHttp2025(tools: ToolExposure): Column {
 
 async function withStdio<T>(tools: ToolExposure, caller: CallerName, run: (client: StdioClient) => Promise<T>): Promise<T> {
   const client = new StdioClient()
-  const server = serveMcpStdio({ registry, principal: CALLERS[caller], approval: config.approval!, audit: config.audit!, tools, stdin: client.stdin, stdout: client.stdout })
+  const server = serveMcpStdio({ registry, principal: CALLERS[caller], approval: config.approval!, state: config.state!, audit: config.audit!, tools, stdin: client.stdin, stdout: client.stdout })
   try {
     return await run(client)
   } finally {
@@ -640,7 +714,7 @@ function brief(event: AuditEvent): AuditSeen {
     command: event.command,
     outcome: event.outcome,
     ...(event.error?.code !== undefined ? { code: event.error.code } : {}),
-    ...(event.approval !== undefined ? { approval: event.approval } : {}),
+    ...(event.approval !== undefined ? { approval: event.approval.approvalId === undefined ? event.approval : { ...event.approval, approvalId: "<id>" } } : {}),
     ...(event.actor?.kind !== undefined ? { actor: event.actor.kind } : {}),
     surface: event.surface,
   }
@@ -676,6 +750,16 @@ describe("표면 간 정책 동등성 (fixtures/parity)", () => {
         const expect = exception?.expect ?? row.expect
         const audit = expectedAudit(row, column, exception ? exception.audit : row.audit)
         state.events.length = 0
+        state.store = memoryState()
+        state.pages.length = 0
+        if (row.grant) {
+          // 첫 호출 = 승인 요청. 승인 페이지 = 그 주체로 grant. 두 번째 호출만 비교
+          await column.run(row)
+          await settle(1)
+          const approvals = createApprovals(config.approval, config.state)!
+          for (const id of new Set(state.pages)) await approvals.grant(id, { principalId: CALLERS[row.caller].id })
+          state.events.length = 0
+        }
         const actual = await column.run(row)
         await settle(audit.length)
         const seen = state.events.map(brief)

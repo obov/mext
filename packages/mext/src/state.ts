@@ -11,6 +11,11 @@ export interface MextStore {
   /** ttlMs 후 만료 */
   set(key: string, value: string, options: { ttlMs: number }): Promise<void>
   delete(key: string): Promise<void>
+  /**
+   * 선택. 원자적 get + delete (Redis GETDEL). 만료 · 없음 = undefined.
+   * URL 승인 (§4) 의 grant 소비에 필수: 같은 키를 여러 호출이 노린다
+   */
+  take?(key: string): Promise<string | undefined>
 }
 
 export interface MextBus {
@@ -37,7 +42,7 @@ export interface MemoryStateOptions {
  * 단일 프로세스용 state (mext dev · stdio · 인스턴스 1개). 프로세스가 끝나면 사라진다.
  * 만료 = 읽을 때 판정 + set 때 주기적으로 정리
  */
-export function memoryState(options: MemoryStateOptions = {}): Required<MextState> {
+export function memoryState(options: MemoryStateOptions = {}): Required<MextState> & { store: Required<MextStore> } {
   const now = options.now ?? Date.now
   const entries = new Map<string, { value: string; expiresAt: number }>()
   const channels = new Map<string, Set<(message: string) => void>>()
@@ -48,7 +53,7 @@ export function memoryState(options: MemoryStateOptions = {}): Required<MextStat
     for (const [key, entry] of entries) if (entry.expiresAt <= t) entries.delete(key)
   }
 
-  const store: MextStore = {
+  const store: Required<MextStore> = {
     async get(key) {
       const entry = entries.get(key)
       if (entry === undefined) return undefined
@@ -65,6 +70,12 @@ export function memoryState(options: MemoryStateOptions = {}): Required<MextStat
     },
     async delete(key) {
       entries.delete(key)
+    },
+    async take(key) {
+      const entry = entries.get(key)
+      entries.delete(key)
+      if (entry === undefined || entry.expiresAt <= now()) return undefined
+      return entry.value
     },
   }
 
@@ -100,6 +111,8 @@ export function stateProblem(value: unknown): string | undefined {
   if (!isObject(store)) return "state.store must be an object with get · set · delete functions"
   const missing = ["get", "set", "delete"].filter((k) => typeof (store as Record<string, unknown>)[k] !== "function")
   if (missing.length > 0) return `state.store.${missing.join(" · ")} must be a function`
+  const take = (store as Record<string, unknown>).take
+  if (take !== undefined && typeof take !== "function") return "state.store.take must be a function"
   if (bus !== undefined) {
     if (!isObject(bus)) return "state.bus must be an object with publish · subscribe functions"
     const missingBus = ["publish", "subscribe"].filter((k) => typeof (bus as Record<string, unknown>)[k] !== "function")

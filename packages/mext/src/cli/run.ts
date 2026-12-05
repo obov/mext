@@ -191,6 +191,7 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
         transport: "local",
         ...(config.audit ? { audit: config.audit } : {}),
         ...(config.approval ? { approval: config.approval } : {}),
+        ...(config.state ? { state: config.state } : {}),
       })
       if (controller.signal.aborted) throw new CliInterrupted()
       io.stdout.write(json ? formatJson(result.value) : formatResult(result.value))

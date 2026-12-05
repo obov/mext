@@ -486,7 +486,7 @@ export async function POST(request: Request, ctx: RouteContext) {
                 3. ctx.ask({ kind: "url", message, url: page(id) }) — §12.4 경로 그대로
                    MCP 2026-07-28 = MRTR elicitation url · CLI (로컬 · 원격) = URL 출력 · 브라우저 · Enter 대기 · HTTP API = 428 inputRequired url
                 4. accept → grant 를 take (원자적 소비) → 있으면 실행
-                   없으면 (아직 승인 전) 1 부터 다시 (같은 URL 을 다시 묻는다. MRTR = 다음 입력 요청 라운드)
+                   없으면 (아직 승인 전) 1 부터 다시 (같은 URL 을 다시 묻는다. MRTR = 같은 라운드의 다음 키 ask-N 으로 input_required)
                    decline · cancel = INPUT_DECLINED (요청 레코드 삭제)
                 5. 물을 수 없음 (INPUT_UNAVAILABLE) = grant 를 take → 있으면 실행 (승인 후 같은 호출을 다시 보내는 경로)
                    없으면  MCP 2025-11-25 요청 = UrlElicitationRequiredError (-32042, MCP 표준. data.elicitations = [{ mode: "url", elicitationId, url, message }])

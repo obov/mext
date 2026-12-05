@@ -7,11 +7,13 @@ URL 모드 `ctx.ask` 와 그 연결 페이지 (`routes/`) 도 함께. `state` �
 07-stateful/
 ├── commands/
 │   ├── deploy.ts               # task: true · ctx.progress · ctx.ask (prod 확인) · ctx.resourceUpdated · ctx.signal
+│   ├── rollback.ts             # needsApproval · destructive → /mcp = URL 승인 (실험적), CLI = ask
 │   └── github/repos.ts         # URL 모드 ctx.ask → /connect/github
 ├── resources/deploys/status.ts # deploys://{env}/status · subscribe: true
 ├── routes/connect/github.ts    # GET /connect/github?state=… (URL 모드 연결 페이지, 데모 = 바로 연결)
+├── routes/approve/[id].ts      # GET · POST /approve/<id> (URL 승인 페이지: ctx.approvals read · grant · deny)
 ├── app.ts                      # ctx.app: 배포 상태 · GitHub 연결 (메모리)
-└── mext.config.ts              # state: memoryState() · secret · auth (데모 토큰 Bearer demo-<name>)
+└── mext.config.ts              # state: memoryState() · secret · approval (mcp = url) · auth (데모 토큰 Bearer demo-<name>)
 ```
 
 ```text
@@ -19,7 +21,8 @@ URL 모드 `ctx.ask` 와 그 연결 페이지 (`routes/`) 도 함께. `state` �
 tasks 확장               state.store + task 명령어 + 클라이언트 선언   deploy
 resourceSubscriptions   state + subscribe: true 자원              deploys://{env}/status
 URL 모드 ctx.ask         클라이언트 elicitation.url 선언            github.repos
-routes                  routes/ 파일 (HTTP 전용)                  /connect/github
+routes                  routes/ 파일 (HTTP 전용)                  /connect/github · /approve/[id]
+URL 승인 (실험적)        approval.surfaces "url" + state.store.take   rollback (/mcp)
 ```
 
 ```ts
@@ -122,6 +125,30 @@ bus 가 있는 state = 모든 인스턴스로 전달, 없으면 같은 프로세
 
 `url` 미선언 클라이언트 = `INPUT_UNAVAILABLE` + `url`. 열지 않고 재시도 = `NOT_CONNECTED`.
 routes = MCP 엔드포인트 밖 HTTP 경로 (`routes/connect/github.ts` → `/connect/github`, export 없는 메서드 = 405). mext 는 인증하지 않는다. 사용자 일치 확인은 도입 프로젝트 몫 (이 예제 = 사용자에게 발급한 1회용 state).
+
+## URL 승인 (실험적)
+
+`approval: { surfaces: { mcp: "url" }, url: { page } }` = `/mcp` 의 승인 필요 명령어 (`rollback`) 는 승인 페이지에서 그 사용자가 승인해야 실행된다.
+MRTR accept · 확인 표시 (`_meta`) 로는 통과하지 않는다. 로컬 CLI (`mext run rollback staging --yes`) 는 ask 방식 그대로.
+
+```text
+1. rollback (elicitation.url 선언) → input_required, mode url, url = http://127.0.0.1:3100/approve/<id>
+2. GET  /approve/<id>  (Bearer demo-dave)              → { id, command: "rollback", input: { env }, principal, expiresAt }
+   POST /approve/<id>  {"decision":"approve"}          → { ok: true }   다른 사용자 = 403 principal_mismatch
+3. 클라이언트 재시도 (ask-0 accept)                     → { env, status: "rolled_back" }
+```
+
+```text
+묶기     grant = 명령어 · 검증된 입력 · 주체. 입력을 바꾸면 새 승인
+일회성   실행에 쓰면 사라진다. 같은 호출 = 새 승인 요청
+만료     요청 10분 · 승인 5분 (approval.url.requestTtlMs · grantTtlMs)
+거절     {"decision":"deny"} → 다음 같은 호출 = INPUT_DECLINED
+클라이언트 url 미선언 = INPUT_UNAVAILABLE + url (승인 후 같은 호출을 다시 보내면 실행). MCP 2025-11-25 = -32042 (URL 모드 표준 오류)
+agent    기본 = APPROVAL_REQUIRED human_required. allowAgent: true = 허용
+```
+
+실제 승인 페이지는 세션 로그인 + CSRF 방어 + **passkey 재확인** (WebAuthn `userVerification: "required"`) 을 둔다.
+`allowAgent: true` 면 필수: 브라우저를 조작하는 에이전트가 사용자 세션으로 승인 버튼을 누를 수 있고, 사용자 확인 (지문 · PIN) 만은 대신할 수 없다.
 
 ## dev → build → start
 

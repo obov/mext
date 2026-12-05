@@ -1,4 +1,4 @@
-import { approvalConfigProblem, type ApprovalConfig } from "./approval.ts"
+import { approvalConfigProblem, usesUrlApproval, type ApprovalConfig } from "./approval.ts"
 import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -565,6 +565,12 @@ function validateConfig(value: unknown): MextConfig {
   if (c.approval !== undefined) {
     const problem = approvalConfigProblem(c.approval)
     if (problem !== undefined) fail(problem)
+    else if (usesUrlApproval(c.approval as ApprovalConfig)) {
+      // URL 승인 (§4): 요청 · grant 저장 + 일회성 소비 (store.take)
+      const store = (c.state as MextState | undefined)?.store
+      if (store === undefined) fail('approval.surfaces uses "url", so state is required (e.g. state: memoryState())')
+      else if (typeof store.take !== "function") fail('approval.surfaces uses "url", so state.store.take (atomic get + delete) is required')
+    }
   }
   if (c.cli !== undefined) validateCli(c.cli, fail)
   if (c.skills !== undefined) {

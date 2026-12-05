@@ -1,4 +1,5 @@
 import type { ApprovalConfig } from "../approval.ts"
+import type { MextState } from "../state.ts"
 import type { AuditConfig } from "../audit.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { coerceValue, jsonFieldKind } from "../cli/args.ts"
@@ -37,6 +38,8 @@ export interface HttpApiOptions {
   instrumentation?: Instrumentation
   audit?: AuditConfig
   approval?: ApprovalConfig
+  /** config.state (§12.1). URL 승인 (approval "url") 저장소 */
+  state?: MextState
   /** 입력 요청 state 서명 키 (MCP requestStateKey 와 같은 값). 기본 = 프로세스별 임의 키 */
   requestStateKey?: string | Uint8Array
   /** Origin 허용 판정 (server.allowedOrigins, /mcp 와 같은 규칙. 함수 형태 = 비동기) */
@@ -195,6 +198,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
       ...optional("instrumentation", options.instrumentation),
       ...optional("audit", options.audit),
       ...optional("approval", options.approval),
+      ...optional("state", options.state),
       ...optional("background", context?.waitUntil),
       // 요청 형식 오류 → 이전 버전 입력 검증 · up 체인 (§7). scopes 판정 뒤
       prepareInput: async (raw, command) => {

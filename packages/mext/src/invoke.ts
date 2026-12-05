@@ -1,5 +1,17 @@
 import * as z from "zod"
-import { approvalModeOf, type ApprovalConfig } from "./approval.ts"
+import {
+  approvalDigest,
+  approvalModeOf,
+  approvalStore,
+  dropApprovalRequest,
+  openApprovalRequest,
+  restoreGrant,
+  takeDenied,
+  takeGrant,
+  type ApprovalConfig,
+  type ApprovalUrlConfig,
+  type ConsumedGrant,
+} from "./approval.ts"
 import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
 import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
@@ -13,6 +25,7 @@ import { recordInvocation, traceIdOf } from "./invocation.ts"
 import { hasScope, type Principal } from "./principal.ts"
 import { loadCommand, resolveCommand, type JsonSchema, type RegisteredCommand, type Registry } from "./registry.ts"
 import type { SettingsValues } from "./settings.ts"
+import type { MextState } from "./state.ts"
 
 /** 어댑터가 주입하는 ctx.ask 구현. command = 정식 ID */
 export type AskHandler = (request: AskHandlerRequest) => Promise<unknown>
@@ -60,6 +73,8 @@ export interface InvokeOptions {
   audit?: AuditConfig
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인). 없음 = 모든 표면 ask */
   approval?: ApprovalConfig
+  /** config.state (§12.1). URL 승인 (approval "url") 의 요청 · grant 저장소. 기본 = 없음 */
+  state?: MextState
   /**
    * 요청에 확인 표시가 실려 있음 (MCP params._meta["dev.mext/approval"] = { confirmed: true }). 클라이언트가 실은 값이다:
    * client 방식 표면 + 서버가 정한 행위자 human 일 때만 인정한다. 기본 false
@@ -202,7 +217,17 @@ async function invokeCommand(
     ctx.signal.throwIfAborted()
     // 가드 = 로드한 명령어의 authorize (lazy Registry 의 메타데이터 명령어에는 함수가 없다)
     await guard(entry, command, input, ctx, options)
-    await approve(entry, command, input, ctx, options, trail)
+    const consumed = await approve(entry, command, input, ctx, options, trail)
+    try {
+      return await execute(command, input, ctx, traceId)
+    } finally {
+      // URL 승인: grant 를 소비한 라운드가 MRTR 입력 대기 (핸들러 ctx.ask) 로 끝남 = 되돌린다 (실행까지 간 라운드만 소비, §4)
+      if (consumed !== undefined && options.pendingInput?.()) {
+        await restoreGrant(consumed.store, consumed.config, consumed.grant)
+      }
+    }
+  }
+  const execute = async (command: Command, input: z.output<InputSchema>, ctx: CommandContext, traceId: string | undefined): Promise<InvokeResult> => {
     const detached = await options.detach?.(entry)
     if (detached) {
       signal = detached.signal
@@ -318,8 +343,9 @@ async function guard(
 
 /**
  * 승인 (defineCommand needsApproval · requiresConfirmation, §4 승인). 승인이 필요한 호출을 표면의 확인 방식 한 곳에서 확인한다.
- *   행위자 agent              = 승인 불가 (APPROVAL_REQUIRED human_required). 묻지 않는다
+ *   행위자 agent              = 승인 불가 (APPROVAL_REQUIRED human_required). 묻지 않는다. 예외 = url 방식 + allowAgent
  *   client 방식 표면          = 요청의 확인 표시 + 행위자 human 일 때만 통과. 묻지 않는다
+ *   url 방식 표면             = 승인 페이지 grant 를 소비해야 통과 (approveByUrl). 반환 = 소비한 grant (MRTR 입력 대기 라운드면 되돌림)
  *   ask 방식 표면 (기본)      = ctx.ask confirm (CLI = 프롬프트 · --yes, MCP = MRTR). ask 미주입 = INPUT_UNAVAILABLE. 확인 표시는 보지 않는다
  * 승인 대상이 아닌 명령어 = 아무것도 하지 않는다
  */
@@ -330,20 +356,22 @@ async function approve(
   ctx: CommandContext,
   options: InvokeOptions,
   trail: AuditTrail | undefined,
-): Promise<void> {
+): Promise<UrlApproval | undefined> {
   if (!command.requiresConfirmation) {
-    if (!command.needsApproval) return
+    if (!command.needsApproval) return undefined
     if (!(await approvalNeeded(entry, command, input, ctx, options))) {
       trail?.approval({ required: false })
-      return
+      return undefined
     }
   }
   const method = approvalModeOf(options.approval, ctx.caller.surface)
   const actor = options.principal.actor?.kind
   trail?.approval({ required: true, method, confirmed: false })
-  if (actor === "agent" || (method === "client" && actor !== "human")) {
+  const agentAllowed = method === "url" && options.approval?.url?.allowAgent === true
+  if ((actor === "agent" && !agentAllowed) || (method === "client" && actor !== "human")) {
     throw approvalRequired(entry.id, "human_required", { agent: actor === "agent" })
   }
+  if (method === "url") return approveByUrl(entry, command, input, ctx, options, trail)
   if (method === "client") {
     if (options.confirmed !== true) throw approvalRequired(entry.id, "unconfirmed")
   } else {
@@ -352,6 +380,103 @@ async function approve(
     ctx.signal.throwIfAborted()
   }
   trail?.approval({ required: true, method, confirmed: true })
+  return undefined
+}
+
+/** URL 승인으로 소비한 grant. 라운드가 입력 대기로 끝나면 되돌린다 */
+interface UrlApproval {
+  store: MextState["store"]
+  config: ApprovalUrlConfig
+  grant: ConsumedGrant
+}
+
+/** 승인 링크 (MCP 2025-11-25 요청 = UrlElicitationRequiredError -32042 로 바꾼다, §4 URL 승인 5) */
+export interface ApprovalLink {
+  url: string
+  message: string
+}
+
+const APPROVAL_LINKS = new WeakMap<object, ApprovalLink>()
+
+/** 이 오류가 URL 승인의 "물을 수 없음" 이면 그 링크 */
+export function approvalLinkOf(error: unknown): ApprovalLink | undefined {
+  return typeof error === "object" && error !== null ? APPROVAL_LINKS.get(error) : undefined
+}
+
+/**
+ * URL 승인 (§4, 실험적). 묶기 키 = 명령어 · 검증된 입력 · 주체.
+ *   거절 표시 있음 = INPUT_DECLINED (소비)
+ *   대기 요청 (없으면 생성) → ctx.ask url → accept = grant take (없으면 다시 묻는다) · decline = INPUT_DECLINED
+ *   물을 수 없음 = grant take 로 통과하거나 INPUT_UNAVAILABLE (승인 링크 표시)
+ */
+async function approveByUrl(
+  entry: RegisteredCommand,
+  command: Command,
+  input: z.output<InputSchema>,
+  ctx: CommandContext,
+  options: InvokeOptions,
+  trail: AuditTrail | undefined,
+): Promise<UrlApproval> {
+  const config = options.approval?.url
+  if (config === undefined) throw new TypeError('approval.surfaces uses "url", so approval.url ({ page }) is required')
+  const store = approvalStore(options.state)
+  const digest = approvalDigest(entry.id, input, options.principal)
+  const message = approvalUrlMessage(entry)
+  const consume = async (): Promise<UrlApproval | undefined> => {
+    const grant = await takeGrant(store, digest)
+    if (grant === undefined) return undefined
+    // 이 digest 에 남은 대기 요청 (승인 후 다시 만든 것) 정리
+    await dropApprovalRequest(store, digest)
+    trail?.approval({ required: true, method: "url", confirmed: true, approvalId: grant.id, approver: grant.approver })
+    return { store, config, grant }
+  }
+  for (;;) {
+    if (await takeDenied(store, digest)) throw inputDeclined(entry.id, "confirm")
+    const { id, url } = await openApprovalRequest(store, config, {
+      digest,
+      command: entry.id,
+      principal: options.principal,
+      ...displayInput(command, input, options),
+    })
+    trail?.approval({ required: true, method: "url", confirmed: false, approvalId: id })
+    let accepted: boolean
+    try {
+      accepted = await ctx.ask({ kind: "url", message, url })
+    } catch (error) {
+      if (!isMextError(error, "INPUT_UNAVAILABLE") || ctx.signal.aborted) throw error
+      // 물을 수 없는 클라이언트: 승인 후 같은 호출을 다시 보내는 경로
+      const granted = await consume()
+      if (granted) return granted
+      APPROVAL_LINKS.set(error, { url, message })
+      throw error
+    }
+    if (!accepted) {
+      await dropApprovalRequest(store, digest)
+      throw inputDeclined(entry.id, "confirm")
+    }
+    ctx.signal.throwIfAborted()
+    const granted = await consume()
+    if (granted) return granted
+    // accept = URL 을 열었다는 뜻일 뿐 (§12.4). 아직 승인 전 = 같은 URL 을 다시 묻는다
+  }
+}
+
+/** 승인 페이지에 보일 입력: 명령어 audit.input (false = 없음, 함수 = 반환값, 예외 = 없음) · 설정 audit.input: false = 없음 */
+function displayInput(command: Command, input: unknown, options: InvokeOptions): { input?: { value: unknown } } {
+  if (options.audit?.input === false) return {}
+  const option = command.audit?.input
+  if (option === false) return {}
+  if (typeof option !== "function") return { input: { value: input } }
+  try {
+    return { input: { value: (option as (value: unknown) => unknown)(input) } }
+  } catch {
+    return {}
+  }
+}
+
+/** URL 승인 요청 문구 */
+function approvalUrlMessage(entry: RegisteredCommand): string {
+  return `Approve ${entry.id} on the approval page, then continue.${entry.command.destructive ? " This command is destructive." : ""}`
 }
 
 /** needsApproval 조건식. false 만 승인 불필요. 그 외 반환값 · 예외 = 필요 (예외는 onCommandError 보고). 취소 · 입력 대기 중의 예외는 전파 */
