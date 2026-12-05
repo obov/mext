@@ -1,6 +1,8 @@
 export { VERSION } from "./version.ts"
 
 export { DEFAULT_TASK_TTL_MS, defineCommand, isCommand } from "./command.ts"
+export { applyPolicies, definePolicy, isPolicy } from "./policy.ts"
+export type { Policy, PolicyDefinition } from "./policy.ts"
 export type {
   Ask,
   AskRequest,

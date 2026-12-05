@@ -14,6 +14,9 @@
 │   │   ├── review.ts        # expose (web · cli 에만) · authorize (사람 편집자만)
 │   │   ├── publish.ts       # needsApproval: true
 │   │   └── remove.ts        # destructive · requiresConfirmation
+│   ├── admin/
+│   │   ├── _policy.ts       # 폴더 정책: scopes · expose (web · cli) · needsApproval 을 admin/ 전체에
+│   │   └── purge-drafts.ts  # 동작만. 권한 · 노출 · 승인은 _policy.ts 에서
 │   ├── reports/build.ts     # task · ctx.progress · ctx.ask (형식을 묻는다)
 │   └── audit/recent.ts      # audit.sink 가 모은 이벤트 조회 (사람 표면에만)
 ├── inspect/
@@ -51,7 +54,11 @@ posts.review      실행                거부 (authorize)    없음 (UNKNOWN_CO
 posts.publish     확인 창 뒤 실행      확인 창 뒤 실행      거부 (human_required)    서버가 묻는다 (ask)   거부 (anonymous)
 posts.update      초안 = 바로 · 게시된 글 = posts.publish 와 같다
 audit.recent      실행                실행                없음                    없음                 없음
+admin.*           확인 창 뒤 실행      확인 창 뒤 실행      없음                    없음                 없음
 ```
+
+`admin/` 의 규칙은 `commands/admin/_policy.ts` 하나에 있다 (폴더 정책). 그 아래 명령어 파일은 scopes · expose · needsApproval 을 적지 않아도
+같은 규칙을 받고, 명령어 파일이 규칙을 풀 수는 없다 (좁히기만). `mext build` 명령어 표의 Policy 열이 적용된 정책 파일을 보여 준다.
 
 ## 데모 실행
 

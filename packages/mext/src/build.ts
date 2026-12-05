@@ -18,7 +18,7 @@ import { collectRegistry } from "./registry.ts"
 import { collectResources, collectResourceSet, describeResource, resourceEntries } from "./resource.ts"
 import { MAX_BODY_BYTES } from "./mcp/constants.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
-import { collectCommands } from "./scan.ts"
+import { collectCommands, withPolicies } from "./scan.ts"
 import { FEEDBACK_MODULE, feedbackViewCapture, isFeedbackEntry, withFeedback } from "./feedback.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath } from "./typegen.ts"
 import { featureAliasWarnings, featureProjectIssues } from "./features.ts"
@@ -170,7 +170,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const collected = await collectCommands(commandsDir)
   // 내장 명령어 (specs/feedback.md). 모듈 파일 없음 → manifest module = FEEDBACK_MODULE (mext start 가 config 로 만든다)
   const builtin = withFeedback(collected.commands, config)
-  const scanned = { ...collected, commands: builtin.commands, namespaces: [...collected.namespaces, ...builtin.namespaces], issues: [...collected.issues, ...builtin.issues] }
+  const scanned = { ...collected, commands: withPolicies(builtin.commands, collected.policies), namespaces: [...collected.namespaces, ...builtin.namespaces], issues: [...collected.issues, ...builtin.issues] }
   const { registry, issues: registryIssues } = collectRegistry({ ...scanned, root: commandsDir, ...(config.features ? { features: config.features } : {}) })
   const routesDir = resolveRoutesDir(cwd, config)
   const routes = await collectRoutes(routesDir)
@@ -233,6 +233,13 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
     const name = `commands/${file.replace(/\.ts$/, "")}`
     input[name] = join(commandsDir, file)
     moduleOf.set(entry.id, `${name}.js`)
+  }
+  // 폴더 정책 (spec §4) = commands/<폴더>/_policy.js. 명령어 모듈과 함께 import 해 합친다
+  const policyModuleOf = new Map<string, string>()
+  for (const file of collected.policies.map((p) => p.file)) {
+    const name = `commands/${file.replace(/\.ts$/, "")}`
+    input[name] = join(commandsDir, file)
+    policyModuleOf.set(file, `${name}.js`)
   }
   // 자원 = resources/ 아래 소스 경로 그대로 (§12.3)
   const resourceList = resourceEntries(resources).sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0))
@@ -351,6 +358,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
       return {
         ...c,
         module: moduleOf.get(c.id)!,
+        ...(registered?.policies !== undefined ? { policies: registered.policies.map((f) => policyModuleOf.get(f)!) } : {}),
         ...(expose ? { expose: { ...expose } as Record<string, boolean> } : {}),
         ...(httpMeta !== undefined ? { http: httpMeta === false ? false : structuredClone(httpMeta) } : {}),
         ...(ui !== undefined

@@ -82,6 +82,8 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   const n = manifest.commands.length
   // UI 열 = ui 명령어가 있을 때만 (specs/apps.md §9). 없으면 지금 표 그대로
   const hasUi = manifest.commands.some((c) => c.ui !== undefined)
+  // Policy 열 = 폴더 정책 (spec §4) 이 하나라도 적용됐을 때만. 값 = 정책 파일 (commands/ 기준, 루트부터)
+  const hasPolicy = manifest.commands.some((c) => c.policies !== undefined)
   const lines = [
     `Built ${dir}/ (${n} command${n === 1 ? "" : "s"}, buildId ${manifest.buildId})`,
     "",
@@ -89,8 +91,14 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
     ...(n > 0
       ? [
           ...table([
-            ["Command", "Safety", "Scopes", ...(hasUi ? ["UI"] : [])],
-            ...manifest.commands.map((c) => [c.id, safetyOf(c), c.scopes.join(", ") || "-", ...(hasUi ? [uiOf(c)] : [])]),
+            ["Command", "Safety", "Scopes", ...(hasPolicy ? ["Policy"] : []), ...(hasUi ? ["UI"] : [])],
+            ...manifest.commands.map((c) => [
+              c.id,
+              safetyOf(c),
+              c.scopes.join(", ") || "-",
+              ...(hasPolicy ? [policyOf(c.policies)] : []),
+              ...(hasUi ? [uiOf(c)] : []),
+            ]),
           ]).map((l) => `  ${l}`),
           "",
         ]
@@ -125,6 +133,12 @@ export function formatBuildSummary(result: BuildResult, cwd: string): string {
   if (result.types !== undefined) lines.push(`Types: ${relative(cwd, result.types) || result.types} (createClient<Commands>() from "@obov/mext/client")`)
   for (const target of result.targets ?? []) lines.push(targetSummary(target, relative(cwd, target.dir).split(sep).join("/")))
   return `${lines.join("\n")}\n`
+}
+
+/** 정책 모듈 (commands/admin/_policy.js) → 정책 파일 (admin/_policy.ts). 없음 = "-" */
+function policyOf(policies: readonly string[] | undefined): string {
+  if (policies === undefined || policies.length === 0) return "-"
+  return policies.map((m) => m.replace(/^commands\//, "").replace(/\.js$/, ".ts")).join(", ")
 }
 
 /** readOnly · destructive · confirm (조건식 = confirm?). 아무것도 없으면 write */

@@ -1387,6 +1387,8 @@ describe("08-actions: 호출자 (surface · actor) · expose · authorize · 승
       for (const command of ["posts.review", "audit.recent"]) assert.equal((await denied(command, { id: "p2" }, token)).code, "UNKNOWN_COMMAND", command)
     }
     assert.equal(errorOf(await callStdio(stdio, "posts.review", { id: "p2" })).code, "UNKNOWN_COMMAND")
+    // 폴더 정책 (admin/_policy.ts) 이 mcp 를 닫았다 = 명령어 파일에 expose 가 없어도 숨김
+    assert.equal((await denied("admin.purge-drafts", {}, T.agent)).code, "UNKNOWN_COMMAND")
     const help = async (token: string): Promise<string> => JSON.stringify((await call(http.url, "help", { target: "posts" }, { token })).structuredContent)
     assert.match(await help(T.editor), /posts\.review/)
     assert.doesNotMatch(await help(T.agent), /posts\.review/)
@@ -1424,6 +1426,8 @@ describe("08-actions: 호출자 (surface · actor) · expose · authorize · 승
     assert.equal(draft.structuredContent.body, "Edited.")
     assert.equal(errorOf(await call(http.url, "posts.update", { id: "p2", body: "x" }, { token: T.editor })).reason, "unconfirmed")
     assert.equal(errorOf(await call(http.url, "posts.update", { id: "p2", body: "x" }, { token: T.agent })).reason, "human_required")
+    // 폴더 정책의 needsApproval: true = 명령어 파일에 없어도 승인 필요
+    assert.equal(errorOf(await call(http.url, "admin.purge-drafts", {}, { token: T.editor })).reason, "unconfirmed")
 
     // 스크립트 (행위자 미지정, mcp 표면 = ask): mext 가 확인을 묻는다
     const made = (await call(http.url, "posts.create", { title: "Temp" }, { token: T.script })).structuredContent
@@ -1486,7 +1490,7 @@ describe("08-actions: 호출자 (surface · actor) · expose · authorize · 승
       json(compare.stdout)
         .find((entry: { profile: string }) => entry.profile === profile)
         .list.commands.map((c: { id: string }) => c.id)
-    assert.deepEqual(ids("editor").filter((id) => !ids("agent").includes(id)), ["audit.recent", "posts.review"])
+    assert.deepEqual(ids("editor").filter((id) => !ids("agent").includes(id)), ["admin.purge-drafts", "audit.recent", "posts.review"])
   })
 
   test("mext inspect run --agent: 시나리오 3 (봇에게 시키기) = Happy plugin + 가짜 데몬. 판정 = 서버의 감사 이벤트", async () => {

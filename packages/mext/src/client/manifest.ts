@@ -34,11 +34,13 @@ export function clientManifest(
     namespaces: manifest.namespaces.map((n) => ({ ...n })),
     commands: manifest.commands.map((c) => {
       // expose = 서버 판정용 (내장 manifest 는 이미 mcp 표면 기준으로 걸러진 목록). http = HTTP API 경로 · ui = MCP Apps 화면 (CLI 와 무관)
-      const { file: _file, module: _module, expose: _expose, http: _http, ui: _ui, ...rest } = c as ManifestCommand & {
+      // policies = 서버의 정책 모듈 경로 (합친 값은 이미 scopes · 승인 필드에 있다)
+      const { file: _file, module: _module, expose: _expose, http: _http, ui: _ui, policies: _policies, ...rest } = c as ManifestCommand & {
         module?: string
         expose?: unknown
         http?: unknown
         ui?: unknown
+        policies?: unknown
       }
       return rest
     }),

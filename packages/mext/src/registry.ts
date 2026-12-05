@@ -18,6 +18,8 @@ export interface RegistryCommandInput {
   command: Command
   /** commands/ 기준 상대 경로 (posix). 스캔 결과에만 있음 */
   file?: string
+  /** 적용된 폴더 정책 파일 (commands/ 기준, 루트부터. spec §4 폴더 정책). command 는 이미 합친 값. 없음 = 정책 없음 */
+  policies?: readonly string[]
 }
 
 export interface RegistryNamespaceInput {
@@ -62,6 +64,8 @@ export interface RegisteredCommand {
   deprecatedAliases?: readonly [string, string][]
   /** 도구 icons (상대 경로 = 인라인 data: URI, spec §4 아이콘). 없음 = 선언 없음 */
   icons?: readonly Icon[]
+  /** 적용된 폴더 정책 파일 (commands/ 기준, 루트부터. spec §4 폴더 정책). command 는 이미 합친 값. 없음 = 정책 없음 */
+  policies?: readonly string[]
 }
 
 export interface NamespaceInfo {
@@ -219,6 +223,7 @@ export function collectRegistry(input: RegistryInput): { registry: Registry; iss
       ...(entry.command.ui !== undefined ? { ui: normalizeUi(entry.command.ui) } : {}),
       ...featuresOf.get(entry.id),
       ...(iconsOf.has(entry.id) ? { icons: iconsOf.get(entry.id)! } : {}),
+      ...(entry.policies !== undefined && entry.policies.length > 0 ? { policies: Object.freeze([...entry.policies]) } : {}),
     })
   }
 

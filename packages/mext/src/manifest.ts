@@ -128,6 +128,11 @@ export interface BuildManifestCommand extends ManifestCommand {
   featureMeta?: FeatureMetaEntry[]
   /** 도구 icons (상대 경로 = 인라인 data: URI, spec §4 아이콘). help · 고객 CLI 내장 manifest 에는 싣지 않는다 */
   icons?: Icon[]
+  /**
+   * 적용된 폴더 정책 모듈 (.mext/ 기준, 루트부터. spec §4 폴더 정책). 없음 = 정책 없음.
+   * scopes · expose · 승인 필드는 이미 합친 값. mext start 는 명령어 모듈을 import 할 때 이 모듈들도 import 해 합친다
+   */
+  policies?: string[]
 }
 
 /** .mext/manifest.json 의 commands[].ui. entry 가 있으면 uri (UI 자원) · entry (명령어 파일 기준 원래 경로) · file (번들 HTML) */
