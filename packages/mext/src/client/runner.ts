@@ -184,7 +184,8 @@ export async function runRemote(options: RemoteRunOptions, argv: readonly string
     const exposed = (await exposureOf(options, schema)) === "command"
     const tool = exposed ? { name: entry.id, inputSchema: command.inputSchema } : commandTool(dispatcherOf(url, await schema.tools()), command)
     const input = planned.input as Record<string, unknown>
-    const args = exposed ? input : { command: entry.id, args: input }
+    // 명령어별 도구 (command 노출 · 별도 도구 §12.2) = 인자 = input 그대로
+    const args = exposed || tool.name === entry.id ? input : { command: entry.id, args: input }
     const onInputRequired = inputHandler(io, lines, yes, json, entry.id, controller.signal)
     // 승인 (§4 승인 원격 CLI): --yes = 확인 표시 (client 방식 표면) + confirm 입력 요청 승인 (ask 방식, inputHandler)
     const callOnce = (confirmed: boolean): Promise<CallToolResult> =>
@@ -389,9 +390,11 @@ function dispatcherOf(url: string, list: RemoteTool[]): Tools {
   return { list, helpTool }
 }
 
-/** 명령어를 호출할 도구: help 의 tool (split) → execute → readOnly 면 query, 아니면 mutate */
+/** 명령어를 호출할 도구: 별도 도구 (standalone, §12.2) → help 의 tool (split) → execute → readOnly 면 query, 아니면 mutate */
 function commandTool(tools: Tools, command: CommandHelp): RemoteTool {
   const byName = (name: string | undefined) => (name === undefined ? undefined : tools.list.find((t) => t.name === name))
+  // 별도 도구 = 도구 이름 = 정식 ID. 목록에 없으면 (stale 목록) 그 이름으로 그대로 부른다 (서버가 판정)
+  if (command.standalone === true) return byName(command.id) ?? { name: command.id, inputSchema: command.inputSchema }
   return byName(command.tool) ?? byName("execute") ?? byName(command.readOnly ? "query" : "mutate") ?? tools.helpTool
 }
 

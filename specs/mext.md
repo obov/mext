@@ -140,6 +140,7 @@ needsApproval          선택. 사람의 승인이 필요한 호출. true 또는
 examples               선택. help · 오류 응답에 사용
 positional             선택. CLI positional 인자로 받을 input 키 순서 (positional: ["id"])
 aliases                선택. 별칭
+tool                   선택. "standalone" = execute · split 노출에서도 이 명령어를 별도 도구로 노출하고 dispatcher 경로에서 뺀다 (§12.2 별도 도구)
 ```
 
 문서 (help · MCP 설명) 는 스키마와 메타데이터에서 생성한다. 수동 문서는 `_index.md` 의 보충 설명만.
@@ -869,6 +870,7 @@ execute (기본)     도구 1개. 모든 명령어 · help
 split              query (readOnly 명령어 · help, readOnlyHint: true) + mutate (그 외, destructiveHint: true)
                    readOnly 아닌 명령어를 query 로 호출하면 PERMISSION_DENIED
 command            명령어 1개 = 도구 1개. 도구별 inputSchema · outputSchema · annotations (§12.2)
+별도 도구          execute · split 에서 tool: "standalone" 명령어만 명령어별 도구로 더한다 (§12.2 별도 도구). command 노출에는 효과 없음
 ```
 
 노출 방식은 `mext.config.ts` 에서 고른다.
@@ -1202,8 +1204,8 @@ trace         span 이 있으면 그 traceId · spanId (§11). 없으면 요청 
               readOnly 명령어도 기록 (includeReadOnly 와 무관). 실제로 없는 ID · help 의 대상 조회 = 기록 없음
               응답 = 기록 여부와 무관하게 없는 명령어와 같다 (본문 · 형식). 응답 시간으로도 드러나지 않게 MCP 어댑터는 sink 호출을
               응답 처리 뒤로 미루고 기다리지 않는다 (handler.js = 요청의 waitUntil 에 넘긴다). mext run · 로컬 bin = 종료 전에 await
-              기록 지점 = invoke (execute · split 도구, stdio 포함) · HTTP 어댑터 (tools: "command" 의 tools/call) · mext run 의 경로 해석
-              제약: tools: "command" + stdio = 기록 없음. SDK 가 등록되지 않은 도구를 mext 코드 호출 없이 거부한다
+              기록 지점 = invoke (execute · split 도구, stdio 포함) · HTTP 어댑터 (tools: "command" · 별도 도구 (§12.2) 의 tools/call) · mext run 의 경로 해석
+              제약: tools: "command" + stdio · 별도 도구 + stdio = 기록 없음. SDK 가 등록되지 않은 도구를 mext 코드 호출 없이 거부한다
               (HTTP 는 mext 어댑터가 요청 본문을 SDK 에 넘기기 전에 본다. stdio 는 SDK 가 직접 읽는다)
               includeHidden 없음 = 숨긴 명령어를 찾지 않는다 (지금과 같은 동작 · 비용)
 예외          sink · target · summary · input 함수의 예외 = onerror (기본 stderr 1줄), 응답 불변 (onCommandError 와 같은 원칙)
@@ -1294,6 +1296,42 @@ output 검증    output 이 있으면 모든 어댑터 · 노출 방식에서 �
                오류 결과 (isError) 는 검증하지 않는다
 CLI 원격       도구 이름 = 명령어 ID 로 호출. help · 플래그 파싱 = 번들 manifest 또는 tools/list
 manifest       tools (노출 방식) 기록. server/discover _meta["dev.mext/tools"] 로 전달
+```
+
+별도 도구 (hybrid). `tool: "standalone"` 명령어는 execute · split 노출에서도 자기 도구를 가진다.
+목적 = 클라이언트의 도구별 허용 · 거부 (Claude Code permissions 등) 를 그 명령어에 쓸 수 있게. 권한 판정은 서버가 노출 방식과 무관하게 같다 (§4).
+
+```ts
+// commands/projects/delete.ts
+export default defineCommand({
+  description: "Delete a project",
+  input: z.object({ id: z.string() }),
+  destructive: true,
+  tool: "standalone",
+  async execute({ id }, ctx) { /* … */ },
+})
+```
+
+```text
+값             "standalone" 만. 그 외 = defineCommand TypeError. 없음 = 지금 동작 (dispatcher 경로)
+도구           위 명령어별 도구와 같은 계산: 이름 = 명령어 ID, inputSchema · outputSchema · annotations · title · icons · _meta["dev.mext/command"]
+목록 순서      dispatcher (execute · query, mutate) 뒤에 명령어 ID 순. ui 명령어의 더한 도구 (specs/apps.md §5) 와 같은 줄에 ID 순
+dispatcher     execute · query · mutate 로 그 명령어 (ID · 별칭) 를 부르면 UNKNOWN_COMMAND. 본문 = { command (정식 ID), suggested: [], usage: "help <id>", tool: "<id>" },
+               message = 'Command "<id>" is a separate tool. Call the "<id>" tool directly.'. 감사 이벤트 없음 (UNKNOWN_COMMAND 와 같다)
+               dispatcher 도구 설명의 명령어 목록에서 빠진다. execute 의 annotations (readOnlyHint · destructiveHint) 계산에서도 빠진다
+               split: readOnly 명령어도 query 에서 빠진다
+help           목록 · 대상 모두 있다 (dispatcher help 로 스키마를 볼 수 있다). 명령어 요약 · 상세의 tool = 명령어 ID,
+               사람용 텍스트 = "(separate tool)" · "Tool: <id> (separate tool)"
+manifest       명령어 standalone: true (help · 도구 _meta["dev.mext/command"] · 고객 CLI 내장 manifest 같은 값). 없음 = 별도 도구 아님
+manifestHash   standalone: true 명령어만 값이 바뀐다 (입력에 포함, 호출 도구가 바뀌므로). 그 외 명령어는 같은 값
+ui 명령어      별도 도구 하나 (_meta.ui 포함). 더한 도구를 따로 만들지 않는다. MCP Apps 미지원 클라이언트 = 도구는 남기고 _meta.ui 만 뺀다
+               화면 전용 (visibility 에 model 없음) = 지금처럼 미지원 클라이언트 목록에서 뺀다
+expose         숨긴 표면 = 별도 도구도 목록에 없음. 이름으로 부르면 등록되지 않은 도구 (SDK 오류)
+감사           HTTP 의 숨긴 별도 도구 호출 = includeHidden 기록 (tools: "command" 와 같은 지점, §11.1). stdio = 기록 없음 (같은 제약)
+원격 CLI       help · 내장 manifest 의 standalone: true = 명령어 ID 도구로 호출 (인자 = input). 그 외 = dispatcher 그대로
+타입 client    split = help 의 standalone, execute = dispatcher 의 UNKNOWN_COMMAND details.tool 을 배워 그 도구로 1회 다시 부르고 이후 바로 그 도구
+               (execute 의 호출당 요청 1회 유지, specs/client.md §2.2)
+command 노출   효과 없음 (모든 명령어가 이미 도구). manifest 의 standalone 표시는 그대로 싣는다
 ```
 
 ### 12.3 Resources · Prompts · Completion

@@ -69,6 +69,24 @@ const CLIENT = (confirmed: boolean) => ({ required: true, method: "client", conf
 
 const ROWS: Row[] = [
   {
+    name: "별도 도구 (standalone)",
+    caller: "plain",
+    command: "ops.purge",
+    input: { target: "t" },
+    answer: "none",
+    expect: { outcome: "success", value: { ok: "ops.purge", target: "t" } },
+    audit: { outcome: "success" },
+  },
+  {
+    name: "별도 도구 scopes 부족",
+    caller: "reader",
+    command: "ops.purge",
+    input: { target: "t" },
+    answer: "none",
+    expect: { outcome: "denied", code: "PERMISSION_DENIED", reason: "scope" },
+    audit: { outcome: "denied", code: "PERMISSION_DENIED" },
+  },
+  {
     name: "expose 숨김",
     caller: "plain",
     command: "secret.peek",
@@ -565,7 +583,8 @@ function remoteCli(tools: ToolExposure): Column {
 
 /** 노출 방식별 tools/call params */
 function toolCall(tools: ToolExposure, row: Row): { name: string; arguments: Record<string, unknown> } {
-  if (tools === "command") return { name: row.command, arguments: row.input }
+  // command 노출 · 별도 도구 (mext.md §12.2) = 명령어 ID 도구, 인자 = input
+  if (tools === "command" || registry.commands.get(row.command)?.command.tool === "standalone") return { name: row.command, arguments: row.input }
   const name = tools === "split" ? (registry.commands.get(row.command)?.command.readOnly ? "query" : "mutate") : "execute"
   return { name, arguments: { command: row.command, args: row.input } }
 }

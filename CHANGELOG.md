@@ -20,6 +20,11 @@ URL 승인 (실험적)     approval.surfaces 값 "url" + approval.url { page, re
                       (2025-11-25 = UrlElicitationRequiredError -32042, 2026-07-28 url 미선언 = INPUT_UNAVAILABLE + url). agent 행위자 =
                       allowAgent: true 일 때만 (승인 페이지 passkey 권장). 감사 approval.approvalId · approver. MextStore.take? (선택,
                       memoryState 구현). 예제 07 rollback · routes/approve/[id]
+별도 도구 (hybrid)    defineCommand tool: "standalone" (specs/mext.md §12.2 별도 도구): tools execute · split 에서도 그 명령어만 명령어별 도구
+                      (이름 = ID, inputSchema · outputSchema · annotations · title · icons) 로 노출. dispatcher (execute · query · mutate) 로 부르면
+                      UNKNOWN_COMMAND (details.tool = 부를 도구, 감사 없음), dispatcher 설명 · annotations 에서 빠진다. help 의 tool = 명령어 ID
+                      "(separate tool)". manifest standalone: true (그 명령어만 manifestHash 변화). 원격 CLI · 타입 client 가 그 도구로 부른다.
+                      HTTP 의 숨긴 별도 도구 호출 = includeHidden 기록. tools: "command" 에는 효과 없음
 ```
 
 ### 바뀜

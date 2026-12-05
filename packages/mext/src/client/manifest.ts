@@ -89,6 +89,8 @@ export function manifestFromTools(tools: readonly RemoteTool[]): ClientManifest 
     }
     if (isRecord(tool.outputSchema)) command.outputSchema = tool.outputSchema
     if (isRecord(meta.task) && typeof meta.task.ttlMs === "number") command.task = { ttlMs: meta.task.ttlMs }
+    // 별도 도구 표시 (§12.2) = manifestHash 입력 (서버와 같은 값)
+    if (meta.standalone === true) command.standalone = true
     commands.push(command)
     for (let ns = parentNamespace(tool.name); ns !== ""; ns = parentNamespace(ns)) namespaces.add(ns)
   }
@@ -104,6 +106,10 @@ export function manifestFromTools(tools: readonly RemoteTool[]): ClientManifest 
 export function manifestHelp(manifest: ClientManifest, target: string): Help {
   const id = target.trim()
   const namespaces = new Map(manifest.namespaces.map((n) => [n.id, n]))
+  // 별도 도구 (§12.2) 의 tool = 명령어 ID (서버 help 와 같다). command 노출 = 효과 없음
+  const separate = manifest.tools !== "command"
+  const commandSummary = (c: ClientManifestCommand) => withTool(summaryOf(c), c, separate)
+  const commandHelp = (c: ClientManifestCommand) => withTool(helpOf(c), c, separate)
   const children = (ns: string) => ({
     namespaces: manifest.namespaces.filter((n) => parentNamespace(n.id) === ns).map(namespaceSummary),
     commands: manifest.commands.filter((c) => parentNamespace(c.id) === ns).map(commandSummary),
@@ -136,7 +142,12 @@ function namespaceSummary(ns: ManifestNamespace): HelpNamespaceSummary {
   return first === undefined ? { id: ns.id } : { id: ns.id, description: first.replace(/^#+\s*/, "").trim() }
 }
 
-function commandSummary(c: ClientManifestCommand): HelpCommandSummary {
+function withTool<T extends { tool?: string }>(out: T, c: ClientManifestCommand, separate: boolean): T {
+  if (separate && c.standalone === true) out.tool = c.id
+  return out
+}
+
+function summaryOf(c: ClientManifestCommand): HelpCommandSummary {
   return {
     id: c.id,
     description: c.description,
@@ -149,7 +160,7 @@ function commandSummary(c: ClientManifestCommand): HelpCommandSummary {
 }
 
 /** mcp/help.ts commandHelp 와 같은 errors 규칙 */
-function commandHelp(c: ClientManifestCommand): CommandHelp {
+function helpOf(c: ClientManifestCommand): CommandHelp {
   const errors = ["INVALID_ARGUMENT"]
   if (!c.readOnly || c.scopes.length > 0) errors.push("UNAUTHENTICATED", "PERMISSION_DENIED")
   if (c.requiresConfirmation || c.needsApproval !== undefined) errors.push("INPUT_UNAVAILABLE", "INPUT_DECLINED")
