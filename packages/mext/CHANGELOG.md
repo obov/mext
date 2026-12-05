@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.17.0](https://github.com/obov/mext/compare/v0.16.0...v0.17.0) (2026-12-05)
+
+
+### Features
+
+* **extensions:** CI 에이전트 묶음 받기 안내 · mext test CI 설치 시험 ([a291ad4](https://github.com/obov/mext/commit/a291ad4bc10c49a25b95cf22bd1c9dcfb65e1fd8))
+* **mext:** stdio stdin EOF 에서 진행 중 요청 응답 후 종료 (상한 5초 · 넘으면 exit 1) ([d4b141a](https://github.com/obov/mext/commit/d4b141a321175743b8555c32adbc9f0578637290))
+* **mext:** 산출물별 버전 출처 (최상위 version · mcp.version · plugin.version 생략 시 package.json) ([cbc5c27](https://github.com/obov/mext/commit/cbc5c279a5b1dc3f8a5d23ed23fcb77ffec34962))
+* 산출물별 버전 출처 · stdio EOF 에서 진행 중 요청 응답 후 종료 ([c71a868](https://github.com/obov/mext/commit/c71a8688278b71f48d8e80212db1c8fdc6976e92))
+
 ## [0.16.0](https://github.com/obov/mext/compare/v0.15.0...v0.16.0) (2026-12-04)
 
 
