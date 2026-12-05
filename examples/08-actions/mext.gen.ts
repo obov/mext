@@ -4,6 +4,7 @@
 import type { CommandTypes } from "@obov/mext/client"
 
 export interface Commands {
+  "admin.purge-drafts": CommandTypes<typeof import("./commands/admin/purge-drafts.ts").default>
   "audit.recent": CommandTypes<typeof import("./commands/audit/recent.ts").default>
   "posts.create": CommandTypes<typeof import("./commands/posts/create.ts").default>
   "posts.get": CommandTypes<typeof import("./commands/posts/get.ts").default>

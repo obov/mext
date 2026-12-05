@@ -1,3 +1,4 @@
+import { applyPolicies, isPolicy } from "./policy.ts"
 import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { resolve, sep } from "node:path"
@@ -323,16 +324,24 @@ export function registryFromManifest(
       ...(c.featureMeta !== undefined ? { featureMeta: c.featureMeta } : {}),
       ...(c.icons !== undefined ? { icons: Object.freeze(c.icons) } : {}),
       async load() {
+        // 폴더 정책 (spec §4): 명령어 모듈과 함께 import 해 mext dev 와 같은 규칙으로 합친다
+        const policies = await Promise.all(
+          (c.policies ?? []).map(async (module) => {
+            const mod = (await importModule(new URL(module, base).href)) as { default?: unknown } | undefined
+            if (!isPolicy(mod?.default)) throw new Error(`${module}: default export is not a definePolicy result (command ${c.id})`)
+            return mod.default
+          }),
+        )
         // 내장 명령어 (specs/feedback.md): 번들한 config 로 만든다 (모듈 파일 없음)
         if (c.module === FEEDBACK_MODULE) {
           const builtin = withFeedback([], options.config ?? {}).commands.find((b) => b.id === c.id)
           if (!builtin) throw new Error(`${c.id}: built-in feedback command needs mext.config.ts feedback (rebuild with the same config)`)
-          return builtin.command
+          return applyPolicies(builtin.command, policies)
         }
         const href = new URL(c.module, base).href
         const mod = (await importModule(href)) as { default?: unknown } | undefined
         if (!isCommand(mod?.default)) throw new Error(`${c.module}: default export is not a defineCommand result (command ${c.id})`)
-        return mod.default
+        return applyPolicies(mod.default, policies)
       },
     })),
     namespaces: [

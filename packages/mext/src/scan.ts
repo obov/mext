@@ -8,6 +8,7 @@ import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import type { MextState } from "./state.ts"
 import { createRegistry, type Registry, type RegistryCommandInput, type RegistryNamespaceInput } from "./registry.ts"
+import { applyPolicies, isPolicy, policyFilesFor, type Policy } from "./policy.ts"
 
 export interface ScannedFile {
   id: string
@@ -21,7 +22,19 @@ export interface ScanResult {
   commands: RegistryCommandInput[]
   /** _index.md 가 있는 네임스페이스. "" = 루트 (commands/_index.md) */
   namespaces: RegistryNamespaceInput[]
+  /** 폴더 정책 (spec §4). commands/ 기준 경로 → 정책. 경로 순 */
+  policies: PolicyEntry[]
 }
+
+/** 폴더 정책 파일 하나 (commands/<폴더>/_policy.ts) */
+export interface PolicyEntry {
+  /** commands/ 기준 상대 경로 (posix). "_policy.ts" = 루트 */
+  file: string
+  policy: Policy
+}
+
+/** 폴더 정책 파일 이름 (spec §4 폴더 정책) */
+export const POLICY_FILE = "_policy.ts"
 
 const EXCLUDED_SUFFIXES = [".test.ts", ".spec.ts", ".d.ts"]
 
@@ -30,20 +43,21 @@ const EXCLUDED_SUFFIXES = [".test.ts", ".spec.ts", ".d.ts"]
  * index.ts = 네임스페이스 자체 명령어 · `_` `.` 접두 = private · *.test.ts *.spec.ts *.d.ts 제외 ·
  * 같은 레벨 x.ts + x/ = 오류 · 세그먼트 kebab-case.
  */
-export function walkCommands(dir: string): { files: ScannedFile[]; namespaces: RegistryNamespaceInput[] } {
-  const { files, namespaces, issues } = collectWalk(dir)
+export function walkCommands(dir: string): { files: ScannedFile[]; namespaces: RegistryNamespaceInput[]; policies: string[] } {
+  const { files, namespaces, policies, issues } = collectWalk(dir)
   if (issues.length > 0) throw new MextBuildError(issues)
-  return { files, namespaces }
+  return { files, namespaces, policies }
 }
 
-function collectWalk(dir: string): { files: ScannedFile[]; namespaces: RegistryNamespaceInput[]; issues: BuildIssue[] } {
+function collectWalk(dir: string): { files: ScannedFile[]; namespaces: RegistryNamespaceInput[]; policies: string[]; issues: BuildIssue[] } {
   const root = resolve(dir)
   const files: ScannedFile[] = []
   const namespaces: RegistryNamespaceInput[] = []
+  const policies: string[] = []
   const issues: BuildIssue[] = []
 
   if (!isDirectory(root)) {
-    return { files, namespaces, issues: [{ code: "COMMANDS_DIR_MISSING", message: `commands directory not found: ${root}` }] }
+    return { files, namespaces, policies, issues: [{ code: "COMMANDS_DIR_MISSING", message: `commands directory not found: ${root}` }] }
   }
 
   const visit = (abs: string, segments: string[]): void => {
@@ -59,6 +73,8 @@ function collectWalk(dir: string): { files: ScannedFile[]; namespaces: RegistryN
         if (name === "_index.md" && !isDir) {
           namespaces.push({ id: segments.join("."), description: readFileSync(childAbs, "utf8").trim() })
         }
+        // 폴더 정책 (spec §4). 이 폴더가 commands/ 트리에 포함될 때만 (private 폴더 안은 방문하지 않는다)
+        if (name === POLICY_FILE && isFileEntry(abs, entry)) policies.push(rel)
         continue
       }
 
@@ -99,16 +115,18 @@ function collectWalk(dir: string): { files: ScannedFile[]; namespaces: RegistryN
   }
 
   visit(root, [])
-  return { files, namespaces, issues }
+  return { files, namespaces, policies: policies.sort(), issues }
 }
 
 /** 파일 트리 해석 + 각 파일의 default export (defineCommand) import */
 export async function scanCommands(dir: string): Promise<ScanResult> {
   const root = resolve(dir)
-  const { files, namespaces } = walkCommands(root)
+  const { files, namespaces, policies: policyFiles } = walkCommands(root)
   const { commands, issues } = await importCommands(root, files)
+  const policies = await importPolicies(root, policyFiles)
+  issues.push(...policies.issues)
   if (issues.length > 0) throw new MextBuildError(issues)
-  return { dir: root, commands, namespaces }
+  return { dir: root, commands, namespaces, policies: policies.policies }
 }
 
 /**
@@ -119,7 +137,48 @@ export async function collectCommands(dir: string): Promise<ScanResult & { issue
   const root = resolve(dir)
   const walked = collectWalk(root)
   const { commands, issues } = await importCommands(root, walked.files)
-  return { dir: root, commands, namespaces: walked.namespaces, issues: [...walked.issues, ...issues] }
+  const policies = await importPolicies(root, walked.policies)
+  return { dir: root, commands, namespaces: walked.namespaces, policies: policies.policies, issues: [...walked.issues, ...issues, ...policies.issues] }
+}
+
+/**
+ * _policy.ts import (spec §4 폴더 정책). default export 가 definePolicy 결과가 아님 · definePolicy 형식 오류 (TypeError) = INVALID_POLICY,
+ * 그 외 import 실패 = LOAD_FAILED
+ */
+async function importPolicies(root: string, files: readonly string[]): Promise<{ policies: PolicyEntry[]; issues: BuildIssue[] }> {
+  const issues: BuildIssue[] = []
+  const policies: PolicyEntry[] = []
+  for (const file of files) {
+    let mod: { default?: unknown }
+    try {
+      mod = (await import(pathToFileURL(join(root, file)).href)) as { default?: unknown }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      issues.push({ code: message.startsWith("definePolicy: ") ? "INVALID_POLICY" : "LOAD_FAILED", message, file })
+      continue
+    }
+    if (!isPolicy(mod.default)) {
+      issues.push({ code: "INVALID_POLICY", message: "default export of _policy.ts is not a definePolicy result", file })
+      continue
+    }
+    policies.push({ file, policy: mod.default })
+  }
+  return { policies, issues }
+}
+
+/**
+ * 명령어에 폴더 정책 적용 (spec §4). 위치 기준: 명령어 파일의 폴더와 상위 폴더의 _policy.ts (루트부터).
+ * 파일 없는 명령어 (내장 feedback) = 루트 정책만. 적용된 정책 = RegistryCommandInput.policies
+ */
+export function withPolicies(commands: readonly RegistryCommandInput[], policies: readonly PolicyEntry[]): RegistryCommandInput[] {
+  if (policies.length === 0) return [...commands]
+  const byFile = new Map(policies.map((p) => [p.file, p.policy]))
+  const files = new Set(byFile.keys())
+  return commands.map((entry) => {
+    const applied = policyFilesFor(entry.file, files)
+    if (applied.length === 0) return entry
+    return { ...entry, command: applyPolicies(entry.command, applied.map((f) => byFile.get(f)!)), policies: applied }
+  })
 }
 
 async function importCommands(
@@ -152,7 +211,7 @@ export async function loadRegistry(dir: string, options: LoadRegistryOptions = {
   if (builtin.issues.length > 0) throw new MextBuildError(builtin.issues)
   return createRegistry({
     ...scanned,
-    commands: builtin.commands,
+    commands: withPolicies(builtin.commands, scanned.policies),
     namespaces: [...scanned.namespaces, ...builtin.namespaces],
     root: dir,
     ...(options.features ? { features: options.features } : {}),

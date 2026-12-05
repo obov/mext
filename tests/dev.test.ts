@@ -221,6 +221,32 @@ describe("mext dev (HTTP)", () => {
     assert.deepEqual((await call(dev.url, "ping")).structuredContent, { version: "v3" })
   })
 
+  test("폴더 정책 (_policy.ts) 추가 · 오류 · 수정 → 다시 로드 (spec §4 폴더 정책)", async () => {
+    mkdirSync(join(dir, "commands/guarded"), { recursive: true })
+    let reloads = dev.child.count("mext dev: reloaded")
+    writeFileSync(join(dir, "commands/guarded/item.ts"), command("() => ({ item: true })"))
+    await dev.child.untilCount("mext dev: reloaded", reloads + 1)
+    assert.deepEqual((await call(dev.url, "guarded.item")).structuredContent, { item: true })
+
+    // mcp 표면에서 숨긴다 = 없는 명령어
+    reloads = dev.child.count("mext dev: reloaded")
+    writeFileSync(join(dir, "commands/guarded/_policy.ts"), 'import { definePolicy } from "@obov/mext"\nexport default definePolicy({ expose: { mcp: false } })\n')
+    await dev.child.untilCount("mext dev: reloaded", reloads + 1)
+    assert.equal((await call(dev.url, "guarded.item")).structuredContent.error.code, "UNKNOWN_COMMAND")
+
+    // definePolicy 아님 = 로드 오류 (이전 버전 유지)
+    const failures = dev.child.count("reload failed")
+    writeFileSync(join(dir, "commands/guarded/_policy.ts"), "export default { expose: { mcp: true } }\n")
+    await dev.child.untilCount("reload failed", failures + 1)
+    assert.ok(dev.child.stderr.includes("INVALID_POLICY"), dev.child.stderr)
+    assert.equal((await call(dev.url, "guarded.item")).structuredContent.error.code, "UNKNOWN_COMMAND")
+
+    reloads = dev.child.count("mext dev: reloaded")
+    writeFileSync(join(dir, "commands/guarded/_policy.ts"), 'import { definePolicy } from "@obov/mext"\nexport default definePolicy({})\n')
+    await dev.child.untilCount("mext dev: reloaded", reloads + 1)
+    assert.deepEqual((await call(dev.url, "guarded.item")).structuredContent, { item: true })
+  })
+
   test("mext.config.ts 변경 → 재시작 (app 반영)", async () => {
     writeFileSync(join(dir, "commands/app.ts"), command("(_input, ctx) => ctx.app"))
     const reloads = dev.child.count("mext dev: reloaded")

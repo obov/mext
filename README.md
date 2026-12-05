@@ -56,6 +56,10 @@ export default defineCommand({
 
 명령어 모듈 최상위에 부수효과 (DB 연결 · 네트워크 · 타이머) 를 두지 않는다. `mext build` · help 가 모듈을 import 한다. 자원 연결은 `mext.config.ts` 의 `app` 팩토리 (ctx.app) · 핸들러 안에서.
 
+폴더 정책: `commands/<폴더>/_policy.ts` 의 `export default definePolicy({ scopes, expose, needsApproval })` = 그 폴더 아래 모든 명령어 (하위 폴더 포함) 에 적용.
+합치기는 좁히기만: scopes 합집합 · expose 표면마다 모든 단계가 열 때만 노출 · 승인은 어느 단계든 필요면 필요 (명령어의 `false` 로 못 푼다).
+invoke · help · manifest · OpenAPI · 고객 CLI 가 합친 값을 쓴다. 다른 export · 모르는 키 = 빌드 오류 `INVALID_POLICY` ([specs/mext.md §4 폴더 정책](specs/mext.md) · 예제 08-actions `admin/`).
+
 이미지 · 오디오 · 자원 링크 결과 = `image(bytes, "image/png")` · `audio(bytes, "audio/wav")` · `resourceLink({ uri, name })`, 값과 함께 = `withContent(value, [image(…)])`.
 MCP = content 블록 (image · audio · resource_link), CLI = 파일 저장 (`MEXT_MEDIA_DIR` · 고객 CLI `<BIN>_MEDIA_DIR`, 없으면 임시 폴더) + stderr 경로 줄, 타입 client = `call(id, input, { onContent })`. 값 (`--json` · structuredContent · output 검증) 에는 콘텐츠가 섞이지 않는다.
 

@@ -205,6 +205,79 @@ const ROWS: Row[] = [
     expect: { outcome: "denied", code: "APPROVAL_REQUIRED", reason: "unconfirmed" },
     audit: { outcome: "denied", code: "APPROVAL_REQUIRED", approval: CLIENT(false) },
   },
+  // 폴더 정책 (mext.md §4 폴더 정책): _policy.ts 로 정한 규칙도 모든 표면에서 같은 판정
+  {
+    name: "정책 scopes 부족",
+    caller: "reader",
+    command: "vault.list",
+    input: {},
+    answer: "none",
+    expect: { outcome: "denied", code: "PERMISSION_DENIED", reason: "scope" },
+    audit: { outcome: "denied", code: "PERMISSION_DENIED" },
+  },
+  {
+    name: "정책 scopes 보유",
+    caller: "plain",
+    command: "vault.list",
+    input: {},
+    answer: "none",
+    expect: { outcome: "success", value: { ok: "vault.list" } },
+    audit: { outcome: "success" },
+  },
+  {
+    name: "정책 expose 숨김 (명령어가 열어도)",
+    caller: "plain",
+    command: "hidden.peek",
+    input: {},
+    answer: "none",
+    expect: { outcome: "unknown", code: "UNKNOWN_COMMAND" },
+    audit: { outcome: "hidden" },
+  },
+  {
+    name: "정책 expose 허용 표면 (web)",
+    caller: "web",
+    command: "hidden.peek",
+    input: {},
+    answer: "none",
+    expect: { outcome: "success", value: { ok: "hidden.peek" } },
+    audit: { outcome: "success" },
+  },
+  {
+    name: "정책 조건식 false (명령어 false)",
+    caller: "plain",
+    command: "gate.open",
+    input: { id: "g1" },
+    answer: "none",
+    expect: { outcome: "success", value: { ok: "gate.open", id: "g1", force: false } },
+    audit: { outcome: "success", approval: { required: false } },
+  },
+  {
+    name: "정책 조건식 true · 승인 (명령어 false 로 못 풂)",
+    caller: "plain",
+    command: "gate.open",
+    input: { id: "g1", force: true },
+    answer: "yes",
+    expect: { outcome: "success", value: { ok: "gate.open", id: "g1", force: true } },
+    audit: { outcome: "success", approval: ASK(true) },
+  },
+  {
+    name: "정책 조건식 true · client 표시 없음",
+    caller: "web",
+    command: "gate.open",
+    input: { id: "g1", force: true },
+    answer: "none",
+    expect: { outcome: "denied", code: "APPROVAL_REQUIRED", reason: "unconfirmed" },
+    audit: { outcome: "denied", code: "APPROVAL_REQUIRED", approval: CLIENT(false) },
+  },
+  {
+    name: "하위 정책 항상 승인 · agent",
+    caller: "agent",
+    command: "gate.strict.close",
+    input: { id: "g1" },
+    answer: "yes",
+    expect: { outcome: "denied", code: "APPROVAL_REQUIRED", reason: "human_required" },
+    audit: { outcome: "denied", code: "APPROVAL_REQUIRED", approval: ASK(false) },
+  },
 ]
 
 interface Column {
@@ -232,7 +305,9 @@ const MCP_2025 = ["mcp 2025 http", "mcp 2025 stdio"].flatMap((base) => (["execut
 
 const EXCEPTIONS: Record<string, Exception> = {
   ...Object.fromEntries(
-    MCP_2025.flatMap((column) => ["ask 승인", "ask 거절", "조건식 true · 승인"].map((row) => [`${column}|${row}`, UNAVAILABLE_2025])),
+    MCP_2025.flatMap((column) =>
+      ["ask 승인", "ask 거절", "조건식 true · 승인", "정책 조건식 true · 승인 (명령어 false 로 못 풂)"].map((row) => [`${column}|${row}`, UNAVAILABLE_2025]),
+    ),
   ),
   "mext run|client 확인 표시": {
     expect: { outcome: "denied", code: "APPROVAL_REQUIRED", reason: "unconfirmed" },
@@ -249,6 +324,16 @@ const EXCEPTIONS: Record<string, Exception> = {
     audit: null,
     why: "mext.md §11.1: tools: \"command\" + stdio = 숨김 기록 없음",
   },
+  ...Object.fromEntries(
+    ["mcp 2026 stdio (command)", "mcp 2025 stdio (command)"].map((column) => [
+      `${column}|정책 expose 숨김 (명령어가 열어도)`,
+      {
+        expect: { outcome: "unknown", code: "UNKNOWN_COMMAND" },
+        audit: null,
+        why: "mext.md §11.1: tools: \"command\" + stdio = 숨김 기록 없음 (폴더 정책으로 숨긴 명령어도 같다)",
+      },
+    ]),
+  ),
   ...Object.fromEntries(
     (["execute", "split", "command"] as const).map((mode) => [
       `mext run --url (${mode})|ask 물을 수 없음`,
@@ -277,10 +362,12 @@ const EXCEPTIONS: Record<string, Exception> = {
  * 서버가 호출 시도를 받지 못해 includeHidden 기록 (mext.md §11.1 "그 표면에서 호출하려 한 시도 1건") 이 없다.
  */
 const GAPS: Record<string, { audit: true; note: string }> = Object.fromEntries(
-  (["execute", "split", "command"] as const).map((mode) => [
-    `mext run --url (${mode})|expose 숨김`,
-    { audit: true, note: "원격 CLI 의 숨긴 명령어 호출 시도 = 서버 감사 기록 없음 (§11.1 기록 지점에 원격 CLI 미기재)" },
-  ]),
+  (["execute", "split", "command"] as const).flatMap((mode) =>
+    ["expose 숨김", "정책 expose 숨김 (명령어가 열어도)"].map((row) => [
+      `mext run --url (${mode})|${row}`,
+      { audit: true, note: "원격 CLI 의 숨긴 명령어 호출 시도 = 서버 감사 기록 없음 (§11.1 기록 지점에 원격 CLI 미기재)" },
+    ]),
+  ),
 )
 
 // ---------------------------------------------------------------- 정규화

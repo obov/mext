@@ -99,6 +99,7 @@ npm 패키지 내용 = 컴파일된 JS (`dist/`) + `.d.ts`. 저장소 안 개발
 ```text
 index.ts             네임스페이스 자체 명령어. commands/users/index.ts → users
 private              `_` · `.` 접두 파일 · 폴더는 명령어 아님 (`_index.md` 포함)
+폴더 정책            `_policy.ts` = 그 폴더 아래 명령어의 공통 정책 (§4 폴더 정책). 명령어 아님
 제외                 *.test.ts · *.spec.ts · *.d.ts
 충돌                 같은 레벨의 users.ts 와 users/ 공존 = 빌드 오류
 세그먼트             kebab-case 만
@@ -434,6 +435,49 @@ manifestHash    조건식 명령어만 값이 바뀐다 (needsApproval: "conditi
                 human_required = 다시 호출하지 않는다 (exit 77). --yes 를 줘도 서버가 거부한다
                 help = 로컬과 같은 표시 (requires confirmation · may require confirmation (--yes to approve))
 대상            명령어만. 자원 · 프롬프트 · route 는 대상 아님
+```
+
+폴더 정책 = `_policy.ts`.
+
+```ts
+// commands/admin/_policy.ts
+import { definePolicy } from "@obov/mext"
+
+export default definePolicy({
+  scopes: ["admin"],
+  expose: { "*": false, cli: true, web: true },
+  needsApproval: true,
+  // needsApproval: (input, ctx) => ctx.caller.surface !== "cli",   // 조건식
+})
+```
+
+```text
+파일            commands/ 아래 어느 폴더든 `_policy.ts` 하나. 이름 고정 (다른 `_` 파일은 지금처럼 private)
+                default export = definePolicy 결과. 아니면 빌드 오류 INVALID_POLICY (mext dev · serve = 로드 오류)
+                import 실패 = LOAD_FAILED (명령어 파일과 같음). 모듈 최상위 부수효과 금지 (§3 과 같음)
+필드            scopes · expose · needsApproval 만. 형식 = defineCommand 의 같은 필드. 모르는 키 · 형식 오류 = definePolicy TypeError
+                → 빌드 오류 INVALID_POLICY. 빈 정책 ({}) = 효과 없음
+적용 대상       그 폴더와 하위 폴더의 모든 명령어 파일 (index.ts 포함). 위치 기준: commands/admin/_policy.ts → admin.* · admin
+                commands/_policy.ts (루트) = 모든 명령어 + 내장 명령어 (feedback, specs/feedback.md)
+                createRegistry 에 직접 넘긴 명령어 (파일 없음) = 대상 아님
+합치기          좁히기만. 하위 정책 · 명령어는 상위 정책을 풀 수 없다. 순서 = 루트 → 하위 폴더 → 명령어
+  scopes        합집합 (순서 = 루트부터, 중복 제거). 실행에 전부 필요
+  expose        표면마다 AND: 모든 단계가 노출할 때만 노출. 하위에서 다시 열 수 없다
+                각 단계의 판정 = expose[surface] → expose["*"] → true (아래 표면별 노출과 같음)
+  needsApproval 어느 단계든 항상 필요 (true · requiresConfirmation) = 항상 필요 (조건식은 부르지 않는다)
+                조건식 = OR: 루트부터 차례로 부르고, false 가 아닌 반환값 · 예외가 하나라도 있으면 승인 필요 (나머지는 부르지 않는다)
+                false · 없음 = 효과 없음 (명령어의 false 로 상위 정책을 풀 수 없다). ctx · 재판정 규칙 = 위 승인과 같음
+  그 외         authorize · middleware · rate limit 은 폴더 정책에 없다 (명령어마다)
+결과            합친 값이 그 명령어의 값이다. 판정 · 표시가 모두 같은 값을 쓴다:
+                invoke (모든 표면), manifest · help · tools: "command" 의 _meta["dev.mext/command"] · 고객 CLI 내장 manifest
+                (scopes · requiresConfirmation · needsApproval "conditional"), OpenAPI x-mext-scopes · x-mext-approval (specs/http.md §5)
+manifestHash    합친 scopes · 승인 값으로 계산 (지금 필드 그대로). 정책이 바꾼 명령어만 값이 바뀐다. 정책 파일 경로는 해시 입력 아님
+빌드            .mext/commands/**/_policy.js = 정책 모듈. manifest commands[].policies = 적용된 정책 모듈 경로 (루트부터, 정책 없음 = 필드 없음)
+                mext start · handler.js · 로컬 bin = 명령어 모듈을 import 할 때 정책 모듈도 import 해 같은 규칙으로 합친다
+                (scopes · expose 판정은 import 전 manifest 값, 조건식 = 로드한 정책 모듈의 함수)
+                help · 고객 CLI 내장 manifest 에는 policies 를 싣지 않는다 (합친 값만)
+                mext build 명령어 표 = Policy 열 (적용된 정책 파일, commands/ 기준. 정책 파일이 하나라도 있을 때만)
+감시            mext dev = commands/ 감시에 포함 (정책 변경 = 다시 로드)
 ```
 
 CLI 입력 변환. 파서는 문자열을 객체로 모으기만 하고, 검증은 Zod `safeParse` 1회.
@@ -780,7 +824,7 @@ Skill 은 Command 없이도 배포된다: commands/ 없이 skills/ 와 plugin �
 05-local-bin       cli.local 로컬 bin (사용자 PC 파일 처리) · CommandError · cli.errors · <bin> mcp serve
 06-resources       resources · prompts · completion · tools: "command" (outputSchema). stateless
 07-stateful        state (memoryState) · tasks · subscriptions/listen · URL 모드 elicitation · routes
-08-actions         호출자 맥락 (ctx.caller) · expose · authorize · needsApproval (client 방식 표면) · 감사 · task · 입력 요청을 한 도메인 (posts) 에서
+08-actions         호출자 맥락 (ctx.caller) · expose · authorize · needsApproval (client 방식 표면) · 감사 · task · 입력 요청 · 폴더 정책 (_policy.ts) 을 한 도메인 (posts) 에서
                    호출자별 데모 토큰 · inspector 프로필 · 시나리오 (specs/inspector.md) · 타입 client (mext.gen.ts) · 데모 실행 (mext dev + mext inspect ui)
 09-http-api        HTTP API (specs/http.md): 쿠키 세션 (api.auth · routes/ login) · 버전 2개 (v1 deprecated · v2) · 변환 파일 (versions/v1/) ·
                    OpenAPI · docs · 루트 메타 · 타입 client HTTP 모드 (Commands<"v1"> · schemas 검사) · @obov/mext/action 웹 앱 한 장 (routes/)
@@ -826,7 +870,7 @@ engines        @obov/mext · 고객 CLI package.json engines = { node, bun }
 
 ```text
 mext dev [--stdio]       개발. 런타임 스캔 + 파일 감시. HTTP 기본
-mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번에 출력, 성공 시 명령어 표 (ID · 안전성 · scopes. 명령어 0개 = 표 없음)
+mext build               .mext/ 생성. 검증 오류는 모두 모아 한 번에 출력, 성공 시 명령어 표 (ID · 안전성 · scopes · 폴더 정책 (§4). 명령어 0개 = 표 없음)
                          plugin 전용 프로젝트 (commands/ 없음, specs/extensions.md §5.3) = --target 묶음만 (서버 산출물 · 번들 없음)
 mext start [--stdio]     운영. .mext/ 만 읽는다. 소스 스캔 · 감시 · TypeScript 없음. .mext/ 없음 = "mext build 먼저" 오류
                          HTTP 포트 · 호스트 = --port · --host > PORT · HOST > mext.config.ts server
@@ -915,7 +959,7 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 │                        rest 중 waitUntil 함수를 가진 객체 = 응답 후 실행 유지 수단 (tasks, §12.6)
 ├── config.js            mext.config.ts 번들
 ├── instrumentation.js   instrumentation.ts 가 있을 때
-├── commands/**/*.js     명령어별 모듈. 실행 시 해당 모듈만 import
+├── commands/**/*.js     명령어별 모듈. 실행 시 해당 모듈 (+ 적용된 _policy.js, §4 폴더 정책) 만 import
 ├── resources/**/*.js    자원 · 프롬프트 · 경로 모듈 (같은 방식, §12)
 ├── prompts/**/*.js
 ├── routes/**/*.js

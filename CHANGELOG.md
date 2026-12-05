@@ -4,6 +4,25 @@
 이 파일 = 사람이 정리한 요약 (여러 버전을 한 절로 묶기도 한다). 버전별 · 커밋 단위 기록 = [packages/mext/CHANGELOG.md](packages/mext/CHANGELOG.md)
 (release-please 가 Release PR 에서 생성, 0.6.0 이후 모든 버전). English: per-version notes are in packages/mext/CHANGELOG.md.
 
+## 미릴리스
+
+### 추가
+
+```text
+폴더 정책             commands/<폴더>/_policy.ts = export default definePolicy({ scopes?, expose?, needsApproval? }) (specs/mext.md §4).
+                      그 폴더 아래 모든 명령어 (index.ts · 하위 폴더 포함, 루트 정책은 내장 feedback 명령어도) 에 적용. 합치기 = 좁히기만:
+                      scopes 합집합 · expose 표면마다 AND · 승인 = 어느 단계든 true 면 항상, 조건식은 루트부터 OR (명령어 false 로 못 풂).
+                      invoke · help · manifest (commands[].policies) · tools: "command" _meta · 고객 CLI · OpenAPI 가 합친 값.
+                      mext build 표 Policy 열 (정책이 있을 때만) · mext dev 감시 대상. export definePolicy · isPolicy · applyPolicies
+```
+
+### 바뀜
+
+```text
+_policy.ts 파일명     commands/ 아래 _policy.ts 는 명령어 정책으로 읽는다. default export 가 definePolicy 아님 · 모르는 키 · 형식 오류 =
+                      빌드 오류 INVALID_POLICY (mext dev = 로드 오류), import 실패 = LOAD_FAILED. _ 폴더 안의 _policy.ts 는 무시
+```
+
 ## 0.17.0 — 2026-12-05
 
 ### 추가
