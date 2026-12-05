@@ -111,7 +111,8 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
       signal.addEventListener("abort", onAbort, { once: true })
       await server.closed
       await started.close()
-      return 0
+      // stdin EOF 뒤 상한 안에 끝나지 않은 요청 = exit 1 (spec §6 종료)
+      return server.abortedOnEof > 0 ? 1 : 0
     }
     const port = args.port ?? envPort(env.PORT) ?? build.config.server?.port ?? DEFAULT_PORT
     const host = args.host ?? (env.HOST === undefined || env.HOST === "" ? undefined : env.HOST) ?? build.config.server?.host ?? DEFAULT_HOST

@@ -1,6 +1,6 @@
 import { Console } from "node:console"
 import type { Readable } from "node:stream"
-import { Writable } from "node:stream"
+import { PassThrough, Writable } from "node:stream"
 import type { McpServer, McpServerFactory } from "@modelcontextprotocol/server"
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio"
 import type { MextApp } from "../command.ts"
@@ -68,17 +68,25 @@ export interface McpStdioOptions {
   audit?: McpCoreOptions["audit"]
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
   approval?: McpCoreOptions["approval"]
+  /** stdin EOF 뒤 진행 중 요청 대기 상한 (ms, 테스트). 기본 EOF_DRAIN_TIMEOUT_MS */
+  eofDrainMs?: number
 }
 
 export interface McpStdioServer {
   /** stdin EOF · stdout 오류 · close() 로 연결이 끝나면 resolve */
   closed: Promise<void>
   close(): Promise<void>
+  /** stdin EOF 뒤 상한 안에 끝나지 않아 abort 한 요청 수. 0 이 아니면 호출자가 exit 1 (specs/mext.md §6 종료) */
+  readonly abortedOnEof: number
 }
+
+/** stdin EOF 뒤 진행 중 요청을 기다리는 상한 (ms). 넘으면 abort · stderr · exit 1 */
+export const EOF_DRAIN_TIMEOUT_MS = 5_000
 
 /**
  * MCP stdio (2026-07-28 · 2025 레거시 모두 SDK serveStdio). 줄 단위 JSON-RPC, 연결 하나 = McpServer 하나.
- * notifications/cancelled → ctx.signal abort (SDK). stdin EOF = 연결 종료, 진행 중 요청은 abort 되고 응답하지 않는다.
+ * notifications/cancelled → ctx.signal abort (SDK). stdin EOF = 새 요청 없음, 진행 중 요청이 응답을 쓴 뒤 연결 종료
+ * (상한 eofDrainMs, 넘으면 abort · abortedOnEof). close() = 즉시 연결 종료 (진행 중 요청 abort).
  * 헤더 검증 · Origin · 바인딩 · Authorization 은 해당 없음. 주체 = 로컬 (kind local).
  */
 export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
@@ -116,7 +124,35 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
         return server
       }
     : core
-  const transport = new StdioServerTransport(options.stdin, options.stdout)
+  // stdin EOF drain (specs/mext.md §6 종료): SDK transport 는 stdin end 에서 바로 닫는다 (진행 중 요청 abort).
+  // transport 에는 PassThrough 를 주고, 원래 stdin 이 끝나면 진행 중 요청이 응답할 때까지 PassThrough 를 끝내지 않는다
+  const source = options.stdin ?? process.stdin
+  const input = new PassThrough()
+  const drain = eofDrain(input, options.eofDrainMs ?? EOF_DRAIN_TIMEOUT_MS, report)
+  const onData = (chunk: Buffer | string): void => void input.write(chunk)
+  const onEnd = (): void => drain.eof()
+  const onSourceError = (error: Error): void => void input.destroy(error)
+  source.on("data", onData)
+  source.on("end", onEnd)
+  source.on("close", onEnd)
+  source.on("error", onSourceError)
+  if (source.readableEnded || source.destroyed) setImmediate(onEnd)
+  const detachSource = (): void => {
+    source.off("data", onData)
+    source.off("end", onEnd)
+    source.off("close", onEnd)
+    source.off("error", onSourceError)
+    if (source.listenerCount("data") === 0) source.pause()
+  }
+  const transport = new StdioServerTransport(input, options.stdout)
+  // 응답 (id + result | error) = 진행 중에서 뺀다. 쓰기가 끝난 뒤 EOF 대기 중이면 종료
+  const sdkSend = transport.send.bind(transport)
+  transport.send = (message) => {
+    const id = responseId(message)
+    const sent = sdkSend(message)
+    if (id !== undefined) void sent.then(() => drain.settle(id), () => drain.settle(id))
+    return sent
+  }
   let resolveClosed!: () => void
   const closed = new Promise<void>((resolve) => {
     resolveClosed = resolve
@@ -125,6 +161,8 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
   const finish = (): void => {
     if (finishing) return
     finishing = true
+    drain.stop()
+    detachSource()
     // 실행 중 task = 취소 · cancelled 기록 (상한 5초, §12.6)
     void Promise.all([waitCleanups(settled, report), core.close().catch(report)]).then(() => resolveClosed())
   }
@@ -148,6 +186,11 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
       server.server.onerror = report
       await server.connect(transport)
       wrapClose()
+      const sdkOnMessage = transport.onmessage
+      transport.onmessage = (message) => {
+        drain.track(message)
+        sdkOnMessage?.(message)
+      }
       return server
     })
     ready.catch((error: unknown) => {
@@ -168,6 +211,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     const subscriptions = { state: options.state, resources: options.registry.resources }
     const sdkOnMessage = transport.onmessage
     transport.onmessage = (message) => {
+      drain.track(message)
       const listen = narrowListenRequest(message, subscriptions, principal)
       sdkOnMessage?.((listen ?? message) as typeof message)
     }
@@ -175,11 +219,74 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
   return {
     closed,
     async close() {
+      drain.stop()
       await handle.close()
       finish()
       await closed
     },
+    get abortedOnEof() {
+      return drain.aborted
+    },
   }
+}
+
+/** JSON-RPC 응답의 id (요청 · 알림 = undefined) */
+function responseId(message: unknown): string | number | undefined {
+  if (typeof message !== "object" || message === null || "method" in message || !("id" in message)) return undefined
+  if (!("result" in message) && !("error" in message)) return undefined
+  const id = (message as { id: unknown }).id
+  return typeof id === "string" || typeof id === "number" ? id : undefined
+}
+
+/**
+ * 진행 중 요청 (id 있는 요청 중 응답 · notifications/cancelled 가 아직 없는 것) 과 stdin EOF.
+ * eof() 뒤 진행 중이 비면 input 을 끝낸다 (→ transport close). 상한을 넘으면 남은 수를 aborted 에 두고 끝낸다 (→ SDK 가 abort)
+ */
+function eofDrain(input: PassThrough, limitMs: number, report: (error: unknown) => void) {
+  const pending = new Set<string | number>()
+  let ended = false
+  let waiting = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const state = {
+    aborted: 0,
+    end(): void {
+      if (ended) return
+      ended = true
+      clearTimeout(timer)
+      input.end()
+    },
+    track(message: unknown): void {
+      for (const m of Array.isArray(message) ? message : [message]) {
+        if (typeof m !== "object" || m === null) continue
+        const { id, method, params } = m as { id?: unknown; method?: unknown; params?: { requestId?: unknown } }
+        if (typeof method !== "string") continue
+        if (method === "notifications/cancelled") {
+          const target = params?.requestId
+          if (typeof target === "string" || typeof target === "number") state.settle(target)
+        } else if (typeof id === "string" || typeof id === "number") pending.add(id)
+      }
+    },
+    settle(id: string | number): void {
+      pending.delete(id)
+      if (waiting && pending.size === 0) state.end()
+    },
+    eof(): void {
+      if (waiting || ended) return
+      waiting = true
+      if (pending.size === 0) return state.end()
+      timer = setTimeout(() => {
+        state.aborted = pending.size
+        report(new Error(`stdin closed with ${pending.size} request${pending.size === 1 ? "" : "s"} still running; aborted after ${limitMs}ms`))
+        state.end()
+      }, limitMs)
+    },
+    /** close() · 연결 종료: 기다리지 않는다 */
+    stop(): void {
+      clearTimeout(timer)
+      waiting = false
+    },
+  }
+  return state
 }
 
 /** Claude Code channel capability. 선언하면 stdio 기본 era = legacy */

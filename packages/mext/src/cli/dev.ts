@@ -152,7 +152,8 @@ export async function sourceStdio(io: CliIo, prog: string = DEV_PROG): Promise<n
     await started.close()
     io.signal?.removeEventListener("abort", onAbort)
     if (redirect) process.off("SIGTERM", onAbort)
-    return io.signal?.aborted ? EXIT.interrupted : EXIT.ok
+    // stdin EOF 뒤 상한 안에 끝나지 않은 요청 = exit 1 (spec §6 종료)
+    return io.signal?.aborted ? EXIT.interrupted : server.abortedOnEof > 0 ? EXIT.error : EXIT.ok
   } catch (error) {
     io.stderr.write(formatError(error, prog))
     return exitCodeOf(error)

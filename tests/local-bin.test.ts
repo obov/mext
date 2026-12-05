@@ -194,6 +194,23 @@ describe("로컬 bin 실행 (node .mext/bin.js)", () => {
     assert.equal(two?.structuredContent.error.reasons.length, 1)
   })
 
+  test("mcp serve: 파이프로 한 번 호출 (요청을 쓰고 stdin 을 바로 닫음) = 응답 후 exit 0 (2025 · 2026-07-28)", async () => {
+    const line = (m: object) => `${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`
+    const call = { method: "tools/call", params: { name: "execute", arguments: { command: "files.count", args: { paths: ["a.txt"] } } } }
+    const legacy = await lb(
+      ["mcp", "serve"],
+      line({ id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) +
+        line({ method: "notifications/initialized" }) +
+        line({ id: 2, ...call }),
+    )
+    assert.equal(legacy.code, 0, legacy.stderr)
+    const ids = legacy.stdout.trim().split("\n").map((l) => (JSON.parse(l) as { id?: number }).id)
+    assert.deepEqual(ids, [1, 2])
+    const modern = await lb(["mcp", "serve"], line({ id: 1, ...call, params: { ...call.params, _meta: META } }))
+    assert.equal(modern.code, 0, modern.stderr)
+    assert.equal(JSON.parse(modern.stdout).result.structuredContent.files[0].lines, 3)
+  })
+
   test("mcp 사용법 오류 = cli.errors formatter", async () => {
     const r = await lb(["mcp", "bogus"])
     assert.equal(r.code, 4, r.stderr)
