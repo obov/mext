@@ -503,7 +503,7 @@ cli: {
   bin: "myapp",                          // 실행 파일 이름 · 환경변수 접두 (MYAPP_TOKEN) · 설정 폴더
   url: "https://api.example.com/mcp",    // 서버 MCP 엔드포인트
   packageName: "@example/myapp-cli",     // 선택. 기본 = bin
-  version: "1.2.0",                      // 선택. 기본 = 도입 프로젝트 package.json version
+  version: "1.2.0",                      // 선택. 기본 = 최상위 version > 도입 프로젝트 package.json version (§10 버전)
   manifest: true,                        // 선택. true = 번들 (기본), false = 범용
   errors: "./cli-errors.ts",             // 선택. 오류 출력 · exit code 커스텀 (아래 exit code 뒤)
   local: true,                           // 선택. true = 로컬 bin (아래). url · packageName · manifest 와 함께 쓰면 설정 오류
@@ -520,7 +520,7 @@ cli: {
 명령          <bin> help · <bin> <ns> <cmd> [flags] · <bin> mcp serve (stdio MCP 서버 = mext start --stdio)
               <bin> mcp install (stdio 등록 명령 안내) · <bin> --version
 실행          mext run (로컬) 과 같은 파서 · help · 출력 · exit code · --json · --yes · ctx (principal = localPrincipal, signal = SIGINT)
-버전          cli.version > 도입 프로젝트 package.json version
+버전          cli.version > 최상위 version > 도입 프로젝트 package.json version > "0.0.0" (§10 버전)
 예약 ID       help · mcp (login · logout 은 예약 아님)
 없음          login · logout · 토큰 · 서버 URL · 스키마 캐시
 ```
@@ -686,7 +686,7 @@ stdio
 메시지         stdin · stdout 줄 단위 JSON-RPC. stdout 에는 MCP 메시지만, 그 외 출력은 stderr
                (console.* · process.stdout.write 모두. Bun 의 console 은 process.stdout.write 를 거치지 않는다)
 취소           notifications/cancelled → ctx.signal abort
-종료           stdin EOF 에서 바로 종료
+종료           stdin EOF = 새 요청 없음. 진행 중 요청은 응답을 쓴 뒤 종료 (아래 종료 줄)
 해당 없음      헤더 검증 · Origin · 바인딩 · Authorization
 ```
 
@@ -695,6 +695,7 @@ stdio
 ```ts
 mcp: {
   name: "awake",                                            // serverInfo.name. 기본 "mext"
+  version: "1.4.0",                                         // serverInfo.version. 기본 §10 버전
   instructions: "…",                                        // initialize · server/discover 결과 instructions
   icons: [{ src: "./assets/icon.svg" }],                   // serverInfo.icons (형식 = §4 아이콘)
   capabilities: { experimental: { "claude/channel": {} } }, // 서버 capabilities 에 병합 (experimental 만)
@@ -704,7 +705,9 @@ mcp: {
 ```
 
 ```text
-선언           name · instructions · capabilities · icons = 모든 transport (dev · start · HTTP · stdio · handler.js)
+선언           name · version · instructions · capabilities · icons = 모든 transport (dev · start · HTTP · stdio · handler.js)
+version        serverInfo.version. 2025 = initialize 결과 serverInfo, 2026-07-28 = 결과 _meta["io.modelcontextprotocol/serverInfo"]
+               (server/discover 포함). 출처 = §10 버전
 icons          serverInfo.icons. 2025 = initialize 결과 serverInfo, 2026-07-28 = 결과 _meta["io.modelcontextprotocol/serverInfo"] (server/discover 포함)
 onConnect      stdio 연결 하나에 1회. 2025 클라이언트 = notifications/initialized 후, 2026-07-28 = 연결 직후
 conn.notify    conn.notify(method, params) = 요청과 무관한 서버 발신 알림 (예: notifications/claude/channel)
@@ -713,7 +716,11 @@ conn.onNotification
                conn.onNotification(method, (params) => …) = 클라이언트 발신 알림 수신
                (예: notifications/claude/channel/permission_request). SDK 가 처리하는 사양 알림은 대상 아님
                반환 = 해제 함수. 같은 method 재등록 = 교체. handler 예외 = stderr 보고
-종료           stdin EOF · close() · SIGINT · SIGTERM = cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
+종료           stdin EOF = 새 요청을 받지 않고, 진행 중 요청이 응답을 쓸 때까지 기다린 뒤 cleanup · 종료 (exit 0).
+               EOF 부터 5초 안에 끝나지 않은 요청 = abort (응답 없음) · stderr 1줄 · exit 1
+               진행 중 = id 있는 요청 중 응답 · notifications/cancelled 가 아직 없는 것
+               close() · SIGINT · SIGTERM = 진행 중 요청 즉시 abort. notifications/cancelled = 그 요청 즉시 abort (지금과 같다)
+               그 뒤 cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
                대상 = mext dev --stdio · mext serve --stdio · mext start --stdio · <bin> mcp serve
 HTTP           stateless 라 서버 발신 경로 없음. onConnect 무시
 stdioEra       auto = 2026-07-28 · 2025 모두 (SDK serveStdio 판별). legacy = 2025 만
@@ -828,6 +835,37 @@ mext serve [--stdio]     운영 (빌드 없이). 소스 (commands/ · resources/
                          HTTP 포트 · 호스트 · secret 경고 = mext start 와 같다. 종료 = SIGINT · SIGTERM (진행 중 요청 · task 정리 후 exit 0)
 ```
 
+버전 (산출물별, 선택)
+
+```ts
+export default defineConfig({
+  version: "1.4.0",            // 선택. 세 산출물 공통 기본값
+  cli: { version: "2.0.0" },   // 선택. CLI 만
+  mcp: { version: "1.4.1" },   // 선택. MCP serverInfo 만
+  plugin: { version: "1.4.0" } // 선택. plugin 묶음만 (specs/extensions.md §2.2)
+})
+```
+
+```text
+산출물         고객 CLI · 로컬 bin (--version · clientInfo)      cli.version > version > package.json version > "0.0.0"
+               MCP serverInfo.version (HTTP · stdio · dev ·      mcp.version > version > package.json version > mext 버전
+                 serve · start · handler.js)
+               plugin 묶음 (plugin.json version)                 plugin.version > version > package.json version > 없음
+                                                                 (openai target 은 semver 필수, specs/extensions.md §5)
+package.json   도입 프로젝트 루트의 version. mext build 시점 값을 .mext/manifest.json projectVersion 에 기록,
+               mext start · server.js · handler.js 는 그 값 (실행 위치의 package.json 을 읽지 않는다)
+               mext dev · serve · run = 시작 시 프로젝트 루트에서 읽는다
+불일치         경고 없음. 세 값이 다른 것은 의도일 수 있다 (예: plugin 만 자주 올린다)
+build 출력     각 산출물 줄에 그 버전 (Local bin … bin <name>@<v> · Plugin (…) <name>@<v> · MCP server <name>@<v>)
+```
+
+| 선택지 | 결정 | 근거 |
+|---|---|---|
+| 한 값으로 강제 (package.json 만) | 채택 안 함 | 산출물마다 따로 올리고 싶은 프로젝트를 막는다 |
+| 값이 다르면 빌드 경고 | 채택 안 함 | 의도적으로 다른 경우가 경고에 묻힌다. 각 산출물 줄에 버전을 보여 주는 것으로 충분 |
+| 산출물별 값 > 최상위 version > package.json | 채택 | 처음엔 아무것도 안 써도 package.json 하나로 맞고, 최상위 version 하나로 맞출 수도, 나중에 산출물별로 나눌 수도 있다 |
+| serverInfo.version 기본 = mext 버전 (기존) | package.json 도 없을 때만 | MCP 클라이언트가 보는 서버 식별 값은 도입 프로젝트의 버전이어야 한다 |
+
 ```text
               입력          감시 · 재시작   프로세스            잠금 · 감사 tap · 타입 생성   명령어 import         용도
 mext dev      소스 스캔     있음 (HTTP)     감독 + 서버 자식    있음 (HTTP)                  시작 시 전부          개발
@@ -923,7 +961,7 @@ onClose         onStart 가 끝난 프로세스 · 실행에서 끝나기 전 1�
                          onStart 시점                         onStart 실패                         onClose 시점
 mext serve · mext start  로드 후 listen 전                    시작 실패 (stderr, exit 1)            SIGINT · SIGTERM → 서버 close 후
   (HTTP · server.js)
---stdio (dev · serve ·   로드 후 stdin 읽기 전                 시작 실패 (stderr, exit 1)            stdin EOF · SIGINT · SIGTERM → 연결 cleanup (mcp.onConnect) 후
+--stdio (dev · serve ·   로드 후 stdin 읽기 전                 시작 실패 (stderr, exit 1)            stdin EOF (진행 중 요청 응답 뒤) · SIGINT · SIGTERM → 연결 cleanup (mcp.onConnect) 후
   start · <bin> mcp serve)
 mext dev (HTTP)          서버 자식마다. 로드 후 ready 전       로드 오류 (이전 자식이 계속 처리,      자식 종료 (교체 · mext dev 종료) 때 진행 중 요청이 끝난 뒤
                                                               없으면 요청 오류)
