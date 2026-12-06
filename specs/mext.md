@@ -1210,6 +1210,8 @@ trace         span 이 있으면 그 traceId · spanId (§11). 없으면 요청 
               기록 지점 = invoke (execute · split 도구, stdio 포함) · HTTP 어댑터 (tools: "command" · 별도 도구 (§12.2) 의 tools/call) · mext run 의 경로 해석
               제약: tools: "command" + stdio · 별도 도구 + stdio = 기록 없음. SDK 가 등록되지 않은 도구를 mext 코드 호출 없이 거부한다
               (HTTP 는 mext 어댑터가 요청 본문을 SDK 에 넘기기 전에 본다. stdio 는 SDK 가 직접 읽는다)
+              원격 CLI (고객 CLI · mext run --url) = 기록 없음. 경로를 서버 help 로 로컬에서 해석해 숨긴 명령어를 tools/call 없이
+              UNKNOWN_COMMAND 로 끝낸다 (서버가 시도를 받지 않는다). 호출 시도 기록의 대상 = 에이전트 (MCP) · 서버에 닿는 호출
               includeHidden 없음 = 숨긴 명령어를 찾지 않는다 (지금과 같은 동작 · 비용)
 예외          sink · target · summary · input 함수의 예외 = onerror (기본 stderr 1줄), 응답 불변 (onCommandError 와 같은 원칙)
               input 함수 예외 = 입력 없이 기록 (가리지 않은 값으로 대체하지 않는다)
