@@ -130,7 +130,8 @@ secret: process.env.APP_SECRET,   // 선택. MRTR requestState 서명 (다중 �
 state: memoryState(),             // 단일 프로세스. 다중 인스턴스 = 도입 프로젝트가 구현한 { store, bus } (Redis 등)
 ```
 
-URL 승인 (실험적): `approval: { surfaces: { mcp: "url" }, url: { page: (id) => \`${APP_URL}/approve/${id}\` } }` = 승인 필요 명령어를 도입 프로젝트의 승인 페이지 (route) 에서 승인받는다.
+URL 승인 (실험적): `approval: { surfaces: { mcp: "url", stdio: "url" }, url: { page: (id) => \`${APP_URL}/approve/${id}\` } }` = 승인 필요 명령어를 도입 프로젝트의 승인 페이지 (route) 에서 승인받는다.
+주의: `mcp` 는 HTTP 연결만 가리킨다. stdio 로 붙은 클라이언트는 `stdio` 키로 따로 정하며, 빠뜨리면 그 표면의 기본 방식 (ask) 이 쓰인다.
 승인은 명령어 · 검증된 입력 · 주체에 묶이고 한 번만 쓰이며 만료된다 (요청 10분 · 승인 5분, `requestTtlMs` · `grantTtlMs`). `state.store.take` (원자적 get + delete) 필수 (`memoryState()` 는 있음).
 승인 페이지 = route `ctx.approvals` 의 `read(id)` · `grant(id, { principalId })` (요청 주체와 다르면 거부) · `deny(id)`. 클라이언트 = MCP 표준 URL 모드 (2025-11-25 = `-32042`).
 agent 행위자는 기본 거부, `allowAgent: true` 면 허용. 이때 승인 페이지는 passkey (WebAuthn `userVerification: "required"`) 재확인을 둔다: 브라우저를 조작하는 에이전트가 사용자 세션으로 승인을 누를 수 있다. 예제 07 · 사양 [specs/mext.md §4 URL 승인](specs/mext.md).

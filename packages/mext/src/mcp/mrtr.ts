@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { inputDeclined, MextError } from "../errors.ts"
 import type { AskHandler, AskHandlerRequest } from "../invoke.ts"
 import type { JsonSchema } from "../registry.ts"
@@ -18,7 +18,7 @@ import type { JsonSchema } from "../registry.ts"
 /** 임베드 elicitation 요청 (InputRequests 의 값). url = ctx.ask kind url (spec §12.4) */
 export type ElicitationRequest =
   | { method: "elicitation/create"; params: { mode: "form"; message: string; requestedSchema: JsonSchema } }
-  | { method: "elicitation/create"; params: { mode: "url"; message: string; url: string; elicitationId: string } }
+  | { method: "elicitation/create"; params: { mode: "url"; message: string; url: string } }
 
 /** MCP InputRequiredResult (tools/call 결과). SDK 타입 비의존 */
 export interface InputRequiredResult {
@@ -199,7 +199,8 @@ export function elicitResult(value: unknown): ElicitResultValue | undefined {
 /** ctx.ask 요청 → 임베드 elicitation/create (MRTR inputRequests · task inputRequests 공통) */
 export function elicitation(request: AskHandlerRequest): ElicitationRequest {
   if (request.kind === "url") {
-    const params = { mode: "url" as const, message: request.message, url: request.url, elicitationId: randomUUID() }
+    // 2026-07-28 = elicitationId 없음 (notifications/elicitation/complete 와 함께 제거). 2025 의 -32042 = dispatch.ts
+    const params = { mode: "url" as const, message: request.message, url: request.url }
     return { method: "elicitation/create", params }
   }
   const requestedSchema = request.kind === "confirm" ? CONFIRM_REQUESTED_SCHEMA : elicitationSchema(request.requestedSchema)
