@@ -286,7 +286,7 @@ describe("URL 모드 ctx.ask (elicitation/create mode url)", () => {
       assert.equal(request?.params.mode, "url")
       assert.equal(request?.params.message, "Connect GitHub")
       assert.equal(request?.params.url, "https://example.test/connect/github")
-      assert.match(request?.params.elicitationId ?? "", /^[0-9a-f-]{36}$/)
+      assert.equal(request?.params.elicitationId, undefined) // 2026-07-28 = elicitationId 없음
       assert.equal(request?.params.requestedSchema, undefined)
     }
   })

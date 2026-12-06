@@ -306,7 +306,7 @@ for (const wire of WIRES) {
             const urls: string[] = []
             const elicit: Elicit = async (params) => {
               assert.equal(params.mode, "url")
-              // 2026-07-28 = elicitationId 없음 (SDK 의 2026 스키마가 제거한 필드. mext 가 보내도 SDK 가 버린다)
+              // 2026-07-28 = elicitationId 없음 (SDK 의 2026 스키마가 제거한 필드)
               assert.equal(params.elicitationId, undefined)
               urls.push(params.url)
               const result = await grant(state, params.url)
