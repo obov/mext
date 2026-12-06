@@ -408,6 +408,18 @@ const EXCEPTIONS: Record<string, Exception> = {
     audit: null,
     why: "http.md §4.4: 이전 버전도 같은 428 inputRequired",
   },
+  ...Object.fromEntries(
+    (["execute", "split", "command"] as const).flatMap((mode) =>
+      ["expose 숨김", "정책 expose 숨김 (명령어가 열어도)"].map((row) => [
+        `mext run --url (${mode})|${row}`,
+        {
+          expect: { outcome: "unknown", code: "UNKNOWN_COMMAND" },
+          audit: null,
+          why: "mext.md §11.1: 원격 CLI = 숨김 기록 없음 (경로를 서버 help 로 로컬에서 해석해 tools/call 없이 UNKNOWN_COMMAND)",
+        },
+      ]),
+    ),
+  ),
   // URL 승인 (mext.md §4 URL 승인)
   ...Object.fromEntries(
     MCP_2025.map((column) => [
@@ -445,19 +457,8 @@ const EXCEPTIONS: Record<string, Exception> = {
   ),
 }
 
-/**
- * 명세에 근거가 없는 차이 (보고 대상). 이 칸은 적은 부분 (audit) 만 비교에서 뺀다. 결과 (응답) 는 그대로 비교한다.
- * 원격 CLI 는 경로를 서버 help 로 로컬에서 해석해 숨긴 명령어를 tools/call 없이 UNKNOWN_COMMAND 로 끝낸다 →
- * 서버가 호출 시도를 받지 못해 includeHidden 기록 (mext.md §11.1 "그 표면에서 호출하려 한 시도 1건") 이 없다.
- */
-const GAPS: Record<string, { audit: true; note: string }> = Object.fromEntries(
-  (["execute", "split", "command"] as const).flatMap((mode) =>
-    ["expose 숨김", "정책 expose 숨김 (명령어가 열어도)"].map((row) => [
-      `mext run --url (${mode})|${row}`,
-      { audit: true, note: "원격 CLI 의 숨긴 명령어 호출 시도 = 서버 감사 기록 없음 (§11.1 기록 지점에 원격 CLI 미기재)" },
-    ]),
-  ),
-)
+/** 명세에 근거가 없는 차이 (보고 대상). 이 칸은 적은 부분 (audit) 만 비교에서 뺀다. 결과 (응답) 는 그대로 비교한다. 지금 없음 */
+const GAPS: Record<string, { audit: true; note: string }> = {}
 
 // ---------------------------------------------------------------- 정규화
 
