@@ -4,6 +4,14 @@
 이 파일 = 사람이 정리한 요약 (여러 버전을 한 절로 묶기도 한다). 버전별 · 커밋 단위 기록 = [packages/mext/CHANGELOG.md](packages/mext/CHANGELOG.md)
 (release-please 가 Release PR 에서 생성, 0.6.0 이후 모든 버전). English: per-version notes are in packages/mext/CHANGELOG.md.
 
+## 미릴리스
+
+### 수정
+
+```text
+URL 승인 (2026-07-28)  MRTR · task 의 url 입력 요청에서 elicitationId 를 뺀다 (2026-07-28 에서 제거된 필드). 2025-11-25 의 -32042 는 그대로
+```
+
 ## 0.18.0 — 2026-12-05
 
 ### 추가
