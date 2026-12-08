@@ -100,6 +100,8 @@ export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, 
 export { webhookSink } from "./events.ts"
 export { defineEvent } from "./events/define.ts"
 export type { EventDef, EventDefinition, EventExternal } from "./events/define.ts"
+export { createPublisher } from "./events/publish.ts"
+export type { Publish, PublishOptions, PublishResult, ServerEvent } from "./events/publish.ts"
 export type { EventsConfig, EventSchemas, McpEventsConfig, MextEvent, WebhookSinkOptions } from "./events.ts"
 export type { EventStore, StoredSubscription, StoredEvent, StoredDelivery, DeliveryState, Outcome, Lease, PurgePolicy } from "./events/store.ts"
 export { feedbackCommandId, feedbackInputSchema } from "./feedback.ts"
