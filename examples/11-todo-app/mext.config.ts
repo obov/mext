@@ -22,7 +22,7 @@ const list = (name: string): string[] => (process.env[name] ?? "").split(",").ma
 /** ChatGPT 에 등록한 MCP 연결 (Plugins > Add custom MCP server > Create as a plugin) 의 ID (브라우저 URL 의 plugin_asdk_app… 그대로, mext 가 접두를 뗀다) → .app.json */
 const appId = process.env.TODO_APP_ID
 
-// MCP Events 실험 (specs/mext.md §11.2, README L7). TODO_EVENTS=1 일 때만 events/* 를 연다
+// MCP Events (specs/mext.md §11.3, README L7). TODO_EVENTS=1 일 때만 events/* 를 연다
 const mcpEvents = todoEvents(process.env)
 
 export default defineConfig({
@@ -120,7 +120,7 @@ export default defineConfig({
   // web (other) = 클라이언트 확인 표시. 그 외 (mcp · stdio · cli) = mext 가 묻는다 (MRTR · 프롬프트)
   approval: { surfaces: { web: "client" } },
 
-  ...(mcpEvents !== undefined ? { experimental: { mcpEvents } } : {}),
+  ...(mcpEvents !== undefined ? { events: { mcp: mcpEvents } } : {}),
 
   // 실측 기록: 모든 호출 (readOnly · 숨긴 명령어 포함). client = 호스트의 clientInfo (자가 신고), approval = 승인 판정
   // capabilities · 요청 _meta 는 감사 이벤트에 없다 → request-log.ts (요청 기록 프록시)

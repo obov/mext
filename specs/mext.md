@@ -1279,8 +1279,12 @@ ctx.emit      동기. 선언하지 않은 이름 · 스키마 불일치 = TypeEr
               이벤트를 전부 버린다. 끝난 호출의 ctx.emit (핸들러가 기다리지 않은 비동기 작업) = 버린다
 대상          모든 어댑터 (mext run · 로컬 bin · HTTP · stdio · HTTP API). readOnly 명령어도 낼 수 있다
 sink 실패     응답을 바꾸지 않는다. 예외 = onerror (기본 stderr "mext: events threw: …"), 다음 이벤트는 계속 전달 (감사 sink 와 같은 원칙)
-재시도 · 저장 core 밖 (결정). mext 는 1회 전달만 한다. 재시도 · 큐 · 영속 (outbox) = sink 안에서 도입 프로젝트가 한다
-              반드시 전달돼야 하는 이벤트 = 핸들러 안에서 자체 저장소 (outbox) 에 같은 트랜잭션으로 기록
+재시도 · 저장 sink = 1회 전달만 (결정). 재시도 · 큐 · 영속 = sink 안에서 도입 프로젝트가 한다. MCP Events 경로의 저장 · 재시도 = §11.3 (EventStore)
+              앱 데이터 변경과 이벤트 저장의 원자성 = 보장하지 않는다 (Transactional outbox = 후속, 공개 API 에 트랜잭션 핸들 없음)
+참조 선언     events: [defineEvent 결과, …] (§11.3) = { [def.name]: def.payload } 와 같다. 인라인 선언과 섞지 않는다 (배열 또는 객체)
+origin        명령 이벤트 (MextEvent) 에는 origin 필드가 없다 (MextEvent 를 통째로 비교하는 기존 테스트 · 엄격한 수신자 호환).
+              요청 밖 이벤트 (§11.3) 만 origin: "server" 를 갖는다 (판별 = origin 유무). sink 로 자동 전달하지 않는다
+sink          config.events.sink = 선택 (events.mcp 만 쓰는 경우). sink · mcp 둘 다 없으면 = 설정 오류
 구분          감사 (§11.1) = 누가 무엇을 바꿨는지의 기록 (모든 호출, 실패 포함, mext 가 만든 필드)
               resourceUpdated (§12.5) = 구독 중인 MCP 클라이언트에 자원 갱신 알림 (uri 만, MCP 세션 안)
               events = 명령어가 선언한 도메인 이벤트를 외부 시스템으로 (성공한 호출만, 선언한 페이로드)
@@ -1301,11 +1305,209 @@ url           https. http = 루프백 (localhost · 127.0.0.1 · [::1]) 만. 그
 재시도        없음 (위 재시도 · 저장)
 ```
 
-MCP Events 실험 (T1, 공개 API 아님)
+### 11.3 MCP Events
 
-MCP 클라이언트 (ChatGPT 등) 가 도메인 이벤트를 발견 · 구독하고 webhook 으로 받는 경로를 실증하는 실험이다. 공개 API · 저장 계약 · 이름은 이 실험 결과로
-따로 정한다 (방향: 정의 · 발행 공통, 경로별 공개 범위 · 권한 · 전달 정책 분리, 이벤트별 opt-in, 수신 권한 = 구독자의 데이터 접근 권한).
-실험이 끝나면 정식 구조로 옮기거나 지운다. 미구현: 아래 전부 (plan 커밋 참조).
+MCP 클라이언트 (ChatGPT 등) 가 도메인 이벤트를 발견 (`events/list`) · 구독 (`events/subscribe`) 하고 webhook 으로 받는다. 정의 · 발행은 §11.2 와
+하나이고, 어느 이벤트를 MCP 로 내보낼지 · 누가 구독 · 수신하는지 · 무엇을 밖으로 보내는지만 이 절이 정한다.
+결정 근거 = Linear 문서 "MCP Events 이벤트 아키텍처 · Storage 계약 기술 검토 (v2.1)" (소유자 승인 2026-12-09, MYA-55 · MYA-56).
+T1 실험 (`config.experimental.mcpEvents`) 은 이 절로 대체했다 (실험 설정 제거). 구현 완료 (실제 호스트 실측 = T9, MYA-65).
+
+정의 (`defineEvent`, 경로 중립)
+
+```ts
+// events/todo.created.ts (위치는 관례. 스캔하지 않는다: 명령어 · config 가 import 로 참조)
+import { defineEvent } from "@obov/mext"
+export const todoCreated = defineEvent({
+  name: "todo.created",                                   // §11.2 이름 규칙
+  description: "할 일이 추가되면",                         // events/list 설명 (MCP 로 내보낼 때 필수)
+  title: "할 일 추가",                                      // 선택
+  payload: z.object({ id: z.string(), owner: z.string(), text: z.string() }),
+  arguments: z.object({ keyword: z.string().optional() }), // 선택. 구독 인자 (→ inputSchema). 없음 = 인자 없음
+  match: (args, payload) => !args.keyword || payload.text.includes(args.keyword),   // 선택. 구독 필터
+  scopes: ["todos:read"],                                  // 선택. 구독권 (구독 · 갱신 때)
+  canSubscribe: async (args, principal) => true,           // 선택. 구독권: 인자가 가리키는 자원에 접근할 수 있는가
+  canReceive: async (payload, subscriber) => payload.owner === subscriber.id,   // 수신권 (외부로 내보내면 필수)
+  external: {                                              // 선택. 외부 표현 (없음 = payload 그대로, payloadSchema = payload)
+    schema: z.object({ id: z.string(), text: z.string() }),
+    data: (payload, subscriber) => ({ id: payload.id, text: payload.text }),
+  },
+})
+
+// commands/todos/add.ts — 이벤트 참조 = 정의 객체 (타입 = payload). 인라인 { "<이름>": 스키마 } 도 계속 된다 (§11.2)
+export default defineCommand({ events: [todoCreated], async execute(input, ctx) { …; ctx.emit("todo.created", { … }) } })
+
+// mext.config.ts — 경로별 opt-in · 정책
+events: {
+  sink?: (event) => …,                                     // §11.2 (이제 선택)
+  store?: EventStore,                                      // 없음 = 서버 프로세스 메모리 (durable: false)
+  mcp: {
+    expose: [todoCreated],                                 // 필수 · 비어 있으면 안 된다. 여기 없는 이벤트 = MCP 에 없음
+    callbackHosts: ["connectors.api.openai.com"],          // 필수. callback 호스트 allowlist (정확히 일치)
+    ttl?: { defaultMs: 900_000, minMs: 60_000, maxMs: 86_400_000 },
+    retry?: { maxAttempts: 10, maxAgeMs: 86_400_000 },
+  },
+}
+```
+
+```text
+defineEvent      형식 오류 (이름 · payload 가 zod 아님 · 함수 자리에 함수 아님) = TypeError. 반환 = 동결 객체 (EventDef<Name, Payload, Args>)
+                 경로 정책 (TTL · 재시도 · 프로필 · callback) 은 정의에 두지 않는다 (경로 추가가 정의를 바꾸지 않는다)
+명령어 참조      events: [todoCreated, …] = 내부적으로 { [def.name]: def.payload } 와 같다 (manifest · ctx.emit 검사 · 타입 동일). 같은 이름 둘 = TypeError
+expose 검사      시작 시: expose 의 각 항목 = defineEvent 결과 · 이름 중복 없음 · description 있음 · canReceive 있음 (없으면 시작 오류)
+                 명령어 events 와 이름은 같지만 다른 정의 객체 (payload 스키마 다름) = 시작 오류
+```
+
+권한 (구독권 · 수신권 · 외부 범위)
+
+```text
+구독권           events/subscribe · 갱신마다: 인증 필수 (anonymous = -32024) → scopes → canSubscribe(args, principal).
+                 false = -32024 Forbidden. throw = 요청 오류 (-32603, 메시지에 원인 없음, onerror 보고). 저장 · 검증 전에 판정
+수신권           전송 시도마다 (재시도 포함), 외부 전송 직전: canReceive(payload, subscriber).
+                 subscriber = 구독 · 갱신 때 저장한 principal 스냅숏 (id · kind · scopes · claims). 발행자 (event.principal) 와 무관
+                 true = 다음 단계 · false = cancelled(denied) · throw · 시간 초과 (5초) = 일반 전송 실패와 같은 재시도 (한도 = failed(authz_error))
+외부 범위        external.data(payload, subscriber) → external.schema 검증. data throw = 재시도 (위와 같음) · schema 불일치 = failed(external_invalid)
+                 events/list 의 payloadSchema = external.schema (없으면 payload)
+원칙             판정이 끝나기 전에는 외부로 보내지 않는다 (fail-closed). 매칭 (match) = fanout 때 · canReceive · data = 전송 때
+                 hook 오류는 시도마다 onerror · OTel 에 남긴다 (payload · secret 없음)
+멀티테넌트       구독 키에 principal 이 들어가 구독은 사용자끼리 섞이지 않는다. 이벤트 → 구독 수신 판정 = canReceive
+```
+
+전달 보장 (Durable 시작점)
+
+```text
+앱 데이터 변경         mext 보장 밖. Transactional outbox 없이는 앱 데이터 변경과 이벤트 저장의 원자성을 보장하지 않는다
+ctx.emit / publish     메모리 버퍼 (§11.2 버림 규칙 그대로)
+persisted              store.appendEvent 성공. Durable 보장은 여기서 시작한다 (store.durable = true 일 때)
+enqueued               fanout 완료 (구독마다 Delivery 1건). 중간 장애 = pendingFanouts 로 재실행
+received               호스트 2xx. mext 가 아는 마지막 단계. agent 실행 · 완료는 보장 · 관측 대상이 아니다
+보장하지 않음          exactly-once · 순서 · 전달 성공 · agent 실행. 수신자는 webhook-id 로 중복을 거른다
+```
+
+```text
+저장 실패 (ctx.emit)   명령 결과는 바꾸지 않는다 (성공 유지: 명령을 실패시키면 호출자 재시도로 데이터가 중복 변경된다). 그 이벤트 = 유실.
+                       기록: events.onerror (기본 stderr) · 감사 이벤트 eventsNotPersisted (eventId 목록, 감사 sink 가 있을 때) ·
+                       OTel 명령 span 의 예외 이벤트 (mext.event.id · mext.event.name). payload 는 싣지 않는다
+저장 실패 (publish)    reject (성공 = persisted). §11.3 '요청 밖 발행'
+sink 와 store          서로 독립: 한쪽 실패가 다른 쪽에 영향 없음. 순서 = store 먼저, 그다음 sink
+store 없음             서버 프로세스 메모리 (memoryEventStore, durable: false). 재시작 = 구독 · 미전달 이벤트 유실 (호스트 재구독으로 구독만 복구)
+수집 위치              events.mcp 가 있는 프로세스의 모든 어댑터. store 가 메모리면 MCP 서버 프로세스의 호출만 의미가 있다
+                       (CLI 프로세스의 메모리 store 는 전달 worker 가 없다). durable store 를 공유하면 CLI 호출의 이벤트도 서버 worker 가 보낸다
+```
+
+Fan-out 대상 (시간 범위)
+
+```text
+대상             이벤트 E (at = emit 시각) 의 Delivery = name 이 같고 createdAt ≤ E.at 이고 E.at 에 만료되지 않은 구독 (match 통과)
+전송 직전 재검사  구독 존재 · 만료 안 됨 · createdAt ≤ E.at · canReceive. 하나라도 아니면 cancelled
+갱신 · 재구독     만료 전 같은 키 = refreshed (createdAt 유지, 과거 이벤트 계속 대상). 만료 뒤 같은 키 = created (같은 id, createdAt 새 값 →
+                 그 전 이벤트 미전달. 옛 세대의 남은 Delivery 도 전송 직전 검사로 걸러진다)
+복구 중 해제      fanout 재실행 시점에 없어진 구독 = 대상 아님. 이미 만든 Delivery = 전송 직전 검사로 cancelled
+한계 (문서)       E.at 과 createdAt 이 서로 다른 인스턴스 시계면 시계 오차 안에서 경계가 흐려진다 (구독과 동시에 난 이벤트는 받을 수도 안 받을 수도 있다)
+                 과거 이벤트 replay · 구독 이력은 범위 밖
+```
+
+전달 (delivery worker)
+
+```text
+상태             pending (nextAt) → processing (lease) → delivered | failed | cancelled(reason). 재시도 대기 = pending + nextAt > now
+                 reason = denied · expired · unsubscribed · gone (410) · authz_error · external_invalid · too_large · exhausted · rejected (4xx)
+claim            pending ∧ nextAt ≤ now 또는 processing ∧ lease 만료. 유효 lease 보유자 = 1. claim = token 발급
+처리 순서        구독 · 이벤트 읽기 → 재검사 (존재 · 만료 · createdAt) → canReceive → external → 본문 (256 KiB 초과 = failed(too_large)) →
+                 callback 재검사 (allowlist · 공개 IP) → 서명 (그 시점 구독의 secret) → POST (10초) → settle(token)
+재시도           5xx · 408 · 425 · 429 · 401 · 403 · 네트워크 · timeout · hook throw = pending (지수 backoff 1s × 2^n, 최대 10분, jitter).
+                 maxAttempts (기본 10) · maxAgeMs (기본 24h, emit 기준) 중 먼저 닿으면 failed(exhausted). 401 · 403 재시도 = secret 교체
+                 경쟁 대비 잠정 (T9 실측 뒤 확정). 410 = 구독 삭제 + 대기 Delivery cancelled(gone) · 413 = failed(too_large) · 그 밖 4xx = failed(rejected)
+lease            leaseMs (기본 60초) ≥ hook 2개 (5초 × 2) + DNS · POST (10초) + 상태 기록 여유. 시작 시 검사 (짧으면 시작 오류)
+fencing          processing 행의 모든 상태 변경 (delivered · 재시도 · failed · cancelled) = 현재 token 일치일 때만. 늦은 worker 의 settle = false (무시)
+                 fencing 은 store 상태의 일관성만 지킨다. 외부 webhook 중복 전송은 막지 못한다 (lease 만료 뒤 늦은 POST 는 이미 나갔다)
+알려진 중복       2xx 수신 → settle 전 장애 → lease 만료 → 같은 이벤트 재전송 (같은 eventId · OpenAI webhook-id 같음)
+해제 · 철회       해제 · 410 = 구독 삭제 + pending Delivery cancelled. 해제가 store 에 기록된 뒤 시작하는 시도는 나가지 않는다.
+                 그 시점에 이미 전송 단계에 들어간 시도는 나갈 수 있다 (건수 상한은 약속하지 않는다)
+실행 위치         events.mcp 가 있는 MCP 서버 프로세스 (HTTP · stdio). 시작 = 서버 시작, 종료 = 진행 중 시도 마무리 후 멈춤 (lease 로 회수 가능)
+                 같은 프로세스의 append (ctx.emit · publish) = worker 를 바로 깨운다. 그 밖 = 1초 주기 확인. purge = 1시간마다 (보존 7일)
+처리 단위         구독끼리 병렬, 한 구독 안은 claim 순서대로 (410 · 해제 뒤의 다음 시도는 전송 직전 검사에서 멈춘다)
+시간 상한         canReceive · external.data 5초 · callback 이름 해석 5초 · POST 10초. 이름 해석 실패 · 사설 IP = 재시도, allowlist 밖 = failed(rejected)
+webhook-id       어댑터 규칙 (OpenAI = eventId, SEP = 메시지별, 재시도에 같은 값: msg_ + HMAC(구독 secret, Delivery id). eventId 에서 만들지 않는다)
+관측 (OTel)       config.instrumentation 이 있으면 span 2종 (MYA-96). payload · secret · URL 은 싣지 않는다
+                 mext.event.fanout   = mext.event.id · name · mext.fanout.candidates · targets · filtered (match 불일치 · match throw 수)
+                 mext.event.delivery = mext.event.id · mext.subscription.id · mext.delivery.id · attempt (1부터) ·
+                                       mext.delivery.outcome (delivered · pending (재시도 대기) · failed · cancelled) · reason ·
+                                       http.response.status_code (POST 했을 때) · error (고정 원인 요약: timeout 503 등). failed = span status ERROR
+                 판정 구분 = 필터 불일치 (filtered) · 수신권 차단 (cancelled/denied) · 해제 · 만료 (cancelled/unsubscribed · expired) ·
+                 전송 실패 (pending + status · attempt) · 소진 (failed/exhausted) · 수신 (delivered + 2xx). 명령 실패 = 이벤트 저장 없음 (§11.2)
+```
+
+EventStore 계약 (행위 계약, 특정 DB · ORM 강제 없음)
+
+```ts
+interface EventStore {
+  readonly durable: boolean
+  upsertSubscription(sub: StoredSubscription, now: number): Promise<{ status: "created" | "refreshed"; createdAt: number }>
+  getSubscription(id: string): Promise<StoredSubscription | undefined>
+  removeSubscription(id: string): Promise<boolean>
+  countSubscriptions(owner: string, now: number): Promise<number>
+  findSubscriptions(name: string, at: number): Promise<StoredSubscription[]>          // createdAt ≤ at < expiresAt
+  appendEvent(event: StoredEvent, now: number): Promise<"appended" | "duplicate" | "conflict">
+  getEvent(id: string): Promise<StoredEvent | undefined>
+  fanout(eventId: string, subscriptionIds: readonly string[], now: number): Promise<void>
+  pendingFanouts(limit: number): Promise<StoredEvent[]>
+  claim(limit: number, now: number, leaseMs: number): Promise<Lease[]>               // Lease = { delivery, token }
+  settle(token: string, outcome: Outcome, now: number): Promise<boolean>
+  cancelPending(subscriptionId: string, reason: string, now: number): Promise<void>
+  purge(now: number, policy: { retentionMs: number; dedupWindowMs: number }): Promise<void>
+}
+```
+
+```text
+G1 구독 upsert   같은 id (= 키에서 결정) 동시 upsert → 레코드 1개. 만료 전 = refreshed (createdAt 유지), 없음 · 만료 = created (createdAt = now).
+                 expiresAt · secret · principal 스냅숏 · delivery 를 한 번에 바꾼다 (부분 갱신 없음)
+G2 소유권        id = hash(principal, url, name, canonical arguments). 다른 주체는 같은 id 를 만들 수 없다 (mext 가 호출자 principal 로 계산)
+G3 Delivery 유일 Delivery id = (eventId, subscriptionId). 같은 쌍의 fanout 반복 = 1건
+G4 복구 가능     appendEvent (fanout 미완료) → fanout (완료 표시). 중간 장애 = pendingFanouts 재실행 (G3 으로 중복 없음). 원자성 대신 복구 가능성
+G5 claim         여러 인스턴스 동시 claim → 유효 lease 보유자 1
+G6 fencing       settle = token 이 현재 lease 와 같을 때만 (모든 outcome). cancelPending = pending 과 lease 만료 processing 만 바꾼다
+G7 종료          maxAttempts · maxAgeMs 로 끝난다 (worker 가 판정, store 는 outcome 기록)
+G8 정리          구독 만료 (TTL) · Delivery 종결 · 이벤트 보존 (retentionMs, 기본 7일) · dedupWindow 는 서로 다른 시계.
+                 purge = 만료 구독 · 종결 Delivery (retention 뒤) · 살아 있는 Delivery 가 없는 이벤트 본문 (retention 뒤)
+G9 secret        저장은 하되 mext 는 로그 · 오류 · 감사에 싣지 않는다. 서명 = 전송 시점 구독의 secret (Delivery 에 복사하지 않는다).
+                 저장 시 암호화 = 어댑터 책임 (가이드)
+G10 동시성       durable: true = G1 · G3 · G5 · G6 · G11 이 여러 프로세스에서 성립 (conformance durable 시나리오 통과)
+G11 이벤트 멱등  eventId 유일 (store 전체 범위, 테넌트 구분 없음). 같은 id · 같은 내용 (hash = sha256(canonical(name, payload))) = duplicate
+                 (아무것도 만들지 않음) · 같은 id · 다른 내용 = conflict (아무것도 만들지 않음). 본문 purge 뒤에도 (id, hash) 를
+                 dedupWindowMs (기본 = 7일, ≥ maxAgeMs) 동안 유지. 그 뒤 같은 id = 새 이벤트 (호스트가 webhook-id 로 거를 수 있어 재사용 금지 권장)
+G12 lease 길이   위 '전달 lease'. worker 가 보장 (store 는 받은 leaseMs 를 그대로 쓴다)
+검증 캐시        callback 검증 (principal, url) 캐시 = MextState.store (키 mext:events:verified:<hash>, TTL). state 없음 = 프로세스 메모리
+MextState 관계   EventStore 는 MextStore 와 별도 인터페이스 (MextStore 에 CAS · 범위 조회가 없다, §12.1). 같은 DB 공유 = 자유. 기존 state 사용자 변경 없음
+```
+
+Conformance (`@obov/mext/testing`)
+
+```text
+eventStoreConformance(createStore, { durable?: boolean }) → { name, run(): Promise<void> }[]  (실행기 무관: 각 run 이 실패 시 throw)
+createStore(name?)  같은 name = 같은 저장소를 가리키는 새 인스턴스 (재시작 · 다중 인스턴스 흉내). memory 는 name 무시 (durable 시나리오 생략)
+시나리오          G1 동시 upsert · 만료 뒤 created · refreshed createdAt 유지 / G2 격리 / G3 · G4 fanout 일부 후 재실행 / G5 동시 claim /
+                 G6 lease 만료 뒤 이전 token 의 모든 outcome 거부 · cancelPending 이 유효 lease 를 건드리지 않음 / G8 · G11 purge 뒤 dedupWindow 안
+                 duplicate · conflict · 창 뒤 appended / findSubscriptions 시간 범위 / durable: 새 인스턴스에서 구독 · 미완료 fanout · pending 복구,
+                 두 인스턴스 동시 claim · upsert
+memoryEventStore()  durable: false. 단일 프로세스 시나리오 통과
+SQLite 참조 구현    tests 전용 (공식 패키지 아님). durable 시나리오 통과로 계약이 영속 구현에서 성립함을 보인다
+```
+
+요청 밖 발행 (MYA-63, T8)
+
+```text
+MextEvent        변경 없음 (origin 필드를 더하지 않는다: 런타임 필드 추가 = 이벤트를 통째로 비교하는 기존 테스트 · 엄격한 sink 수신자가 깨진다)
+요청 밖 이벤트    별도 타입 (origin: "server" · source · id · name · payload · at · principal? · traceId?). 기존 sink 로 자동 전달하지 않는다
+                 (opt-in 형태 = T8 에서). principal = 발행 기록일 뿐 수신 권한과 무관
+publish          publish(def, payload, { source, principal?, id? }) → { id, status: "appended" | "duplicate" }. 저장 실패 · conflict = reject.
+                 id 를 넘기면 재시도해도 1건 (G11). id 생략 = evt_<uuid>, 상한 200자. payload = def.payload 통과 값 (불일치 = TypeError)
+핸들             createPublisher(store) → publish (@obov/mext). store = config.events.store 와 같은 EventStore (서버 worker 가 읽는 것).
+                 config 에 묶인 별도 핸들은 두지 않는다 (API 최소). 요청 밖 발행 = events.store 를 명시한다 (메모리면 memoryEventStore() 를 직접 만들어 둘 다에 넘긴다)
+저장 형태        StoredEvent.meta = { origin: "server", source, principal? }. hash = sha256(canonical([name, payload])).
+                 fan-out · 전달 = 전달 worker (명령 이벤트와 같은 경로)
+```
+
+프로토콜 (어댑터 안. 정의 · 발행 · 권한 코드는 규격을 모른다)
 
 기준 규격 두 개 (2026-12-08 확인. SEP 저장소 a96103e = 이벤트 title 추가까지)
 
@@ -1336,40 +1538,19 @@ adapter 경계      규격 차이 = 응답 프로필 하나로 모은다. 프로
                   구독이 만든 프로필을 기억하고 전달 (webhook-id) 에 쓴다. 광고는 두 위치 모두 (capabilities.events · extensions)
 ```
 
-실험 구성 (config.experimental.mcpEvents, 선언이 있을 때만 등록 · 광고. 없으면 기존 응답과 같다)
-
-```ts
-experimental: {
-  mcpEvents: {
-    events: {
-      "todo.created": {                                  // 명령어 events 에 선언한 이름만 (payloadSchema = 그 선언). 목록에 없는 이벤트 = 공개 안 함
-        description: "…", title?: "…",
-        arguments?: z.object({ keyword: z.string().optional() }),       // → inputSchema. 구독 인자 검사
-        match?: (args, event) => boolean,                // 구독 인자 필터 (event = MextEvent)
-        canReceive: (event, subscriber) => boolean,      // 수신 권한: 구독자가 이 데이터를 볼 수 있는가 (발행자 비교가 아니다)
-        scopes?: ["…"],                                  // 구독 시 필요한 scopes
-      },
-    },
-    callbackHosts: ["…"],                                // 필수 · 비어 있으면 안 된다. callback 호스트 allowlist (정확히 일치)
-    ttl?: { defaultMs: 3_600_000, minMs: 60_000, maxMs: 86_400_000 },
-  },
-}
-```
-
 ```text
 구독              인증 필수: anonymous = Forbidden (-32024). scopes 부족 = Forbidden. 없는 이름 = -32023 (data.kind "event")
                   arguments = 스키마 불일치 · delivery.mode ≠ webhook · url (https 아님 · 자격 증명 · fragment · allowlist 밖 · 사설 IP) ·
                   secret 형식 = -32602. 주체별 구독 상한 100 = -32025 (data.limit "subscriptions")
-검증              (principal, url) 마다 처음 1회 verification 본문 POST → 2xx + 같은 challenge (상수 시간 비교) 일 때만 활성. 결과 캐시 = 메모리 ·
+검증              (principal, url) 마다 처음 1회 verification 본문 POST → 2xx + 같은 challenge (상수 시간 비교) 일 때만 활성. 결과 캐시 = MextState ·
                   TTL 한정. 실패 = CallbackEndpointError (프로필별 코드) data.reason = challenge_failed · timeout · connection_refused · tls_error ·
                   http_4xx · http_5xx. 응답 본문 · 헤더는 오류에 싣지 않는다
 TTL               refreshBefore = min(max(ttlMs, minMs), maxMs) 뒤. 생략 = defaultMs. null (무기한) = maxMs 로 부여 (무기한 미지원)
-전달              명령어 성공으로 전달되는 MextEvent (§11.2 전달 규칙 그대로) 마다, 이름이 같고 만료 안 됐고 canReceive · match 가 참인 구독에
-                  POST 1회 (응답을 기다리지 않는다). data = payload · eventId = event.id · timestamp = event.at · cursor = null.
-                  전달 시점에 호스트 IP 를 다시 확인한다. 재시도 · 영속 = 없음 (T4 · T7). 256 KiB 초과 = 보내지 않고 보고
+전달              위 '전달 (delivery worker)'. envelope data = external 결과 (없으면 payload) · eventId = event.id · timestamp = event.at · cursor = null
 비밀값            secret · Authorization 은 로그 · 오류 · 감사에 싣지 않는다
-범위              MCP 서버 (HTTP · stdio) 를 지난 호출의 이벤트만. 메모리 저장 = 재시작에 사라진다 (클라이언트 재구독으로 복구)
-제외              DNS rebinding 고정 연결 (T6) · 재시도 worker (T7) · 영속 저장 (T4) · poll · push · gap · terminated · list_changed
+고정 연결         (T6, MYA-62) 구독 검증 · 전달 POST = 검사한 주소로만 연결 (검사 뒤 이름 해석을 다시 하지 않는다: DNS rebinding 방지).
+                  해석 결과 중 하나라도 사설 = 거부, 연결 = 첫 주소. TLS 인증서 검증 · SNI · Host = 원래 호스트 이름. 응답 본문 읽기 64 KiB 상한
+제외              poll · push · gap · terminated · list_changed · replay
 ```
 
 ChatGPT 실측 (T1-C, 2026-12-09. Work · dots, 커넥터 No authentication + 단일 실험 주체):
@@ -1387,7 +1568,7 @@ ChatGPT 실측 (T1-C, 2026-12-09. Work · dots, 커넥터 No authentication + �
 실패 처리          subscribe 오류 → 같은 url 로 events/unsubscribe (정리) 후 재시도 1회, 사용자에게 "등록 서비스 오류"
 ```
 
-미결: secret 교체 여부 (갱신 요청 secret 이 바뀌는지, 기록은 길이만) · OAuth 연결 시 주체별 구독 · 전달 실패 (4xx · 5xx · timeout) 시 ChatGPT 동작
+미결 (T9 실측, MYA-65): secret 교체 여부 · 서명 불일치 응답 코드 · 전달 실패 (4xx · 5xx · timeout) 시 ChatGPT 동작 · 장애로 만료된 뒤 재구독 · OAuth 사용자 2명 격리
 
 ## 12. 상태 · MCP 확장 기능
 

@@ -13,7 +13,7 @@ commands/todos/clear-done.ts   T5 완료 항목 일괄 삭제. needsApproval (�
 commands/todos/import.ts       T6 파일 가져오기. file entrypoint (.txt · .md, 입력 = FileInput). 화면이 host-resource:// 를 호스트에 read → 줄마다 todos.add
 skills/                        todo-triage · todo-setup (onboardingSkill, 설치 뒤 Setup)
 commands/todos/_views/         화면 (HTML · TS · CSS). ext-apps App, tool-result 로 목록 수신, host context (테마 · 변수 · 표시 방식) 추종
-events.ts                      MCP Events 실험 설정 (todoEvents(env), TODO_EVENTS=1 일 때만. README L7)
+events.ts                      MCP Events 정의 · 설정 (todoCreated · todoEvents(env), TODO_EVENTS=1 일 때만. README L7)
 data.ts                        메모리 저장소. 주체 (principal.id) 별 목록, 처음 보는 주체 = 예시 2개. listFor = 목록 + 그 주체의 설정 (ctx.settings())
 mext.config.ts                 데모 토큰 auth · allowedHosts · allowedOrigins · 승인 방식 · 감사 sink (NDJSON) ·
                                설정 (mcp.extensions["com.openai"].settings: hideCompleted · order, state = memoryState())
@@ -371,10 +371,11 @@ mext inspect ui             오른쪽 Settings 탭 = 상세 화면 모의 (컨�
 ```
 
 
-### L7 MCP Events 실험 (webhook, specs/mext.md §11.2 'MCP Events 실험')
+### L7 MCP Events (webhook, specs/mext.md §11.3)
 
-`todos.add` 가 성공하면 `todo.created` (`{ id, text }`) 를 낸다. `TODO_EVENTS=1` 이면 MCP 클라이언트가 `events/list` 로 발견하고
-`events/subscribe` 로 webhook 을 등록한다. 공개 API 아님 (`experimental.mcpEvents`). 저장 = 메모리 (서버 재시작 = 구독 사라짐, 클라이언트 재구독으로 복구).
+`todos.add` 가 성공하면 `todo.created` (`events.ts` 의 defineEvent, 밖으로는 `{ id, text }`) 를 낸다. `TODO_EVENTS=1` 이면 MCP 클라이언트가
+`events/list` 로 발견하고 `events/subscribe` 로 webhook 을 등록한다 (`mext.config.ts` 의 `events.mcp`). 저장 = 메모리 (store 미설정: 서버 재시작 =
+구독 · 미전달 이벤트 사라짐, 클라이언트 재구독으로 구독만 복구).
 
 ```text
 켜기                TODO_EVENTS=1 · TODO_EVENT_CALLBACK_HOSTS=<callback 호스트,…> (필수. 사람이 확인한 호스트만)
@@ -382,14 +383,19 @@ mext inspect ui             오른쪽 Settings 탭 = 상세 화면 모의 (컨�
 수신 권한           구독자가 그 할 일을 볼 수 있을 때만 (할 일 = 추가한 주체의 목록). 다른 토큰이 추가한 할 일은 안 간다
 인증                webhook 구독 = 인증 필요. 토큰 없음 (anonymous) = -32024. TODO_DEMO_ANON=1 이면 토큰 없는 요청도 host 주체
 callback            https · allowlist 호스트 · 공인 IP (구독 · 전달 때마다 확인) · 리디렉션 금지 · 처음 1회 challenge 응답 필요
-전달                성공한 todos.add 1건 = 구독마다 POST 1회 (재시도 없음). 실패 = stderr "mext: mcp events: …" (secret 없음)
+전달                성공한 todos.add 1건 = 구독마다 Delivery 1건 (worker, 5xx · 429 · 네트워크 = 재시도 최대 10회 · 24h). 실패 = stderr "mext: mcp events: …" (secret · payload 없음)
 기록                요청 기록 프록시 (L4) = events/subscribe · unsubscribe 의 event · argumentKeys · delivery.callbackHost · ttlMs.
                     secret 은 모양 (string(n)) 만, callback 경로 · 질의 · 인자 값은 남기지 않는다
 구독 유지시간      TODO_EVENT_TTL_MS=<ms> (선택, 최소 60000) = 기본 · 최대 유지시간. 갱신 실측용 (짧게 두고 재구독 여부를 본다).
-                    없음 = 기본 1h · 최대 24h. 갱신 = 같은 키 (주체 · url · 이름 · 인자) 로 events/subscribe 재호출
+                    없음 = 기본 15분 · 최대 24h. 갱신 = 같은 키 (주체 · url · 이름 · 인자) 로 events/subscribe 재호출
 처음 호스트 찾기    callback 호스트를 모르면 TODO_EVENT_CALLBACK_HOSTS=pending.invalid 로 띄운다. 첫 구독은 -32602 (allowlist 밖) 로
                     거절되고 requests.ndjson 에 callbackHost 가 남는다. 사람이 그 호스트를 확인한 뒤 넣고 다시 띄운다 (구독은 재시도)
 ```
+
+보장 범위 (§11.3 '전달 보장'): mext 가 아는 마지막 단계 = 호스트의 2xx 수신이다. 2xx 는 "호스트가 받았다"이지 agent 가 실행 · 완료했다는 뜻이
+아니다 (agent 실행 = 호스트 동작, mext 관측 밖). 메모리 store 는 durable 이 아니라 재시작에 미전달 이벤트가 사라진다. 같은 이벤트가 두 번 갈 수
+있으므로 (2xx 뒤 기록 전 장애) 수신 측은 webhook-id 로 거른다. 운영 = 공유 durable store 를 `events.store` 로 넘긴다 (`eventStoreConformance`
+로 검사, DB · ORM 은 프로젝트가 고른다).
 
 ```bash
 TODO_EVENTS=1 TODO_EVENT_CALLBACK_HOSTS=<호스트> TODO_ALLOWED_HOSTS=<터널 호스트> TODO_LOG_DIR=./logs npm run dev

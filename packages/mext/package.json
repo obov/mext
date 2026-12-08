@@ -63,6 +63,11 @@
       "src": "./src/inspect/index.ts",
       "types": "./dist/inspect/index.d.ts",
       "default": "./dist/inspect/index.js"
+    },
+    "./testing": {
+      "src": "./src/testing/index.ts",
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
     }
   },
   "bin": {

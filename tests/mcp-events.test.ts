@@ -2,25 +2,57 @@ import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { createHmac, randomBytes } from "node:crypto"
 import { z } from "zod"
+import { createServer } from "node:http"
 import { join } from "node:path"
-import { CommandError, createRegistry, defineCommand, loadConfig, loadRegistry, memoryState, unauthenticated, type McpHttpOptions, type MextEvent, type Principal } from "@obov/mext"
+import {
+  CommandError,
+  createPublisher,
+  createRegistry,
+  defineCommand,
+  defineEvent,
+  loadConfig,
+  loadRegistry,
+  memoryState,
+  unauthenticated,
+  type EventsConfig,
+  type McpEventsConfig,
+  type McpHttpOptions,
+  type Principal,
+} from "@obov/mext"
+import { memoryEventStore, type EventStore, type StoredEvent } from "@obov/mext/testing"
 import { DEMO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
 import { todoEvents } from "../examples/11-todo-app/events.ts"
 import { describeRequest } from "../examples/11-todo-app/request-log.ts"
-import { canonicalJson, isPublicAddress, type McpEventsExperiment } from "../packages/mext/src/mcp/events-wire.ts"
+import { eventsConfigProblem, mcpEventStore } from "../packages/mext/src/events.ts"
+import { createCallback, isPublicAddress, pinnedPost } from "../packages/mext/src/events/callback.ts"
+import { canonicalJson, eventHash } from "../packages/mext/src/events/hash.ts"
+import type { McpEventsRuntime } from "../packages/mext/src/mcp/events.ts"
 import { errorOf, exec, legacyRpc, readRpc, rpc, withHttp, CLIENT_CAPABILITIES_KEY } from "./support/boundary.ts"
 
-// MCP Events 실험 (specs/mext.md §11.2 'MCP Events 실험', Linear MYA-67 테스트 1 ~ 13).
+// MCP Events 어댑터 (specs/mext.md §11.3 '프로토콜' · '권한' · EventStore). 전달 (worker) = 별도 파일
 // 가짜 호스트 = 주입 fetch (callback 수신기: 서명 검증 · challenge 응답) + 주입 resolver (호스트 → IP)
 
-interface Todo {
-  id: string
-  text: string
-  owner: string
-}
+const todoCreated = defineEvent({
+  name: "todo.created",
+  title: "Todo created",
+  description: "Fires when a todo is added to a list you can see",
+  payload: z.object({ id: z.string(), owner: z.string(), text: z.string() }),
+  arguments: z.object({ keyword: z.string().optional() }),
+  match: (args, payload) => args.keyword === undefined || payload.text.includes(args.keyword),
+  scopes: ["todos:write"],
+  // 구독권: 인자 keyword "secret" = 거부, "boom" = 판정 실패
+  canSubscribe: (args) => {
+    if (args.keyword === "boom") throw new Error("authz backend down")
+    return args.keyword !== "secret"
+  },
+  // 수신권 = 구독자가 그 할 일을 볼 수 있는가 (할 일 소유자 = 추가한 주체)
+  canReceive: (payload, subscriber) => payload.owner === subscriber.id,
+  external: { schema: z.object({ id: z.string(), text: z.string() }), data: (payload) => ({ id: payload.id, text: payload.text }) },
+})
+const todoDone = defineEvent({ name: "todo.done", payload: z.object({ id: z.string() }) })
 
 function project() {
-  const todos: Todo[] = []
+  let n = 0
   const registry = createRegistry({
     commands: [
       {
@@ -28,19 +60,19 @@ function project() {
         command: defineCommand({
           description: "Add a todo",
           input: z.object({ text: z.string().min(1) }),
-          events: { "todo.created": z.object({ id: z.string(), text: z.string() }) },
+          events: [todoCreated, todoDone],
           execute({ text }, ctx) {
             if (text === "fail") throw new CommandError("REFUSED", "refused")
-            const todo = { id: `t-${todos.length + 1}`, text, owner: ctx.principal.id }
-            todos.push(todo)
-            ctx.emit("todo.created", { id: todo.id, text })
-            return { id: todo.id }
+            const id = `t-${++n}`
+            ctx.emit("todo.created", { id, owner: ctx.principal.id, text })
+            ctx.emit("todo.done", { id })
+            return { id }
           },
         }),
       },
     ],
   })
-  return { registry, todos }
+  return { registry }
 }
 
 const TOKENS: Record<string, Principal> = {
@@ -59,7 +91,7 @@ function auth({ authorization }: { authorization?: string }): Principal {
 const HOOKS = "hooks.example.com"
 const OTHER = "other.example.com"
 
-interface Delivery {
+interface Posted {
   url: string
   headers: Record<string, string>
   body: string
@@ -69,27 +101,25 @@ interface Delivery {
 /** 가짜 callback 수신기. secrets = 등록된 secret (서명 검증), mode = 응답 방식 */
 function fakeHost() {
   const secrets = new Set<string>()
-  const deliveries: Delivery[] = []
-  const verifications: Delivery[] = []
-  const state = { mode: "ok" as "ok" | "wrong-challenge" | "redirect" | "gone" }
+  const verifications: Posted[] = []
+  const deliveries: Posted[] = []
+  const state = { mode: "ok" as "ok" | "wrong-challenge" | "redirect" }
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : input.toString()
     const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]))
     const body = typeof init?.body === "string" ? init.body : ""
     assert.equal(init?.redirect, "manual")
-    const verifies = [...secrets].some((s) => verify(s, headers, body))
-    assert.ok(verifies, `unsigned or badly signed delivery to ${url}`)
+    assert.ok([...secrets].some((s) => verify(s, headers, body)), `unsigned or badly signed request to ${url}`)
     const json = JSON.parse(body)
-    const record = { url, headers, body, json }
     if (state.mode === "redirect") return new Response(null, { status: 302, headers: { location: "https://10.0.0.1/" } })
-    if (json.type === "verification") {
-      verifications.push(record)
-      return Response.json({ challenge: state.mode === "wrong-challenge" ? "nope" : json.challenge })
+    if (json.type !== "verification") {
+      deliveries.push({ url, headers, body, json })
+      return new Response(null, { status: 204 })
     }
-    deliveries.push(record)
-    return new Response(null, { status: state.mode === "gone" ? 410 : 204 })
+    verifications.push({ url, headers, body, json })
+    return Response.json({ challenge: state.mode === "wrong-challenge" ? "nope" : json.challenge })
   }
-  return { secrets, deliveries, verifications, state, fetch }
+  return { secrets, verifications, deliveries, state, fetch }
 }
 
 /** Standard Webhooks 검증 (수신기 쪽) */
@@ -103,29 +133,7 @@ function newSecret(): string {
   return `whsec_${randomBytes(32).toString("base64")}`
 }
 
-const RESOLVE: Record<string, string[]> = { [HOOKS]: ["93.184.216.34"], [OTHER]: ["10.1.2.3"], "localhost": ["127.0.0.1"] }
-
-function experiment(host: ReturnType<typeof fakeHost>, extra: Partial<McpEventsExperiment> = {}, errors: string[] = []): McpEventsExperiment {
-  return {
-    events: {
-      "todo.created": {
-        title: "Todo created",
-        description: "Fires when a todo is added to a list you can see",
-        arguments: z.object({ keyword: z.string().optional() }),
-        match: (args, event) => args.keyword === undefined || (event.payload as { text: string }).text.includes(args.keyword as string),
-        // 수신 권한 = 구독자가 그 할 일을 볼 수 있는가 (할 일 소유자 = 추가한 주체)
-        canReceive: (event: MextEvent, subscriber: Principal) => event.principal.id === subscriber.id,
-      },
-    },
-    callbackHosts: [HOOKS, OTHER, "localhost"],
-    fetch: host.fetch,
-    resolve: async (hostname) => RESOLVE[hostname] ?? [],
-    onerror: (error) => errors.push(error.message),
-    ...extra,
-  }
-}
-
-const tick = () => new Promise((resolve) => setTimeout(resolve, 30))
+const RESOLVE: Record<string, string[]> = { [HOOKS]: ["93.184.216.34"], [OTHER]: ["10.1.2.3"], localhost: ["127.0.0.1"] }
 
 async function events(url: string, method: string, params: Record<string, unknown>, options: { token?: string; sep?: boolean } = {}) {
   const response = await rpc(url, method, params, {
@@ -140,103 +148,137 @@ function subscribeParams(url: string, secret: string, args: Record<string, unkno
   return { name: "todo.created", arguments: args, delivery: { mode: "webhook", url, secret }, cursor: null, ...extra }
 }
 
-async function withEvents(run: (ctx: { url: string; host: ReturnType<typeof fakeHost>; todos: Todo[]; errors: string[] }) => Promise<void>, extra: Partial<McpEventsExperiment> = {}) {
-  const host = fakeHost()
-  const errors: string[] = []
-  const { registry, todos } = project()
-  const options: McpHttpOptions = { registry, auth, experimentalEvents: experiment(host, extra, errors) }
-  await withHttp(options, ({ url }) => run({ url, host, todos, errors }))
+/** append 를 기록하는 store (worker 가 곧바로 fan-out 하므로 pendingFanouts 대신 이것을 본다) */
+function recording(store: EventStore): EventStore & { appended: StoredEvent[] } {
+  const appended: StoredEvent[] = []
+  return Object.assign(Object.create(store) as EventStore, {
+    appended,
+    durable: store.durable,
+    appendEvent: async (event: StoredEvent, now: number) => {
+      const result = await store.appendEvent(event, now)
+      if (result === "appended") appended.push(event)
+      return result
+    },
+  })
 }
 
-describe("MCP Events 실험: 발견 · 광고", () => {
-  test("1 events/list 에 todo.created · 인자 스키마 · payloadSchema, 광고 = capabilities.events · extensions", async () => {
+interface Ctx {
+  url: string
+  host: ReturnType<typeof fakeHost>
+  store: EventStore & { appended: StoredEvent[] }
+  errors: string[]
+  secret: string
+}
+
+interface Extra {
+  mcp?: Partial<McpEventsConfig>
+  store?: EventStore
+  runtime?: McpEventsRuntime
+  options?: Partial<McpHttpOptions>
+}
+
+async function withEvents(run: (ctx: Ctx) => Promise<void>, extra: Extra = {}) {
+  const host = fakeHost()
+  const errors: string[] = []
+  const store = recording(extra.store ?? memoryEventStore())
+  const { registry } = project()
+  const config: EventsConfig = {
+    store,
+    onerror: (error) => errors.push(error instanceof Error ? `${error.message}${error.cause instanceof Error ? ` (${error.cause.message})` : ""}` : String(error)),
+    mcp: { expose: [todoCreated], callbackHosts: [HOOKS, OTHER, "localhost"], ...extra.mcp },
+  }
+  const runtime: McpEventsRuntime = { fetch: host.fetch, resolve: async (hostname) => RESOLVE[hostname] ?? [], ...extra.runtime }
+  const secret = newSecret()
+  host.secrets.add(secret)
+  await withHttp({ registry, auth, events: config, eventsRuntime: runtime, ...extra.options }, ({ url }) => run({ url, host, store, errors, secret }))
+}
+
+describe("MCP Events: 발견 · 광고", () => {
+  test("events/list = expose 만 (title · delivery · inputSchema · payloadSchema = external.schema), 광고 = capabilities.events · extensions", async () => {
     await withEvents(async ({ url }) => {
       const list = await events(url, "events/list", {}, { token: "alice" })
       assert.equal(list.error, undefined, JSON.stringify(list))
+      assert.deepEqual(list.result.events.map((e: { name: string }) => e.name), ["todo.created"])
       const [event] = list.result.events
-      assert.equal(event.name, "todo.created")
       assert.equal(event.title, "Todo created")
+      assert.equal(event.description, "Fires when a todo is added to a list you can see")
       assert.deepEqual(event.delivery, ["webhook"])
       assert.equal(event.inputSchema.properties.keyword.type, "string")
+      // 외부 표현: owner 는 밖으로 나가지 않는다
       assert.deepEqual(Object.keys(event.payloadSchema.properties).sort(), ["id", "text"])
 
       const discover = await readRpc(await rpc(url, "server/discover", {}))
       assert.deepEqual(discover.result.capabilities.events, {})
       assert.deepEqual(discover.result.capabilities.extensions["io.modelcontextprotocol/events"], {})
-
-      const init = await readRpc(
-        await legacyRpc(url, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } }),
-      )
+      const init = await readRpc(await legacyRpc(url, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } }))
       assert.deepEqual(init.result.capabilities.events, {})
     })
   })
 
-  test("1 실험 설정 없음 = 광고 없음 · events/list = Method not found", async () => {
+  test("events.mcp 없음 = 광고 없음 · events/list = Method not found (sink 만 쓰는 기존 프로젝트 그대로)", async () => {
     const { registry } = project()
-    await withHttp({ registry, auth }, async ({ url }) => {
+    const received: string[] = []
+    await withHttp({ registry, auth, events: { sink: (event) => void received.push(event.name) } }, async ({ url }) => {
       const discover = await readRpc(await rpc(url, "server/discover", {}))
       assert.equal(discover.result.capabilities.events, undefined)
       assert.equal(discover.result.capabilities.extensions?.["io.modelcontextprotocol/events"], undefined)
-      const list = await events(url, "events/list", {}, { token: "alice" })
-      assert.equal(list.error.code, -32601)
+      assert.equal((await events(url, "events/list", {}, { token: "alice" })).error.code, -32601)
+      await exec(url, "todos.add", { text: "x" }, { token: "alice" })
+      assert.deepEqual(received, ["todo.created", "todo.done"])
     })
   })
 
-  test("선언 안 된 이벤트 이름 = 시작 실패", async () => {
-    const host = fakeHost()
+  test("명령어가 같은 이름을 다른 payload 로 선언 = 시작 실패", async () => {
+    const other = defineEvent({ name: "todo.created", description: "d", payload: z.object({ id: z.number() }), canReceive: () => true })
     const { registry } = project()
-    const bad = experiment(host)
-    bad.events = { "todo.missing": bad.events["todo.created"]! }
-    await assert.rejects(withHttp({ registry, auth, experimentalEvents: bad }, async () => {}), /not declared/)
+    await assert.rejects(withHttp({ registry, auth, events: { mcp: { expose: [other], callbackHosts: [HOOKS] } } }, async () => {}), /payload differs from the schema declared by todos\.add/)
   })
 })
 
-describe("MCP Events 실험: 구독 · 검증", () => {
-  test("2 구독 → challenge 검증 성공 · 응답 { id, refreshBefore, cursor null, truncated false }", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
+describe("MCP Events: 구독 · 검증", () => {
+  test("구독 → challenge 검증 → { id, refreshBefore, cursor null, truncated false }, store 에 principal 스냅숏 · 기본 TTL 15분", async () => {
+    await withEvents(async ({ url, host, store, secret }) => {
+      const before = Date.now()
       const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h/1`, secret), { token: "alice" })
       assert.equal(sub.error, undefined, JSON.stringify(sub))
       assert.match(sub.result.id, /^sub_[0-9a-f]{24}$/)
-      assert.ok(Date.parse(sub.result.refreshBefore) > Date.now())
+      const refresh = Date.parse(sub.result.refreshBefore)
+      assert.ok(refresh >= before + 900_000 && refresh <= Date.now() + 900_000)
       assert.equal(sub.result.cursor, null)
       assert.equal(sub.result.truncated, false)
       assert.equal(host.verifications.length, 1)
-      const [v] = host.verifications
-      assert.equal(v!.headers["x-mcp-subscription-id"], sub.result.id)
-      assert.match(v!.headers["webhook-id"]!, /^msg_verification_/)
+      assert.equal(host.verifications[0]!.headers["x-mcp-subscription-id"], sub.result.id)
+      assert.match(host.verifications[0]!.headers["webhook-id"]!, /^msg_verification_/)
+      const stored = await store.getSubscription(sub.result.id)
+      assert.equal(stored?.owner, "token:alice")
+      assert.deepEqual(stored?.principal, TOKENS.alice)
+      assert.equal((stored!.delivery as { profile: string }).profile, "openai")
+      assert.equal(stored?.expiresAt, refresh)
     })
   })
 
-  test("2 위조 challenge 응답 = CallbackEndpointError (openai -32015 · sep -32027) challenge_failed, 구독 안 생김", async () => {
-    await withEvents(async ({ url, host, errors }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
+  test("위조 challenge = CallbackEndpointError (openai -32015 · sep -32027) challenge_failed, 구독 없음 · 오류에 secret 없음", async () => {
+    await withEvents(async ({ url, host, store, errors, secret }) => {
       host.state.mode = "wrong-challenge"
       const openai = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h/1`, secret), { token: "alice" })
       assert.equal(openai.error.code, -32015)
       assert.equal(openai.error.data.reason, "challenge_failed")
       const sep = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h/1`, secret), { token: "alice", sep: true })
       assert.equal(sep.error.code, -32027)
-      host.state.mode = "ok"
-      await exec(url, "todos.add", { text: "milk" }, { token: "alice" })
-      await tick()
-      assert.equal(host.deliveries.length, 0)
-      assert.ok(errors.every((e) => !e.includes(secret.slice(6))))
+      assert.equal(await store.countSubscriptions("token:alice", Date.now()), 0)
+      assert.ok(errors.length > 0 && errors.every((e) => !e.includes(secret.slice(6))))
     })
   })
 
-  test("2 http · 사설 IP · allowlist 밖 · 자격 증명 · 잘못된 secret = -32602, 리디렉션 응답 = 검증 실패", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
+  test("http · 사설 IP · allowlist 밖 · 자격 증명 · fragment · 잘못된 secret = -32602, 리디렉션 응답 = 검증 실패", async () => {
+    await withEvents(async ({ url, host, secret }) => {
       const cases: [string, string, RegExp][] = [
         [`http://${HOOKS}/h`, secret, /https/],
         [`https://${OTHER}/h`, secret, /non-public/],
         ["https://localhost/h", secret, /non-public/],
         ["https://evil.example.net/h", secret, /allowlist/],
         [`https://u:p@${HOOKS}/h`, secret, /credentials/],
+        [`https://${HOOKS}/h#x`, secret, /fragment/],
         [`https://${HOOKS}/h`, "whsec_c2hvcnQ=", /whsec_/],
       ]
       for (const [callback, s, message] of cases) {
@@ -252,190 +294,236 @@ describe("MCP Events 실험: 구독 · 검증", () => {
     })
   })
 
-  test("익명 = Forbidden · 인자 스키마 불일치 = -32602 · 없는 이벤트 = -32023 · webhook 아닌 mode = -32026", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
-      const anon = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret))
-      assert.equal(anon.error.code, -32024)
-      const bad = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret, { keyword: 3 }), { token: "alice" })
-      assert.equal(bad.error.code, -32602)
-      const missing = await events(url, "events/subscribe", { ...subscribeParams(`https://${HOOKS}/h`, secret), name: "todo.gone" }, { token: "alice" })
-      assert.equal(missing.error.code, -32023)
-      assert.equal(missing.error.data.kind, "event")
-      const poll = await events(url, "events/subscribe", { ...subscribeParams(`https://${HOOKS}/h`, secret), delivery: { mode: "poll" } }, { token: "alice" })
+  test("구독권: 익명 · scopes 부족 · canSubscribe false = -32024, canSubscribe throw = -32603 (원인은 onerror 만), 판정 전 검증 POST 없음", async () => {
+    await withEvents(async ({ url, host, errors, secret }) => {
+      const at = `https://${HOOKS}/h`
+      assert.equal((await events(url, "events/subscribe", subscribeParams(at, secret))).error.code, -32024)
+      assert.equal((await events(url, "events/subscribe", subscribeParams(at, secret), { token: "viewer" })).error.code, -32024)
+      assert.equal((await events(url, "events/subscribe", subscribeParams(at, secret, { keyword: "secret" }), { token: "alice" })).error.code, -32024)
+      const boom = await events(url, "events/subscribe", subscribeParams(at, secret, { keyword: "boom" }), { token: "alice" })
+      assert.equal(boom.error.code, -32603)
+      assert.doesNotMatch(JSON.stringify(boom.error), /authz backend/)
+      assert.ok(errors.some((e) => /canSubscribe failed \(authz backend down\)/.test(e)), JSON.stringify(errors))
+      assert.equal(host.verifications.length, 0)
+    })
+  })
+
+  test("인자 스키마 불일치 = -32602 · 없는 이벤트 (expose 밖 포함) = -32023 · webhook 아닌 mode = -32026", async () => {
+    await withEvents(async ({ url, secret }) => {
+      const at = `https://${HOOKS}/h`
+      assert.equal((await events(url, "events/subscribe", subscribeParams(at, secret, { keyword: 3 }), { token: "alice" })).error.code, -32602)
+      for (const name of ["todo.gone", "todo.done"]) {
+        const missing = await events(url, "events/subscribe", { ...subscribeParams(at, secret), name }, { token: "alice" })
+        assert.equal(missing.error.code, -32023, name)
+        assert.equal(missing.error.data.kind, "event")
+      }
+      const poll = await events(url, "events/subscribe", { ...subscribeParams(at, secret), delivery: { mode: "poll" } }, { token: "alice" })
       assert.equal(poll.error.code, -32026)
     })
   })
-})
 
-describe("MCP Events 실험: 전달", () => {
-  test("3 keyword 일치 = 서명된 envelope 1건 (openai webhook-id = eventId) · 불일치 = 0건 · 4 명령 실패 = 미발행", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
-      const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret, { keyword: "milk" }), { token: "alice" })
-      assert.equal(sub.error, undefined)
-      await exec(url, "todos.add", { text: "buy milk" }, { token: "alice" })
-      await exec(url, "todos.add", { text: "walk dog" }, { token: "alice" })
-      const failed = await exec(url, "todos.add", { text: "fail" }, { token: "alice" })
-      assert.equal(errorOf(failed).code, "REFUSED")
-      await tick()
-      assert.equal(host.deliveries.length, 1)
-      const [d] = host.deliveries
-      assert.deepEqual(Object.keys(d!.json).sort(), ["cursor", "data", "eventId", "name", "timestamp"])
-      assert.equal(d!.json.name, "todo.created")
-      assert.deepEqual(d!.json.data, { id: "t-1", text: "buy milk" })
-      assert.equal(d!.json.cursor, null)
-      assert.equal(d!.headers["webhook-id"], d!.json.eventId)
-      assert.equal(d!.headers["x-mcp-subscription-id"], sub.result.id)
-      assert.equal(d!.headers["content-type"], "application/json")
-    })
-  })
-
-  test("sep 프로필 = webhook-id 가 eventId 와 다르다", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
-      await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice", sep: true })
-      await exec(url, "todos.add", { text: "x" }, { token: "alice" })
-      await tick()
-      const [d] = host.deliveries
-      assert.match(d!.headers["webhook-id"]!, /^msg_/)
-      assert.notEqual(d!.headers["webhook-id"], d!.json.eventId)
-    })
-  })
-
-  test("5 · 10 같은 키 재구독 = 같은 id · 검증 1회 · deliveryStatus, 이벤트 1건 = 전달 1건", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
+  test("같은 키 재구독 = 같은 id · refreshed (createdAt 유지) · secret 교체 · 검증 1회", async () => {
+    await withEvents(async ({ url, host, store, secret }) => {
       const rotated = newSecret()
-      host.secrets.add(secret)
       host.secrets.add(rotated)
       const first = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret, { keyword: "a" }), { token: "alice" })
-      await exec(url, "todos.add", { text: "a1" }, { token: "alice" })
-      // 인자 키 순서 · 공백이 달라도 같은 구독 (canonical JSON)
+      const created = (await store.getSubscription(first.result.id))!.createdAt
       const again = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, rotated, { keyword: "a" }, { ttlMs: 120_000 }), { token: "alice" })
       assert.equal(again.result.id, first.result.id)
-      assert.equal(again.result.deliveryStatus.active, true)
-      assert.equal(again.result.deliveryStatus.lastError, null)
-      assert.ok(Date.parse(again.result.refreshBefore) <= Date.now() + 120_000 + 1000)
+      assert.ok(Date.parse(again.result.refreshBefore) <= Date.now() + 120_000)
       assert.equal(host.verifications.length, 1)
-      await exec(url, "todos.add", { text: "a2" }, { token: "alice" })
-      await tick()
-      assert.deepEqual(host.deliveries.map((d) => d.json.data.text), ["a1", "a2"])
-      // 갱신 후 전달 = 새 secret 서명
-      assert.ok(verify(rotated, host.deliveries[1]!.headers, host.deliveries[1]!.body))
+      const stored = (await store.getSubscription(first.result.id))!
+      assert.equal(stored.createdAt, created)
+      assert.equal((stored.delivery as { secret: string }).secret, rotated)
     })
   })
 
-  test("6 · 11 다른 principal 의 해제 · 같은 인자 구독은 원 구독에 영향 없음 (다른 id)", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
+  test("다른 principal = 다른 id (같은 url · 인자). 남의 해제는 원 구독에 영향 없음", async () => {
+    await withEvents(async ({ url, store, secret }) => {
       const params = subscribeParams(`https://${HOOKS}/h`, secret)
       const alice = await events(url, "events/subscribe", params, { token: "alice" })
       const off = await events(url, "events/unsubscribe", { name: "todo.created", arguments: {}, delivery: { mode: "webhook", url: `https://${HOOKS}/h` } }, { token: "bob" })
       assert.equal(off.error, undefined)
-      assert.equal(off.result.resultType, "complete")
       const bob = await events(url, "events/subscribe", params, { token: "bob" })
       assert.notEqual(bob.result.id, alice.result.id)
-      await exec(url, "todos.add", { text: "mine" }, { token: "alice" })
-      await tick()
-      assert.equal(host.deliveries.length, 1)
-      assert.equal(host.deliveries[0]!.headers["x-mcp-subscription-id"], alice.result.id)
+      assert.ok(await store.getSubscription(alice.result.id))
     })
   })
 
-  test("7 해제 후 미전달 · 없는 구독 해제 = openai {} · sep -32023", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
-      await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice" })
+  test("해제 = 구독 삭제 + 대기 Delivery cancelled(unsubscribed). 없는 구독 해제 = openai {} · sep -32023", async () => {
+    await withEvents(async ({ url, host, store, secret }) => {
+      const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice" })
       const target = { name: "todo.created", arguments: {}, delivery: { mode: "webhook", url: `https://${HOOKS}/h` } }
-      assert.equal((await events(url, "events/unsubscribe", target, { token: "alice" })).result.resultType, "complete")
+      assert.equal((await events(url, "events/unsubscribe", target, { token: "alice" })).error, undefined)
+      assert.equal(await store.getSubscription(sub.result.id), undefined)
+      // 대기 Delivery cancelled = worker 시험 (event-worker.test.ts). 여기서는 해제 뒤 이벤트가 나가지 않음만 본다
       await exec(url, "todos.add", { text: "after" }, { token: "alice" })
-      await tick()
+      await new Promise((resolve) => setTimeout(resolve, 50))
       assert.equal(host.deliveries.length, 0)
-      assert.equal((await events(url, "events/unsubscribe", target, { token: "alice" })).result.resultType, "complete")
+      assert.equal((await events(url, "events/unsubscribe", target, { token: "alice" })).error, undefined)
       const sep = await events(url, "events/unsubscribe", target, { token: "alice", sep: true })
       assert.equal(sep.error.code, -32023)
       assert.equal(sep.error.data.kind, "subscription")
     })
   })
 
-  test("8 전달 실패 보고 · 오류에 secret 없음 (410 = 실패, 재시도 없음)", async () => {
-    await withEvents(async ({ url, host, errors }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
-      await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice" })
-      host.state.mode = "gone"
-      await exec(url, "todos.add", { text: "x" }, { token: "alice" })
-      await tick()
-      assert.equal(host.deliveries.length, 1)
-      assert.equal(errors.length, 1)
-      assert.match(errors[0]!, /http_4xx 410/)
-      for (const e of errors) assert.ok(!e.includes(secret) && !e.includes(secret.slice(6)))
-      host.state.mode = "ok"
-      const refresh = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice" })
-      assert.equal(refresh.result.deliveryStatus.lastError, "http_4xx")
-    })
-  })
-
-  test("12 만료된 구독 = 미전달 (ttl 하한 이하 요청 = 하한으로 부여)", async () => {
-    let clock = Date.now()
+  test("TTL: 하한 이하 = 하한 · null (무기한) = 상한 · 생략 = 기본", async () => {
+    const clock = 1_800_000_000_000
     await withEvents(
-      async ({ url, host }) => {
-        const secret = newSecret()
-        host.secrets.add(secret)
-        const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret, {}, { ttlMs: 1 }), { token: "alice" })
-        assert.equal(Date.parse(sub.result.refreshBefore), clock + 1000)
-        clock += 1001
-        await exec(url, "todos.add", { text: "late" }, { token: "alice" })
-        await tick()
-        assert.equal(host.deliveries.length, 0)
+      async ({ url, secret }) => {
+        const at = (path: string) => `https://${HOOKS}/${path}`
+        const low = await events(url, "events/subscribe", subscribeParams(at("a"), secret, {}, { ttlMs: 1 }), { token: "alice" })
+        assert.equal(Date.parse(low.result.refreshBefore), clock + 1000)
+        const forever = await events(url, "events/subscribe", subscribeParams(at("b"), secret, {}, { ttlMs: null }), { token: "alice" })
+        assert.equal(Date.parse(forever.result.refreshBefore), clock + 5000)
+        const plain = await events(url, "events/subscribe", subscribeParams(at("c"), secret), { token: "alice" })
+        assert.equal(Date.parse(plain.result.refreshBefore), clock + 2000)
       },
-      { now: () => clock, ttl: { minMs: 1000 } },
+      { mcp: { ttl: { minMs: 1000, defaultMs: 2000, maxMs: 5000 } }, runtime: { now: () => clock } },
     )
   })
 
-  test("13 A 의 todo.created 는 B 의 구독에 가지 않는다 (keyword 가 맞아도)", async () => {
-    await withEvents(async ({ url, host }) => {
-      const secret = newSecret()
-      host.secrets.add(secret)
-      await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/b`, secret, { keyword: "milk" }), { token: "bob" })
+  test("검증 캐시 = MextState.store → 다른 서버 인스턴스도 재검증 안 함", async () => {
+    const state = memoryState()
+    const shared = "whsec_" + Buffer.alloc(32, 7).toString("base64")
+    let verifications = 0
+    for (let i = 0; i < 2; i++) {
+      await withEvents(
+        async ({ url, host }) => {
+          host.secrets.add(shared)
+          const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, shared), { token: "alice" })
+          assert.equal(sub.error, undefined, JSON.stringify(sub))
+          verifications += host.verifications.length
+        },
+        { options: { state } },
+      )
+    }
+    assert.equal(verifications, 1)
+  })
+})
+
+describe("MCP Events: 수집 (persisted)", () => {
+  test("성공한 호출 = expose 이벤트만 store 에 (hash = sha256(canonical(name, payload))), 실패한 호출 = 없음", async () => {
+    await withEvents(async ({ url, store }) => {
       await exec(url, "todos.add", { text: "milk" }, { token: "alice" })
-      await tick()
-      assert.equal(host.deliveries.length, 0)
-      await exec(url, "todos.add", { text: "milk" }, { token: "bob" })
-      await tick()
-      assert.equal(host.deliveries.length, 1)
+      assert.equal(errorOf(await exec(url, "todos.add", { text: "fail" }, { token: "alice" })).code, "REFUSED")
+      assert.deepEqual(store.appended.map((e) => e.name), ["todo.created"])
+      const [event] = store.appended
+      assert.match(event!.id, /^evt_/)
+      assert.deepEqual(event!.payload, { id: "t-1", owner: "alice", text: "milk" })
+      assert.equal(event!.hash, eventHash("todo.created", event!.payload))
+      assert.deepEqual(event!.meta, { command: "todos.add" })
     })
   })
 
-  test("전달 시점 재확인: 구독 뒤 사설 IP 로 해석되면 보내지 않는다", async () => {
-    const table: Record<string, string[]> = { [HOOKS]: ["93.184.216.34"] }
+  test("store 없음 = 설정 객체당 메모리 store 1개 (어댑터 · 수집 공유)", async () => {
+    const { registry } = project()
+    const host = fakeHost()
+    const secret = newSecret()
+    host.secrets.add(secret)
+    const config: EventsConfig = { mcp: { expose: [todoCreated], callbackHosts: [HOOKS] } }
+    const runtime: McpEventsRuntime = { fetch: host.fetch, resolve: async () => ["93.184.216.34"] }
+    await withHttp({ registry, auth, events: config, eventsRuntime: runtime }, async ({ url }) => {
+      assert.equal((await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice" })).error, undefined)
+      const store = mcpEventStore(config)!
+      assert.equal(store.durable, false)
+      assert.equal(await store.countSubscriptions("token:alice", Date.now()), 1)
+      await exec(url, "todos.add", { text: "x" }, { token: "alice" })
+      assert.equal(await store.countSubscriptions("token:alice", Date.now()), 1)
+    })
+  })
+
+  test("store 실패 = 명령 결과 그대로 · onerror (payload 없음)", async () => {
+    const failing: EventStore = { ...memoryEventStore(), appendEvent: async () => Promise.reject(new Error("db down")) }
     await withEvents(
-      async ({ url, host, errors }) => {
-        const secret = newSecret()
-        host.secrets.add(secret)
-        await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice" })
-        table[HOOKS] = ["127.0.0.1"]
-        await exec(url, "todos.add", { text: "x" }, { token: "alice" })
-        await tick()
-        assert.equal(host.deliveries.length, 0)
-        assert.match(errors[0]!, /non-public/)
+      async ({ url, errors }) => {
+        const result = await exec(url, "todos.add", { text: "milk" }, { token: "alice" })
+        assert.equal(result.error, undefined, JSON.stringify(result))
+        assert.equal(errors.length, 1)
+        assert.match(errors[0]!, /was not persisted: db down/)
+        assert.doesNotMatch(errors[0]!, /milk/)
       },
-      { resolve: async (h) => table[h] ?? [] },
+      { store: failing },
     )
   })
 })
 
-describe("MCP Events 실험: examples/11-todo-app (todoEvents)", () => {
-  test("events/list 에 todo.created → 구독 → todos.add → 전달 1건 (다른 사람 추가 · keyword 불일치 = 0건)", async () => {
+/** 조건이 참이 될 때까지 (worker 는 append 알림 · 주기로 돈다) */
+async function until(check: () => boolean, ms = 2_000): Promise<void> {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting for condition")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+describe("MCP Events: 전달 (HTTP 경로 끝까지)", () => {
+  test("구독 → todos.add → 서명된 envelope 1건 (data = external, owner 없음, webhook-id = eventId). keyword 불일치 · 남의 할 일 = 0건", async () => {
+    await withEvents(async ({ url, host, secret }) => {
+      const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret, { keyword: "milk" }), { token: "alice" })
+      assert.equal(sub.error, undefined, JSON.stringify(sub))
+      await exec(url, "todos.add", { text: "buy milk" }, { token: "alice" })
+      await exec(url, "todos.add", { text: "walk dog" }, { token: "alice" })
+      await exec(url, "todos.add", { text: "milk for bob" }, { token: "bob" })
+      await until(() => host.deliveries.length >= 1)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      assert.equal(host.deliveries.length, 1)
+      const [d] = host.deliveries
+      assert.deepEqual(Object.keys(d!.json).sort(), ["cursor", "data", "eventId", "name", "timestamp"])
+      assert.deepEqual(d!.json.data, { id: "t-1", text: "buy milk" })
+      assert.equal(d!.headers["webhook-id"], d!.json.eventId)
+      assert.equal(d!.headers["x-mcp-subscription-id"], sub.result.id)
+      assert.ok(verify(secret, d!.headers, d!.body))
+    })
+  })
+
+  test("요청 밖 발행 (createPublisher(events.store)) = 같은 worker 가 전달", async () => {
+    const store = memoryEventStore()
+    await withEvents(
+      async ({ url, host, secret }) => {
+        await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/h`, secret), { token: "alice" })
+        const publish = createPublisher(store)
+        const result = await publish(todoCreated, { id: "imp-1", owner: "alice", text: "imported" }, { source: "cron:import", id: "import:1" })
+        assert.deepEqual(result, { id: "import:1", status: "appended" })
+        assert.equal((await publish(todoCreated, { id: "imp-1", owner: "alice", text: "imported" }, { source: "cron:import", id: "import:1" })).status, "duplicate")
+        await until(() => host.deliveries.length >= 1)
+        assert.equal(host.deliveries[0]!.json.eventId, "import:1")
+        assert.deepEqual(host.deliveries[0]!.json.data, { id: "imp-1", text: "imported" })
+      },
+      { store },
+    )
+  })
+})
+
+describe("MCP Events: 설정 검사", () => {
+  test("sink · mcp 둘 다 없음 · expose 비었음 · 정의 아님 · description · canReceive 없음 · ttl 순서 · 모르는 키 = 설정 오류", () => {
+    const noReceive = defineEvent({ name: "a.b", description: "x", payload: z.object({}) })
+    const noDescription = defineEvent({ name: "a.b", payload: z.object({}), canReceive: () => true })
+    const ok = defineEvent({ name: "a.b", description: "x", payload: z.object({}), canReceive: () => true })
+    const cases: [unknown, RegExp][] = [
+      [{}, /needs sink or mcp/],
+      [{ mcp: { expose: [], callbackHosts: [HOOKS] } }, /non-empty array/],
+      [{ mcp: { expose: [{ name: "a.b" }], callbackHosts: [HOOKS] } }, /defineEvent results/],
+      [{ mcp: { expose: [ok, ok], callbackHosts: [HOOKS] } }, /duplicate/],
+      [{ mcp: { expose: [noDescription], callbackHosts: [HOOKS] } }, /needs a description/],
+      [{ mcp: { expose: [noReceive], callbackHosts: [HOOKS] } }, /needs canReceive/],
+      [{ mcp: { expose: [ok], callbackHosts: [] } }, /callbackHosts/],
+      [{ mcp: { expose: [ok], callbackHosts: [HOOKS], ttl: { minMs: 10, defaultMs: 5 } } }, /minMs <= defaultMs/],
+      [{ mcp: { expose: [ok], callbackHosts: [HOOKS], retry: { maxAttempts: 0 } } }, /positive integer/],
+      [{ mcp: { expose: [ok], callbackHosts: [HOOKS], poll: true } }, /unknown events\.mcp key/],
+      [{ store: {}, mcp: { expose: [ok], callbackHosts: [HOOKS] } }, /must be an EventStore/],
+    ]
+    for (const [value, message] of cases) assert.match(eventsConfigProblem(value) ?? "", message, JSON.stringify(value))
+    assert.equal(eventsConfigProblem({ mcp: { expose: [ok], callbackHosts: [HOOKS] }, store: memoryEventStore() }), undefined)
+    assert.equal(eventsConfigProblem({ sink: () => {} }), undefined)
+  })
+})
+
+describe("MCP Events: examples/11-todo-app (todoEvents)", () => {
+  test("TODO_EVENTS=1 → events.mcp, 구독 → todos.add → store 에 이벤트 (owner 포함, 외부 스키마에는 없음)", async () => {
     const dir = join(import.meta.dirname, "../examples/11-todo-app")
     const config = await loadConfig(dir)
-    assert.equal(config.experimental, undefined)
+    assert.equal(config.events, undefined)
     const mcpEvents = todoEvents({ TODO_EVENTS: "1", TODO_EVENT_CALLBACK_HOSTS: ` ${HOOKS} ,` })
     assert.ok(mcpEvents)
     assert.deepEqual(mcpEvents.callbackHosts, [HOOKS])
@@ -446,36 +534,62 @@ describe("MCP Events 실험: examples/11-todo-app (todoEvents)", () => {
       assert.throws(() => todoEvents({ TODO_EVENTS: "1", TODO_EVENT_CALLBACK_HOSTS: HOOKS, TODO_EVENT_TTL_MS: bad }), /TODO_EVENT_TTL_MS/, bad)
     }
     const host = fakeHost()
+    const store = recording(memoryEventStore())
     const registry = await loadRegistry(join(dir, "commands"))
-    const app = config.app!
     const options: McpHttpOptions = {
       registry,
-      app,
+      app: config.app!,
       auth: config.auth!,
       state: memoryState(),
       name: "todo",
-      experimentalEvents: { ...mcpEvents, fetch: host.fetch, resolve: async () => ["93.184.216.34"] },
+      events: { store, mcp: mcpEvents },
+      eventsRuntime: { fetch: host.fetch, resolve: async () => ["93.184.216.34"] },
     }
     await withHttp(options, async ({ url }) => {
       const list = await events(url, "events/list", {}, { token: DEMO_TOKENS.host })
       assert.deepEqual(list.result.events.map((e: { name: string }) => e.name), ["todo.created"])
+      assert.deepEqual(Object.keys(list.result.events[0].payloadSchema.properties).sort(), ["id", "text"])
       const secret = newSecret()
       host.secrets.add(secret)
       const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/todo`, secret, { keyword: "Milk" }), { token: DEMO_TOKENS.host })
       assert.equal(sub.error, undefined, JSON.stringify(sub))
       await exec(url, "todos.add", { text: "buy milk" }, { token: DEMO_TOKENS.host })
-      await exec(url, "todos.add", { text: "walk dog" }, { token: DEMO_TOKENS.host })
-      await exec(url, "todos.add", { text: "milk for ada" }, { token: DEMO_TOKENS.other })
-      await tick()
-      assert.equal(host.deliveries.length, 1)
-      assert.equal(host.deliveries[0]!.json.data.text, "buy milk")
+      assert.equal((store.appended[0]!.payload as { owner: string }).owner, "demo-host")
+      await until(() => host.deliveries.length === 1)
+      assert.deepEqual(host.deliveries[0]!.json.data, { id: host.deliveries[0]!.json.data.id, text: "buy milk" })
     })
   })
 })
 
-describe("MCP Events 실험: 도우미", () => {
+describe("MCP Events: 도우미", () => {
   test("canonicalJson = 키 순서 무관", () => {
     assert.equal(canonicalJson({ b: 1, a: { d: [1, { y: 2, x: 1 }], c: null } }), canonicalJson({ a: { c: null, d: [1, { x: 1, y: 2 }] }, b: 1 }))
+  })
+
+  test("DNS 고정 연결: check 가 검사한 주소로만 연결 (이름 해석 안 함), Host = 원래 호스트. 해석 결과 중 하나라도 사설 = 거부", async () => {
+    const seen: { host?: string; body: string }[] = []
+    const server = createServer((req, res) => {
+      let body = ""
+      req.on("data", (c) => (body += c))
+      req.on("end", () => {
+        seen.push({ ...(req.headers.host !== undefined ? { host: req.headers.host } : {}), body })
+        res.writeHead(200, { "content-type": "application/json" }).end('{"challenge":"ok"}')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    try {
+      const port = (server.address() as { port: number }).port
+      // 해석되지 않는 이름 (.invalid) 이어도 고정 주소로 연결된다 = 이름 해석을 다시 하지 않는다
+      const result = await pinnedPost(new URL(`http://rebind.invalid:${port}/cb`), "127.0.0.1", { "content-type": "application/json" }, '{"a":1}', true)
+      assert.deepEqual(result, { status: 200, text: '{"challenge":"ok"}' })
+      assert.deepEqual(seen, [{ host: `rebind.invalid:${port}`, body: '{"a":1}' }])
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
+    const mixed = createCallback([HOOKS], { resolve: async () => ["93.184.216.34", "10.0.0.1"] })
+    assert.deepEqual(await mixed.check(new URL(`https://${HOOKS}/h`)), { problem: "delivery.url resolves to a non-public address" })
+    const pinned = createCallback([HOOKS], { resolve: async () => ["93.184.216.34", "93.184.216.35"] })
+    assert.deepEqual(await pinned.check(new URL(`https://${HOOKS}/h`)), { address: "93.184.216.34" })
   })
 
   test("isPublicAddress", () => {

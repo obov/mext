@@ -14,7 +14,7 @@ import {
 } from "./approval.ts"
 import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
-import { startEvents, type EventBuffer, type EventsConfig } from "./events.ts"
+import { startEvents, type EventBuffer, type EventsConfig, type MextEvent } from "./events.ts"
 import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { approvalRequired, attachErrorExtras, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
@@ -79,6 +79,8 @@ export interface InvokeOptions {
   audit?: AuditConfig
   /** 이벤트 (config.events, §11.2). 없음 = ctx.emit 은 검사만 하고 전달하지 않는다 */
   events?: EventsConfig
+  /** 이벤트 저장 (§11.3 MCP Events 수집 경로, 서버가 넘긴다). 예외 = 저장 실패 (결과 불변, onerror · 감사 · OTel) */
+  persistEvent?: (event: MextEvent) => Promise<void>
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인). 없음 = 모든 표면 ask */
   approval?: ApprovalConfig
   /** config.state (§12.1). URL 승인 (approval "url") 의 요청 · grant 저장소. 기본 = 없음 */
@@ -260,10 +262,13 @@ async function invokeCommand(
       // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전
       try {
         const { value, content } = await settleOutput(entry.id, command, await command.execute(input, taskCtx))
-        await trail?.finish({ value }, false)
-        // 이벤트 = 분리 실행이 성공으로 끝날 때 (결과 기록 전). 취소된 실행 = 버림
+        // 이벤트 = 분리 실행이 성공으로 끝날 때 (감사 · 결과 기록 전: 저장 실패를 감사에 싣는다). 취소된 실행 = 버림
         if (taskCtx.signal.aborted) events.drop()
-        else await events.deliver(detached.taskId)
+        else {
+          const notPersisted = await events.deliver(detached.taskId)
+          trail?.notPersisted(notPersisted)
+        }
+        await trail?.finish({ value }, false)
         await detached.settle(content ? { value, content } : { value })
         return { command: entry.id, value, ...(content ? { content } : {}) }
       } catch (error) {
@@ -278,7 +283,11 @@ async function invokeCommand(
       const { value, content } = await settleOutput(entry.id, command, await command.execute(input, ctx))
       // 이벤트 (§11.2): 성공 뒤 응답 전. 취소 (반환했어도) · 입력 대기 라운드 (결과를 버린다) = 버림
       if (ctx.signal.aborted || options.pendingInput?.()) events.drop()
-      else await events.deliver()
+      else {
+        // trail 이 없어도 전달은 해야 한다 (?. 안의 await 는 단락된다)
+        const notPersisted = await events.deliver()
+        trail?.notPersisted(notPersisted)
+      }
       return { command: entry.id, value, ...(content ? { content } : {}) }
     } catch (error) {
       await reportCommandError(error, entry.id, options, ctx.signal)

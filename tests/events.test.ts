@@ -173,7 +173,7 @@ describe("events 선언 (defineCommand · manifest)", () => {
   test("형식 오류 = TypeError. 빈 객체 = 선언 없음", () => {
     const define = (events: unknown) => defineCommand({ description: "x", input: z.object({}), events: events as never, execute: () => null })
     assert.throws(() => define("yes"), /events must be an object/)
-    assert.throws(() => define([]), /events must be an object/)
+    assert.equal(define([]).events, undefined)
     assert.throws(() => define({ "Post.Published": z.object({}) }), /invalid event name "Post\.Published"/)
     assert.throws(() => define({ "post..x": z.object({}) }), /invalid event name/)
     assert.throws(() => define({ [`a${"b".repeat(128)}`]: z.object({}) }), /at most 128 characters/)
@@ -424,7 +424,8 @@ describe("이벤트 (mext.config.ts · mext run · 빌드)", () => {
     try {
       const cases: [string, RegExp][] = [
         ["true", /events must be an object/],
-        ["{}", /events\.sink must be a function/],
+        ["{}", /events needs sink or mcp/],
+        ["{ sink: 1 }", /events\.sink must be a function/],
         ["{ sink: () => {}, retry: 3 }", /unknown events key: retry/],
         ["{ sink: () => {}, onerror: 1 }", /events\.onerror must be a function/],
       ]

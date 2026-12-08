@@ -1,7 +1,8 @@
 import type * as z from "zod"
 import { commandAuditProblem, type AuditTarget } from "./audit.ts"
 import { exposeProblem, type Caller, type Exposure } from "./caller.ts"
-import { commandEventsProblem, type EventSchemas } from "./events.ts"
+import { commandEventsProblem, eventSchemasOf, type EventSchemas } from "./events.ts"
+import type { EventDef } from "./events/define.ts"
 import {
   commandHttpProblem,
   deprecationProblem,
@@ -89,6 +90,9 @@ export type EventContext<E extends EventSchemas> = Omit<CommandContext, "emit"> 
   emit<K extends keyof E & string>(name: K, payload: z.input<E[K]>): void
 }
 
+/** defineCommand events 선언 (객체 또는 defineEvent 결과 배열) → { 이름: payload 스키마 } */
+export type EventSchemasOf<E> = E extends readonly EventDef[] ? { [D in E[number] as D["name"]]: D["payload"] } : E extends EventSchemas ? E : never
+
 export type InputSchema = z.ZodObject
 
 type InputKey<I extends InputSchema> = keyof z.input<I> & string
@@ -107,7 +111,7 @@ export interface CommandAudit<I extends InputSchema = InputSchema> {
   input?: boolean | ((input: z.output<I>) => unknown)
 }
 
-export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType = z.ZodType, E extends EventSchemas = EventSchemas> {
+export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType = z.ZodType, E extends EventSchemas | readonly EventDef[] = EventSchemas> {
   /** 필수. help · MCP 설명의 원본 */
   description: string
   /** 선택. 사람이 읽는 이름 (spec §4). MCP 명령어별 도구의 title · annotations.title (§12.2). 없음 = 명령어 ID */
@@ -180,9 +184,11 @@ export interface CommandDefinition<I extends InputSchema, R, O extends z.ZodType
    * 검사 · 출력 = 기능 카탈로그 (내장 + mext.config.ts features). 모르는 namespace · key = 빌드 오류 INVALID_EXTENSION
    */
   extensions?: CommandExtensions
-  /** 도메인 이벤트 선언 (spec §11.2). { "<이름>": Zod 스키마 }. 핸들러가 ctx.emit 으로 낸다 */
+  /**
+   * 도메인 이벤트 선언 (spec §11.2). { "<이름>": Zod 스키마 } 또는 defineEvent 결과 배열 (§11.3). 핸들러가 ctx.emit 으로 낸다
+   */
   events?: E
-  execute(input: z.output<I>, ctx: EventContext<E>): R | Promise<R>
+  execute(input: z.output<I>, ctx: EventContext<EventSchemasOf<E>>): R | Promise<R>
 }
 
 /** task 명령어의 기본 ttlMs (1시간) */
@@ -240,7 +246,7 @@ export interface Command<I extends InputSchema = InputSchema, R = unknown, O ext
   execute(input: z.output<I>, ctx: CommandContext): R | Promise<R>
 }
 
-export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.ZodType, E extends EventSchemas = Record<never, never>>(
+export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.ZodType, E extends EventSchemas | readonly EventDef[] = Record<never, never>>(
   definition: CommandDefinition<I, R, O, E>,
 ): Command<I, R, O> {
   const d = definition as Partial<CommandDefinition<I, R, O, E>>
@@ -279,7 +285,8 @@ export function defineCommand<I extends InputSchema, R, O extends z.ZodType = z.
     const problem = commandEventsProblem(d.events)
     if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)
   }
-  const events = d.events === undefined || Object.keys(d.events).length === 0 ? undefined : (Object.freeze({ ...d.events }) as Readonly<EventSchemas>)
+  const schemas = d.events === undefined ? undefined : eventSchemasOf(d.events)
+  const events = schemas === undefined || Object.keys(schemas).length === 0 ? undefined : (Object.freeze(schemas) as Readonly<EventSchemas>)
   if (d.expose !== undefined) {
     const problem = exposeProblem(d.expose)
     if (problem !== undefined) throw new TypeError(`defineCommand: ${problem}`)

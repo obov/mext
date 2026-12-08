@@ -75,6 +75,8 @@ export interface AuditEvent {
   taskId?: string
   /** HTTP API 호출의 요청 경로 버전 (specs/http.md §13). /mcp · stdio · CLI = 없음 */
   apiVersion?: string
+  /** 성공한 호출이 낸 이벤트 중 저장 (EventStore, §11.3) 에 실패한 eventId. 없음 = 실패 없음 */
+  eventsNotPersisted?: string[]
 }
 
 /** 취소 (ctx.signal abort 후 예외) 의 error.code */
@@ -108,6 +110,8 @@ export interface AuditTrail {
   skip(): void
   /** 종료 → 이벤트 전달 (sink await). aborted = ctx.signal 취소 여부. 거부하지 않는다 */
   finish(result: { value: unknown } | { error: unknown }, aborted: boolean): Promise<void>
+  /** 이벤트 저장 실패 (§11.3). 빈 목록 = 무시 */
+  notPersisted(ids: readonly string[]): void
 }
 
 /**
@@ -128,6 +132,7 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
   let trace: TraceIds | undefined
   let taskId: string | undefined
   let approval: ApprovalSignal | undefined
+  let notPersisted: string[] = []
   return {
     validated(loaded, value) {
       command = loaded
@@ -149,6 +154,9 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
     },
     skip() {
       done = true
+    },
+    notPersisted(ids) {
+      notPersisted = [...notPersisted, ...ids]
     },
     async finish(result, aborted) {
       if (done) return
@@ -181,6 +189,7 @@ export function startAudit(entry: RegisteredCommand, context: AuditContext): Aud
       if (ids?.traceId !== undefined) event.traceId = ids.traceId
       if (ids?.spanId !== undefined) event.spanId = ids.spanId
       if (taskId !== undefined) event.taskId = taskId
+      if (notPersisted.length > 0) event.eventsNotPersisted = notPersisted
       await deliver(config, event)
     },
   }
