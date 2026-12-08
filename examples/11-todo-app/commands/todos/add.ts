@@ -10,6 +10,8 @@ export default defineCommand({
   positional: ["text"],
   examples: [{ text: "Buy milk" }],
   scopes: ["todos:write"],
+  // 도메인 이벤트 (specs/mext.md §11.2). TODO_EVENTS=1 이면 MCP Events 실험이 구독자에게 전달한다 (mext.config.ts experimental)
+  events: { "todo.created": z.object({ id: z.string(), text: z.string() }) },
   // 같은 화면: 에이전트가 추가한 결과도 목록 화면으로 그려진다 (호스트가 이 결과에 새 화면을 띄운다)
   ui: "./_views/todos.html",
   audit: {
@@ -21,6 +23,7 @@ export default defineCommand({
   async execute({ text }, ctx) {
     const added = add(ctx.app.todos, ctx.principal.id, text)
     if (added === undefined) throw new CommandError("LIST_FULL", `A list holds at most ${MAX_ITEMS} todos.`, { max: MAX_ITEMS })
+    ctx.emit("todo.created", { id: added.id, text: added.text })
     return { ...(await listFor(ctx)), added }
   },
 })

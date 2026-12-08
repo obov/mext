@@ -1,3 +1,4 @@
+import { z } from "zod"
 import { ANONYMOUS, defineConfig, localPrincipal, memoryState, unauthenticated, type Principal } from "@obov/mext"
 import { createStore } from "./data.ts"
 import { DEMO_TOKENS } from "./demo-tokens.ts"
@@ -20,6 +21,28 @@ const list = (name: string): string[] => (process.env[name] ?? "").split(",").ma
 
 /** ChatGPT 에 등록한 MCP 연결 (Plugins > Add custom MCP server > Create as a plugin) 의 ID (브라우저 URL 의 plugin_asdk_app… 그대로, mext 가 접두를 뗀다) → .app.json */
 const appId = process.env.TODO_APP_ID
+
+/**
+ * MCP Events 실험 (specs/mext.md §11.2, README L6). TODO_EVENTS=1 일 때만 events/* 를 연다.
+ * callback 호스트 = TODO_EVENT_CALLBACK_HOSTS (쉼표 목록, 필수). 사람이 확인한 호스트만 넣는다 (첫 구독 도메인을 믿지 않는다)
+ */
+const mcpEvents =
+  process.env.TODO_EVENTS === "1"
+    ? {
+        events: {
+          "todo.created": {
+            title: "Todo created",
+            description: "Fires when a todo is added to your list. keyword = only todos whose text contains it",
+            arguments: z.object({ keyword: z.string().min(1).max(100).optional().describe("Only todos whose text contains this") }),
+            match: (args: Record<string, unknown>, event: { payload: unknown }) =>
+              typeof args.keyword !== "string" || (event.payload as { text: string }).text.toLowerCase().includes(args.keyword.toLowerCase()),
+            // 수신 권한 = 구독자가 이 할 일을 볼 수 있는가. 할 일은 추가한 주체의 목록에만 있다 (data.ts owner = principal.id)
+            canReceive: (event: { principal: { id: string } }, subscriber: Principal) => event.principal.id === subscriber.id,
+          },
+        },
+        callbackHosts: list("TODO_EVENT_CALLBACK_HOSTS"),
+      }
+    : undefined
 
 export default defineConfig({
   app: () => ({ todos }),
@@ -115,6 +138,8 @@ export default defineConfig({
 
   // web (other) = 클라이언트 확인 표시. 그 외 (mcp · stdio · cli) = mext 가 묻는다 (MRTR · 프롬프트)
   approval: { surfaces: { web: "client" } },
+
+  ...(mcpEvents !== undefined ? { experimental: { mcpEvents } } : {}),
 
   // 실측 기록: 모든 호출 (readOnly · 숨긴 명령어 포함). client = 호스트의 clientInfo (자가 신고), approval = 승인 판정
   // capabilities · 요청 _meta 는 감사 이벤트에 없다 → request-log.ts (요청 기록 프록시)

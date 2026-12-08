@@ -2,7 +2,9 @@ import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { createHmac, randomBytes } from "node:crypto"
 import { z } from "zod"
-import { CommandError, createRegistry, defineCommand, unauthenticated, type McpHttpOptions, type MextEvent, type Principal } from "@obov/mext"
+import { join } from "node:path"
+import { CommandError, createRegistry, defineCommand, loadConfig, loadRegistry, memoryState, unauthenticated, type McpHttpOptions, type MextEvent, type Principal } from "@obov/mext"
+import { DEMO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
 import { canonicalJson, isPublicAddress, type McpEventsExperiment } from "../packages/mext/src/mcp/events-wire.ts"
 import { errorOf, exec, legacyRpc, readRpc, rpc, withHttp, CLIENT_CAPABILITIES_KEY } from "./support/boundary.ts"
 
@@ -424,6 +426,45 @@ describe("MCP Events 실험: 전달", () => {
       },
       { resolve: async (h) => table[h] ?? [] },
     )
+  })
+})
+
+describe("MCP Events 실험: examples/11-todo-app (TODO_EVENTS=1)", () => {
+  test("events/list 에 todo.created → 구독 → todos.add → 전달 1건 (다른 사람 추가 · keyword 불일치 = 0건)", async () => {
+    const dir = join(import.meta.dirname, "../examples/11-todo-app")
+    process.env.TODO_EVENTS = "1"
+    process.env.TODO_EVENT_CALLBACK_HOSTS = HOOKS
+    const config = await loadConfig(dir)
+    delete process.env.TODO_EVENTS
+    delete process.env.TODO_EVENT_CALLBACK_HOSTS
+    const mcpEvents = config.experimental?.mcpEvents
+    assert.ok(mcpEvents)
+    assert.deepEqual(mcpEvents.callbackHosts, [HOOKS])
+    const host = fakeHost()
+    const registry = await loadRegistry(join(dir, "commands"))
+    const app = config.app!
+    const options: McpHttpOptions = {
+      registry,
+      app,
+      auth: config.auth!,
+      state: memoryState(),
+      name: "todo",
+      experimentalEvents: { ...mcpEvents, fetch: host.fetch, resolve: async () => ["93.184.216.34"] },
+    }
+    await withHttp(options, async ({ url }) => {
+      const list = await events(url, "events/list", {}, { token: DEMO_TOKENS.host })
+      assert.deepEqual(list.result.events.map((e: { name: string }) => e.name), ["todo.created"])
+      const secret = newSecret()
+      host.secrets.add(secret)
+      const sub = await events(url, "events/subscribe", subscribeParams(`https://${HOOKS}/todo`, secret, { keyword: "Milk" }), { token: DEMO_TOKENS.host })
+      assert.equal(sub.error, undefined, JSON.stringify(sub))
+      await exec(url, "todos.add", { text: "buy milk" }, { token: DEMO_TOKENS.host })
+      await exec(url, "todos.add", { text: "walk dog" }, { token: DEMO_TOKENS.host })
+      await exec(url, "todos.add", { text: "milk for ada" }, { token: DEMO_TOKENS.other })
+      await tick()
+      assert.equal(host.deliveries.length, 1)
+      assert.equal(host.deliveries[0]!.json.data.text, "buy milk")
+    })
   })
 })
 
