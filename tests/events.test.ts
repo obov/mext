@@ -173,7 +173,7 @@ describe("events 선언 (defineCommand · manifest)", () => {
   test("형식 오류 = TypeError. 빈 객체 = 선언 없음", () => {
     const define = (events: unknown) => defineCommand({ description: "x", input: z.object({}), events: events as never, execute: () => null })
     assert.throws(() => define("yes"), /events must be an object/)
-    assert.throws(() => define([]), /events must be an object/)
+    assert.equal(define([]).events, undefined)
     assert.throws(() => define({ "Post.Published": z.object({}) }), /invalid event name "Post\.Published"/)
     assert.throws(() => define({ "post..x": z.object({}) }), /invalid event name/)
     assert.throws(() => define({ [`a${"b".repeat(128)}`]: z.object({}) }), /at most 128 characters/)

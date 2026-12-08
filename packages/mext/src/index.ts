@@ -98,6 +98,8 @@ export type { ApprovalConfig, ApprovalGrantResult, ApprovalMode, ApprovalSignal,
 export { auditHidden, startAudit } from "./audit.ts"
 export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, AuditTrail } from "./audit.ts"
 export { webhookSink } from "./events.ts"
+export { defineEvent } from "./events/define.ts"
+export type { EventDef, EventDefinition, EventExternal } from "./events/define.ts"
 export type { EventsConfig, EventSchemas, MextEvent, WebhookSinkOptions } from "./events.ts"
 export { feedbackCommandId, feedbackInputSchema } from "./feedback.ts"
 export type {

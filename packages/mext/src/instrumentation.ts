@@ -51,7 +51,7 @@ export interface LoadInstrumentationOptions {
 
 /** mext 가 쓰는 @opentelemetry/api 의 부분 (타입 의존 없이) */
 export interface OtelApi {
-  trace: { getTracer(name: string, version?: string): OtelTracer }
+  trace: { getTracer(name: string, version?: string): OtelTracer; getActiveSpan?(): OtelSpan | undefined }
   context: { active(): unknown }
   propagation: { extract(context: unknown, carrier: unknown): unknown }
   SpanStatusCode: { ERROR: number }

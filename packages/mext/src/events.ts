@@ -2,6 +2,8 @@ import { createHmac, randomUUID } from "node:crypto"
 import type * as z from "zod"
 import { callerFields, type AuditContext, type AuditEvent } from "./audit.ts"
 import { traceIdOf } from "./invocation.ts"
+import type { Instrumentation } from "./instrumentation.ts"
+import { EVENT_NAME_MAX, isEventDef, isEventName, isZodSchema, type EventDef } from "./events/define.ts"
 
 /**
  * 이벤트 (spec §11.2). 명령어가 선언한 도메인 이벤트를 핸들러가 ctx.emit 으로 내고, 성공한 호출의 이벤트만 config.events.sink 로 넘긴다.
@@ -44,15 +46,20 @@ export interface MextEvent {
   apiVersion?: string
 }
 
-/** 이벤트 이름: 소문자 · 숫자 · - · _ 세그먼트를 . 으로 잇는다 (post.published) */
-const EVENT_NAME = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/
-const EVENT_NAME_MAX = 128
-
-/** defineCommand 의 events 형식 문제. 없으면 undefined */
+/** defineCommand 의 events 형식 문제 (객체 { "<이름>": 스키마 } 또는 defineEvent 결과 배열). 없으면 undefined */
 export function commandEventsProblem(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return 'events must be an object ({ "<name>": zod schema })'
+  if (Array.isArray(value)) {
+    const seen = new Set<string>()
+    for (const def of value) {
+      if (!isEventDef(def)) return "events array items must be defineEvent results"
+      if (seen.has(def.name)) return `events: duplicate event "${def.name}"`
+      seen.add(def.name)
+    }
+    return undefined
+  }
+  if (typeof value !== "object" || value === null) return 'events must be an object ({ "<name>": zod schema }) or an array of defineEvent results'
   for (const [name, schema] of Object.entries(value)) {
-    if (name.length > EVENT_NAME_MAX || !EVENT_NAME.test(name)) {
+    if (!isEventName(name)) {
       return `events: invalid event name "${name}" (lowercase dot-separated segments, e.g. "post.published", at most ${EVENT_NAME_MAX} characters)`
     }
     if (!isZodSchema(schema)) return `events["${name}"] must be a zod schema`
@@ -60,8 +67,9 @@ export function commandEventsProblem(value: unknown): string | undefined {
   return undefined
 }
 
-function isZodSchema(value: unknown): value is z.ZodType {
-  return typeof value === "object" && value !== null && "_zod" in value && typeof (value as { safeParse?: unknown }).safeParse === "function"
+/** 검사를 통과한 events 선언 → { 이름: payload 스키마 } (배열 = 정의의 name · payload) */
+export function eventSchemasOf(value: EventSchemas | readonly EventDef[]): EventSchemas {
+  return Array.isArray(value) ? Object.fromEntries(value.map((def) => [def.name, def.payload])) : { ...(value as EventSchemas) }
 }
 
 /** mext.config.ts 의 events 형식 문제. 없으면 undefined */
@@ -78,14 +86,20 @@ export function eventsConfigProblem(value: unknown): string | undefined {
 /** startEvents 의 입력 (InvokeOptions 의 부분) */
 export interface EventsContext extends AuditContext {
   events?: EventsConfig
+  /**
+   * 이벤트 저장 (§11.3, MCP Events 수집 경로). 성공 = persisted. 예외 = 저장 실패: 명령 결과는 그대로,
+   * onerror · 감사 eventsNotPersisted · OTel 에 남긴다. sink 와 독립 (store 먼저)
+   */
+  persistEvent?: (event: MextEvent) => Promise<void>
+  instrumentation?: Instrumentation
 }
 
 /** 호출 1건의 이벤트 버퍼. deliver · drop 중 먼저 온 것만 적용, 그 뒤 emit = 버린다 */
 export interface EventBuffer {
   /** ctx.emit. 미선언 이름 · 스키마 불일치 = TypeError */
   emit(name: string, payload: unknown): void
-  /** 성공: 버퍼의 이벤트를 emit 순서대로 sink 에 넘긴다 (거부하지 않는다) */
-  deliver(taskId?: string): Promise<void>
+  /** 성공: 버퍼의 이벤트를 emit 순서대로 저장 (persistEvent) · sink 에 넘긴다 (거부하지 않는다). 반환 = 저장하지 못한 eventId */
+  deliver(taskId?: string): Promise<string[]>
   /** 실패 · 취소 · 입력 대기 라운드: 버린다 */
   drop(): void
 }
@@ -110,7 +124,7 @@ export function startEvents(command: string, schemas: EventSchemas | undefined, 
         throw new TypeError(`ctx.emit: payload for "${name}" does not match its schema: ${issues}`)
       }
       // 끝난 호출의 emit (기다리지 않은 비동기 작업) · 설정 없음 = 검사만
-      if (pending === undefined || context.events === undefined) return
+      if (pending === undefined || (context.events === undefined && context.persistEvent === undefined)) return
       const traceId = traceIdOf(context.traceContext)
       pending.push({
         id: `evt_${randomUUID()}`,
@@ -125,16 +139,30 @@ export function startEvents(command: string, schemas: EventSchemas | undefined, 
     async deliver(taskId) {
       const events = pending
       pending = undefined
+      const notPersisted: string[] = []
+      if (!events) return notPersisted
       const config = context.events
-      if (!events || !config) return
       for (const event of events) {
         if (taskId !== undefined) event.taskId = taskId
+        // store 먼저, 그다음 sink. 서로 독립 (한쪽 실패가 다른 쪽을 막지 않는다)
+        if (context.persistEvent) {
+          try {
+            await context.persistEvent(event)
+          } catch (error) {
+            notPersisted.push(event.id)
+            const failure = new Error(`mext: event ${event.id} (${event.name}) was not persisted: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+            report(config, failure)
+            recordNotPersisted(context.instrumentation, event, failure)
+          }
+        }
+        if (!config?.sink) continue
         try {
           await config.sink(event)
         } catch (error) {
           report(config, error)
         }
       }
+      return notPersisted
     },
     drop() {
       pending = undefined
@@ -142,9 +170,22 @@ export function startEvents(command: string, schemas: EventSchemas | undefined, 
   }
 }
 
-function report(config: EventsConfig, error: unknown): void {
+/** 저장 실패 = 활성 명령 span 의 예외 이벤트 (payload 없음) */
+function recordNotPersisted(instrumentation: Instrumentation | undefined, event: MextEvent, error: Error): void {
   try {
-    ;(config.onerror ?? defaultOnError)(error)
+    const span = instrumentation?.otel?.trace.getActiveSpan?.()
+    if (!span) return
+    span.setAttribute("mext.event.id", event.id)
+    span.setAttribute("mext.event.name", event.name)
+    span.recordException(error)
+  } catch {
+    // 관측은 결과를 바꾸지 않는다
+  }
+}
+
+function report(config: EventsConfig | undefined, error: unknown): void {
+  try {
+    ;(config?.onerror ?? defaultOnError)(error)
   } catch {
     // 보고는 응답을 바꾸지 않는다
   }
