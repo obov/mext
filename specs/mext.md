@@ -1372,8 +1372,22 @@ TTL               refreshBefore = min(max(ttlMs, minMs), maxMs) 뒤. 생략 = de
 제외              DNS rebinding 고정 연결 (T6) · 재시도 worker (T7) · 영속 저장 (T4) · poll · push · gap · terminated · list_changed
 ```
 
-미결: ChatGPT 인증 방식 (정적 bearer 가능 여부 · OAuth 필요 여부, T1-C 실측) · ChatGPT 가 인증 없는 연결에서도 events/subscribe 를 부르는지 ·
-이벤트 기반 작업이 Work · dots 에서 실제로 동작하는지 · ChatGPT 의 refresh 주기 · secret 교체 여부 (T1-C 관찰)
+ChatGPT 실측 (T1-C, 2026-12-09. Work · dots, 커넥터 No authentication + 단일 실험 주체):
+
+```text
+인증 선택지        OAuth · No authentication · OAuth or no authentication. 정적 bearer 없음 → 주체별 구독 = OAuth 필요
+발견              연결 시 server/discover → tools/list → events/list. 요청 헤더 MCP-Protocol-Version 2026-07-28 · Mcp-Method · Mcp-Name
+프로필            OpenAI (clientCapabilities 에 io.modelcontextprotocol/events 없음). callback 호스트 = connectors.api.openai.com
+구독 = Task       "<이벤트> 이면 알려줘" → ChatGPT Task (트리거 = 커넥터, 이벤트 = 이름, arguments 는 UI 에 숨김). 결과 = 원래 대화에 붙는다
+                  Work · dots 각각 별개 구독 (callback url 다름) → 이벤트 1건 = 구독마다 1회
+구독 요청          delivery { mode, url, secret } · ttlMs 생략 (서버 기본). secret = 50자 (whsec_ + 32바이트)
+검증 · 전달        challenge 통과 · Standard Webhooks 서명 · envelope 수용. 서버 arguments 필터로 불일치 이벤트 미전달
+갱신              refreshBefore 약 40초 전 (TTL 3분 기준 약 78%) 같은 키로 events/subscribe 재호출 (백그라운드). 중복 전달 없음
+수명주기          Task 일시 중지 · 삭제 → 즉시 events/unsubscribe. 재개 → 즉시 events/subscribe. 삭제 뒤 갱신 없음
+실패 처리          subscribe 오류 → 같은 url 로 events/unsubscribe (정리) 후 재시도 1회, 사용자에게 "등록 서비스 오류"
+```
+
+미결: secret 교체 여부 (갱신 요청 secret 이 바뀌는지, 기록은 길이만) · OAuth 연결 시 주체별 구독 · 전달 실패 (4xx · 5xx · timeout) 시 ChatGPT 동작
 
 ## 12. 상태 · MCP 확장 기능
 
