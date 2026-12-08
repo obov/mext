@@ -1310,7 +1310,7 @@ url           https. http = 루프백 (localhost · 127.0.0.1 · [::1]) 만. 그
 MCP 클라이언트 (ChatGPT 등) 가 도메인 이벤트를 발견 (`events/list`) · 구독 (`events/subscribe`) 하고 webhook 으로 받는다. 정의 · 발행은 §11.2 와
 하나이고, 어느 이벤트를 MCP 로 내보낼지 · 누가 구독 · 수신하는지 · 무엇을 밖으로 보내는지만 이 절이 정한다.
 결정 근거 = Linear 문서 "MCP Events 이벤트 아키텍처 · Storage 계약 기술 검토 (v2.1)" (소유자 승인 2026-12-09, MYA-55 · MYA-56).
-T1 실험 (`config.experimental.mcpEvents`) 은 이 절로 대체한다 (실험 설정 제거). 미구현: 이 절 전부 (plan 커밋 참조).
+T1 실험 (`config.experimental.mcpEvents`) 은 이 절로 대체했다 (실험 설정 제거). 미구현: 전달 worker · 요청 밖 발행 · DNS 고정 연결 (plan 커밋 참조).
 
 정의 (`defineEvent`, 경로 중립)
 

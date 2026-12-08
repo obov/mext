@@ -371,10 +371,11 @@ mext inspect ui             오른쪽 Settings 탭 = 상세 화면 모의 (컨�
 ```
 
 
-### L7 MCP Events 실험 (webhook, specs/mext.md §11.2 'MCP Events 실험')
+### L7 MCP Events (webhook, specs/mext.md §11.3)
 
-`todos.add` 가 성공하면 `todo.created` (`{ id, text }`) 를 낸다. `TODO_EVENTS=1` 이면 MCP 클라이언트가 `events/list` 로 발견하고
-`events/subscribe` 로 webhook 을 등록한다. 공개 API 아님 (`experimental.mcpEvents`). 저장 = 메모리 (서버 재시작 = 구독 사라짐, 클라이언트 재구독으로 복구).
+`todos.add` 가 성공하면 `todo.created` (`events.ts` 의 defineEvent, 밖으로는 `{ id, text }`) 를 낸다. `TODO_EVENTS=1` 이면 MCP 클라이언트가
+`events/list` 로 발견하고 `events/subscribe` 로 webhook 을 등록한다 (`mext.config.ts` 의 `events.mcp`). 저장 = 메모리 (store 미설정: 서버 재시작 =
+구독 · 미전달 이벤트 사라짐, 클라이언트 재구독으로 구독만 복구).
 
 ```text
 켜기                TODO_EVENTS=1 · TODO_EVENT_CALLBACK_HOSTS=<callback 호스트,…> (필수. 사람이 확인한 호스트만)

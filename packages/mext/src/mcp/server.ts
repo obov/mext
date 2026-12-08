@@ -36,7 +36,7 @@ import { installSubscriptions, resourceUpdatedFn } from "./subscriptions.ts"
 import type { MextState } from "../state.ts"
 import { assertReadArguments, createSettingsRuntime, settingsReadResult, settingsToolProblems, settingsTools, type SettingsRuntime } from "../settings.ts"
 import type { Icon } from "../icons.ts"
-import { createEventsWire, type McpEventsExperiment } from "./events-wire.ts"
+import { createMcpEvents, type McpEvents, type McpEventsRuntime } from "./events.ts"
 import { createTaskRuntime, declaresTasks, hasTaskCommands, installTaskHandlers, type TaskRuntime, type TaskTiming } from "./tasks.ts"
 
 type ServerCapabilities = NonNullable<NonNullable<ConstructorParameters<typeof McpServer>[1]>["capabilities"]>
@@ -113,24 +113,26 @@ export interface McpCoreOptions {
    * waitUntil = 요청이 waitUntil 을 넘긴 경우만 task (handler.js, §10). 없으면 확장 미선언 · 동기 실행
    */
   taskExecution?: "process" | "waitUntil"
-  /** MCP Events 실험 (config.experimental.mcpEvents, specs/mext.md §11.2). 없음 = events/* 미등록 · 미광고 */
-  experimentalEvents?: McpEventsExperiment
+  /** MCP Events 시험 주입 (공개 아님): callback fetch · 이름 해석 · 시계. 노출 여부 = events.mcp (§11.3) */
+  eventsRuntime?: McpEventsRuntime
 }
 
 /** createMcpServerFactory 결과. close = 실행 중 task 취소 · cancelled 기록 (상한 5초, §12.6) */
-export type MextServerFactory = McpServerFactory & { close(): Promise<void>; /** MCP Events 실험: 진행 중인 전달 대기 (시험용) */ eventsIdle?: () => Promise<void> }
+export type MextServerFactory = McpServerFactory & { close(): Promise<void> }
 
 /**
  * Registry → MCP 서버 factory (SDK McpServerFactory). 요청 (HTTP) · 연결 (stdio) 마다 새 McpServer.
  * HTTP 의 createMcpHandler 와 stdio 의 serveStdio 가 같은 factory 를 쓴다.
  */
 export function createMcpServerFactory(options: McpCoreOptions): MextServerFactory {
-  // MCP Events 실험: 성공한 호출의 이벤트를 구독 전달에도 넘긴다 (기존 sink 는 그대로)
-  const wire = options.experimentalEvents ? createEventsWire(options.experimentalEvents, options.registry) : undefined
-  return createFactory(wire ? { ...options, events: wire.events(options.events) } : options, wire)
+  // MCP Events (§11.3): events.mcp 가 있을 때만 events/* 등록 · 광고. 이벤트 수집 = invoke 의 저장 경로 (같은 store)
+  const mcpEvents = options.events?.mcp
+    ? createMcpEvents(options.events, options.registry, { ...(options.state ? { state: options.state } : {}), ...(options.eventsRuntime ? { runtime: options.eventsRuntime } : {}) })
+    : undefined
+  return createFactory(options, mcpEvents)
 }
 
-function createFactory(options: McpCoreOptions, wire: ReturnType<typeof createEventsWire> | undefined): MextServerFactory {
+function createFactory(options: McpCoreOptions, mcpEvents: McpEvents | undefined): MextServerFactory {
   const exposure = options.tools ?? "execute"
   const transport = options.transport ?? "local"
   /**
@@ -235,7 +237,7 @@ function createFactory(options: McpCoreOptions, wire: ReturnType<typeof createEv
       ...(options.onerror ? { onerror: options.onerror } : {}),
     })
     if (viewTasks) installTaskHandlers(server, viewTasks, principal, taskCreation !== undefined)
-    wire?.install(server, principal)
+    mcpEvents?.install(server, principal)
     // MCP Apps (specs/apps.md §7): 이 호출자에게 보이는 ui 명령어가 있을 때만 확장 선언 · 미지원 클라이언트의 목록 처리
     const appsTools = tools.some((t) => t._meta?.ui !== undefined)
     if (appsTools) server.server.registerCapabilities({ extensions: { [UI_EXTENSION]: {} } })
@@ -264,7 +266,7 @@ function createFactory(options: McpCoreOptions, wire: ReturnType<typeof createEv
     if (appsTools || tools.some((t) => t.featureMeta?.some((e) => e.requires !== undefined))) filterToolList(server, tools, appsTools)
     return server
   }
-  return Object.assign(factory, { close: async () => tasks?.close(), ...(wire ? { eventsIdle: () => wire.idle() } : {}) })
+  return Object.assign(factory, { close: async () => tasks?.close() })
 }
 
 /**

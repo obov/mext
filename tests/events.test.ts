@@ -424,7 +424,8 @@ describe("이벤트 (mext.config.ts · mext run · 빌드)", () => {
     try {
       const cases: [string, RegExp][] = [
         ["true", /events must be an object/],
-        ["{}", /events\.sink must be a function/],
+        ["{}", /events needs sink or mcp/],
+        ["{ sink: 1 }", /events\.sink must be a function/],
         ["{ sink: () => {}, retry: 3 }", /unknown events key: retry/],
         ["{ sink: () => {}, onerror: 1 }", /events\.onerror must be a function/],
       ]
