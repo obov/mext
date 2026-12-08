@@ -61,7 +61,7 @@ interface OtelTracer {
   startActiveSpan<T>(name: string, options: { attributes: Record<string, string> }, context: unknown, fn: (span: OtelSpan) => T): T
 }
 
-interface OtelSpan {
+export interface OtelSpan {
   /** 없는 구현 (테스트 대역) 도 허용 */
   spanContext?(): { traceId?: unknown; spanId?: unknown } | undefined
   setAttribute(key: string, value: string): unknown

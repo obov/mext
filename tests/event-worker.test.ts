@@ -446,3 +446,80 @@ function fakeOf(sent: Sent[]): Callback {
   }
 }
 
+describe("worker: 관측 (OTel span, MYA-96)", () => {
+  interface Recorded {
+    name: string
+    attributes: Record<string, string>
+    status?: number
+  }
+
+  function fakeOtel(spans: Recorded[]) {
+    return {
+      trace: {
+        getTracer: () => ({
+          startActiveSpan: (name: string, options: { attributes: Record<string, string> }, _ctx: unknown, fn: (span: unknown) => unknown) => {
+            const record: Recorded = { name, attributes: { ...options.attributes } }
+            spans.push(record)
+            return fn({
+              setAttribute: (k: string, v: string) => void (record.attributes[k] = v),
+              setStatus: (s: { code: number }) => void (record.status = s.code),
+              recordException: () => {},
+              end: () => {},
+            })
+          },
+        }),
+      },
+      context: { active: () => ({}) },
+      propagation: { extract: (c: unknown) => c },
+      SpanStatusCode: { ERROR: 2 },
+    } as never
+  }
+
+  const deliverySpan = (spans: Recorded[], sub: string) =>
+    spans.filter((s) => s.name === "mext.event.delivery" && s.attributes["mext.subscription.id"] === sub).at(-1)?.attributes ?? {}
+
+  test("필터 불일치 = fan-out span 의 filtered 수", async () => {
+    const spans: Recorded[] = []
+    const { worker, subscribe, emit } = setup()
+    await subscribe(ALICE)
+    await subscribe(ALICE, { args: { keyword: "bread" } })
+    await emit("alice")
+    await worker({ otel: fakeOtel(spans) }).tick()
+    const fanout = spans.find((s) => s.name === "mext.event.fanout")!.attributes
+    assert.deepEqual([fanout["mext.fanout.candidates"], fanout["mext.fanout.targets"], fanout["mext.fanout.filtered"]], ["2", "1", "1"])
+  })
+
+  test("수신권 차단 · 해제 · 전송 실패 (상태 코드 · 시도 횟수) · 수신 (2xx) · 재시도 소진 = 서로 다른 판정 값. payload · secret 없음", async () => {
+    const spans: Recorded[] = []
+    const { clock, store, state, worker, subscribe, emit } = setup({ retry: { maxAttempts: 2 } })
+    const w = worker({ otel: fakeOtel(spans) })
+    const ok = await subscribe(ALICE)
+    const denied = await subscribe(BOB)
+    const gone = await subscribe(ALICE)
+    const id = await emit("alice", "milk-secret")
+    // fan-out 을 직접 해 두고 해제한다 (fan-out 뒤 해제된 구독의 판정)
+    await store.fanout(id, [ok.id, denied.id, gone.id], clock.now)
+    await store.removeSubscription(gone.id)
+    state.statuses = [503]
+    await w.tick()
+    assert.equal(deliverySpan(spans, denied.id)["mext.delivery.reason"], "denied")
+    assert.equal(deliverySpan(spans, gone.id)["mext.delivery.reason"], "unsubscribed")
+    const failed = deliverySpan(spans, ok.id)
+    assert.deepEqual([failed["mext.delivery.outcome"], failed["http.response.status_code"], failed["mext.delivery.attempt"]], ["pending", "503", "1"])
+    clock.now += 60_000
+    await w.tick()
+    const delivered = deliverySpan(spans, ok.id)
+    assert.deepEqual([delivered["mext.delivery.outcome"], delivered["http.response.status_code"], delivered["mext.delivery.attempt"]], ["delivered", "204", "2"])
+    // 재시도 소진: 503 두 번 → failed(exhausted), span status ERROR
+    const second = await emit("alice", "milk-secret")
+    await store.fanout(second, [ok.id], clock.now)
+    state.statuses = [503, 503]
+    await w.tick()
+    clock.now += 60_000
+    await w.tick()
+    const exhausted = spans.filter((s) => s.name === "mext.event.delivery" && s.attributes["mext.event.id"] === second).at(-1)!
+    assert.deepEqual([exhausted.attributes["mext.delivery.outcome"], exhausted.attributes["mext.delivery.reason"]], ["failed", "exhausted"])
+    assert.equal(exhausted.status, 2)
+    assert.doesNotMatch(JSON.stringify(spans), /milk-secret|whsec_/)
+  })
+})

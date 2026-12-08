@@ -127,7 +127,11 @@ export type MextServerFactory = McpServerFactory & { close(): Promise<void> }
 export function createMcpServerFactory(options: McpCoreOptions): MextServerFactory {
   // MCP Events (§11.3): events.mcp 가 있을 때만 events/* 등록 · 광고. 이벤트 수집 = invoke 의 저장 경로 (같은 store)
   const mcpEvents = options.events?.mcp
-    ? createMcpEvents(options.events, options.registry, { ...(options.state ? { state: options.state } : {}), ...(options.eventsRuntime ? { runtime: options.eventsRuntime } : {}) })
+    ? createMcpEvents(options.events, options.registry, {
+        ...(options.state ? { state: options.state } : {}),
+        ...(options.eventsRuntime ? { runtime: options.eventsRuntime } : {}),
+        ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
+      })
     : undefined
   return createFactory(options, mcpEvents)
 }

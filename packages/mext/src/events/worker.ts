@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto"
 import { RETRY_DEFAULTS } from "../events.ts"
 import { CALLBACK_TIMEOUT_MS, MAX_BODY_BYTES, parseSecret, type Callback } from "./callback.ts"
 import type { EventDef } from "./define.ts"
+import type { OtelApi, OtelSpan as Span } from "../instrumentation.ts"
 import type { Principal } from "../principal.ts"
 import type { EventStore, Lease, Outcome, StoredEvent, StoredSubscription } from "./store.ts"
 
@@ -40,7 +41,12 @@ export interface WorkerOptions {
   random?: () => number
   /** 오류 보고 (payload · secret 없음) */
   report: (message: string, cause?: unknown) => void
+  /** 관측 (§11.3 '관측'): fan-out · 전달 시도마다 span. payload · secret · 서명 없음 */
+  otel?: OtelApi
 }
+
+/** span 이름 · tracer (instrumentation.ts 와 같은 tracer 이름) */
+const TRACER = "@obov/mext"
 
 export interface DeliveryWorker {
   /** 한 번: fan-out · claim · 처리. 처리 중 다시 부르면 그 회차가 끝날 때까지 기다린다 */
@@ -75,16 +81,36 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
 
   async function fanoutPending(): Promise<void> {
     for (const event of await store.pendingFanouts(BATCH)) {
-      const def = defs.get(event.name)
-      const targets: string[] = []
-      if (def) {
-        // 대상 = createdAt ≤ E.at < expiresAt (store) ∧ match. match 판정 실패 = 대상 아님 (fail-closed)
-        for (const sub of await store.findSubscriptions(event.name, event.at)) {
-          if (await matches(def, sub, event)) targets.push(sub.id)
+      await observe("mext.event.fanout", { "mext.event.id": event.id, "mext.event.name": event.name }, async (span) => {
+        const def = defs.get(event.name)
+        const targets: string[] = []
+        let candidates = 0
+        if (def) {
+          // 대상 = createdAt ≤ E.at < expiresAt (store) ∧ match. match 판정 실패 = 대상 아님 (fail-closed)
+          const subs = await store.findSubscriptions(event.name, event.at)
+          candidates = subs.length
+          for (const sub of subs) if (await matches(def, sub, event)) targets.push(sub.id)
         }
-      }
-      await store.fanout(event.id, targets, now())
+        await store.fanout(event.id, targets, now())
+        // 필터 불일치 = candidates − targets
+        span?.setAttribute("mext.fanout.candidates", String(candidates))
+        span?.setAttribute("mext.fanout.targets", String(targets.length))
+        span?.setAttribute("mext.fanout.filtered", String(candidates - targets.length))
+      })
     }
+  }
+
+  /** span 하나 (otel 없음 = fn 만) */
+  async function observe<T>(name: string, attributes: Record<string, string>, fn: (span?: Span) => Promise<T>): Promise<T> {
+    const otel = options.otel
+    if (!otel) return fn()
+    return otel.trace.getTracer(TRACER).startActiveSpan(name, { attributes }, otel.context.active(), async (span) => {
+      try {
+        return await fn(span)
+      } finally {
+        span.end()
+      }
+    })
   }
 
   async function matches(def: EventDef<string, any, any, any>, sub: StoredSubscription, event: StoredEvent): Promise<boolean> {
@@ -99,13 +125,30 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
   }
 
   async function process(lease: Lease): Promise<void> {
-    const outcome = await attempt(lease)
-    const settled = await store.settle(lease.token, outcome, now())
-    // false = lease 를 잃었다 (늦은 worker). 상태는 현재 lease 보유자의 것
-    if (!settled) report(`delivery ${lease.delivery.id} lost its lease before settle (${outcome.state})`)
+    const delivery = lease.delivery
+    const attributes = {
+      "mext.event.id": delivery.eventId,
+      "mext.subscription.id": delivery.subscriptionId,
+      "mext.delivery.id": delivery.id,
+      "mext.delivery.attempt": String(delivery.attempts),
+    }
+    await observe("mext.event.delivery", attributes, async (span) => {
+      const seen: { status?: number } = {}
+      const outcome = await attempt(lease, seen)
+      const settled = await store.settle(lease.token, outcome, now())
+      // 판정 값 = outcome (delivered · pending · failed · cancelled) + reason. 재시도 예약 = pending + mext.delivery.error
+      span?.setAttribute("mext.delivery.outcome", outcome.state)
+      if ("reason" in outcome) span?.setAttribute("mext.delivery.reason", outcome.reason)
+      if ("error" in outcome && outcome.error !== undefined) span?.setAttribute("mext.delivery.error", outcome.error)
+      if (seen.status !== undefined) span?.setAttribute("http.response.status_code", String(seen.status))
+      span?.setAttribute("mext.delivery.settled", String(settled))
+      if (outcome.state === "failed" && options.otel) span?.setStatus({ code: options.otel.SpanStatusCode.ERROR, message: outcome.reason })
+      // false = lease 를 잃었다 (늦은 worker). 상태는 현재 lease 보유자의 것
+      if (!settled) report(`delivery ${delivery.id} lost its lease before settle (${outcome.state})`)
+    })
   }
 
-  async function attempt(lease: Lease): Promise<Outcome> {
+  async function attempt(lease: Lease, seen: { status?: number }): Promise<Outcome> {
     const delivery = lease.delivery
     const event = await store.getEvent(delivery.eventId)
     if (event === undefined) return { state: "cancelled", reason: "expired" }
@@ -167,6 +210,7 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
     // webhook-id: OpenAI = eventId, SEP = 메시지별 (eventId 에서 만들지 않는다: 구독 secret 의 HMAC, 재시도에 같은 값)
     const webhookId = target.profile === "sep" ? `msg_${createHmac("sha256", secret).update(delivery.id).digest("base64url").slice(0, 32)}` : event.id
     const result = await callback.post({ id: sub.id, url: target.url, secret }, webhookId, body, { address: checked.address })
+    seen.status = result.status
     if (result.ok) return { state: "delivered" }
     const described = `${result.reason}${result.status ? ` ${result.status}` : ""}`
     report(`delivery of ${event.name} ${event.id} to ${sub.id} (${new URL(target.url).host}) failed: ${described}`)

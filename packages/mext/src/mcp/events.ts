@@ -10,6 +10,7 @@ import { createDeliveryWorker, type DeliveryWorker } from "../events/worker.ts"
 import type { EventStore } from "../events/store.ts"
 import { hasScope, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
+import type { Instrumentation } from "../instrumentation.ts"
 import type { MextState } from "../state.ts"
 
 /**
@@ -65,7 +66,7 @@ interface Descriptor {
  * 시작 검사 (§11.3 'expose 검사'): 형식은 config 검사가 이미 했다. 여기서는 명령어 events 와의 일치만 본다.
  * 같은 이름을 선언한 명령어의 payload 스키마가 정의와 다름 = TypeError (시작 실패)
  */
-export function createMcpEvents(config: EventsConfig, registry: Registry, options: { state?: MextState; runtime?: McpEventsRuntime } = {}): McpEvents {
+export function createMcpEvents(config: EventsConfig, registry: Registry, options: { state?: MextState; runtime?: McpEventsRuntime; instrumentation?: Instrumentation } = {}): McpEvents {
   const mcp = config.mcp!
   const store = mcpEventStore(config)!
   const descriptors = eventDescriptors(mcp.expose, registry)
@@ -93,6 +94,7 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
     ...(runtime.random ? { random: runtime.random } : {}),
     now,
     report: (message, cause) => report(message, cause),
+    ...(options.instrumentation?.otel ? { otel: options.instrumentation.otel } : {}),
   })
   const unwatch = watchAppends(store, () => worker.notify())
   runtime.worker?.(worker)

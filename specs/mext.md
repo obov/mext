@@ -1428,6 +1428,13 @@ fencing          processing 행의 모든 상태 변경 (delivered · 재시도 
 처리 단위         구독끼리 병렬, 한 구독 안은 claim 순서대로 (410 · 해제 뒤의 다음 시도는 전송 직전 검사에서 멈춘다)
 시간 상한         canReceive · external.data 5초 · callback 이름 해석 5초 · POST 10초. 이름 해석 실패 · 사설 IP = 재시도, allowlist 밖 = failed(rejected)
 webhook-id       어댑터 규칙 (OpenAI = eventId, SEP = 메시지별, 재시도에 같은 값: msg_ + HMAC(구독 secret, Delivery id). eventId 에서 만들지 않는다)
+관측 (OTel)       config.instrumentation 이 있으면 span 2종 (MYA-96). payload · secret · URL 은 싣지 않는다
+                 mext.event.fanout   = mext.event.id · name · mext.fanout.candidates · targets · filtered (match 불일치 · match throw 수)
+                 mext.event.delivery = mext.event.id · mext.subscription.id · mext.delivery.id · attempt (1부터) ·
+                                       mext.delivery.outcome (delivered · pending (재시도 대기) · failed · cancelled) · reason ·
+                                       http.response.status_code (POST 했을 때) · error (고정 원인 요약: timeout 503 등). failed = span status ERROR
+                 판정 구분 = 필터 불일치 (filtered) · 수신권 차단 (cancelled/denied) · 해제 · 만료 (cancelled/unsubscribed · expired) ·
+                 전송 실패 (pending + status · attempt) · 소진 (failed/exhausted) · 수신 (delivered + 2xx). 명령 실패 = 이벤트 저장 없음 (§11.2)
 ```
 
 EventStore 계약 (행위 계약, 특정 DB · ORM 강제 없음)
