@@ -68,6 +68,8 @@ export interface McpStdioOptions {
   audit?: McpCoreOptions["audit"]
   /** 이벤트 (config.events, §11.2) */
   events?: McpCoreOptions["events"]
+  /** MCP Events 실험 (config.experimental.mcpEvents, §11.2) */
+  experimentalEvents?: McpCoreOptions["experimentalEvents"]
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
   approval?: McpCoreOptions["approval"]
   /** stdin EOF 뒤 진행 중 요청 대기 상한 (ms, 테스트). 기본 EOF_DRAIN_TIMEOUT_MS */
@@ -113,6 +115,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.taskTiming ? { taskTiming: options.taskTiming } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
     ...(options.events ? { events: options.events } : {}),
+    ...(options.experimentalEvents ? { experimentalEvents: options.experimentalEvents } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
     transport: "stdio",
   })

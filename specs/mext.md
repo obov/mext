@@ -1301,6 +1301,80 @@ url           https. http = 루프백 (localhost · 127.0.0.1 · [::1]) 만. 그
 재시도        없음 (위 재시도 · 저장)
 ```
 
+MCP Events 실험 (T1, 공개 API 아님)
+
+MCP 클라이언트 (ChatGPT 등) 가 도메인 이벤트를 발견 · 구독하고 webhook 으로 받는 경로를 실증하는 실험이다. 공개 API · 저장 계약 · 이름은 이 실험 결과로
+따로 정한다 (방향: 정의 · 발행 공통, 경로별 공개 범위 · 권한 · 전달 정책 분리, 이벤트별 opt-in, 수신 권한 = 구독자의 데이터 접근 권한).
+실험이 끝나면 정식 구조로 옮기거나 지운다. 미구현: 아래 전부 (plan 커밋 참조).
+
+기준 규격 두 개 (2026-12-08 확인. SEP 저장소 a96103e = 이벤트 title 추가까지)
+
+```text
+항목              OpenAI MCP Events (ChatGPT)                     SEP-3415 (io.modelcontextprotocol/events, Beta)
+광고              capabilities.events = {} (initialize · discover) capabilities.extensions["io.modelcontextprotocol/events"] = { listChanged? }
+프로토콜          2025 initialize (Streamable HTTP) · 2026-07-28    2026-07-28 이상만 (클라이언트 요청별 선언 가능)
+전달 방식         webhook 만                                       poll · push · webhook (이벤트별 부분집합)
+webhook-id        = eventId                                        메시지별 무작위 (eventId 에서 만들면 안 된다, 재시도에 같은 값)
+callback 실패     -32015 CallbackEndpointError                     -32027 CallbackEndpointError
+없는 구독 해제    {} (멱등)                                        -32023 NotFound (data.kind "subscription")
+제어 본문         verification 만 (gap · terminated 미지원)         verification · gap · terminated
+인증              "도구와 같은 인증된 엔드포인트" (방식 미정)       webhook = 인증된 principal 필수 (없으면 -32024 Forbidden)
+공통              events/list (name · title? · description · delivery · inputSchema · payloadSchema · nextCursor)
+                  events/subscribe { name, arguments, delivery { mode "webhook", url, secret }, cursor, ttlMs } →
+                    { id, refreshBefore, cursor, truncated, deliveryStatus? }. id = (principal, url, name, arguments) 결정적,
+                    arguments = canonical JSON 비교, 같은 키 = 갱신 (secret 교체 · TTL 재부여). ttlMs 생략 = 서버 기본, null = 무기한 요청
+                  events/unsubscribe { name, arguments, delivery { mode?, url } } → {}
+                  envelope { eventId, name, timestamp, data, cursor }. 서명 = Standard Webhooks v1 (webhookSink 와 같다) + X-MCP-Subscription-Id
+                  secret = whsec_ + base64 24–64 바이트 (클라이언트가 만든다). 본문 ≤ 256 KiB. 410 · 413 = 재시도 금지
+                  callback = https · 사설 IP 차단 (전달 시점에도) · 리디렉션 금지 · 시작 전 의도 확인 (challenge 응답 { challenge })
+                  replay 없는 이벤트 = cursor null
+```
+
+```text
+SDK               @modelcontextprotocol/server 2.4.0 에 events 없음 → mext 가 events/* 를 직접 등록 (tasks 확장과 같은 방식)
+adapter 경계      규격 차이 = 응답 프로필 하나로 모은다. 프로필 = 요청이 io.modelcontextprotocol/events 를 선언했으면 sep, 아니면 openai.
+                  구독이 만든 프로필을 기억하고 전달 (webhook-id) 에 쓴다. 광고는 두 위치 모두 (capabilities.events · extensions)
+```
+
+실험 구성 (config.experimental.mcpEvents, 선언이 있을 때만 등록 · 광고. 없으면 기존 응답과 같다)
+
+```ts
+experimental: {
+  mcpEvents: {
+    events: {
+      "todo.created": {                                  // 명령어 events 에 선언한 이름만 (payloadSchema = 그 선언). 목록에 없는 이벤트 = 공개 안 함
+        description: "…", title?: "…",
+        arguments?: z.object({ keyword: z.string().optional() }),       // → inputSchema. 구독 인자 검사
+        match?: (args, event) => boolean,                // 구독 인자 필터 (event = MextEvent)
+        canReceive: (event, subscriber) => boolean,      // 수신 권한: 구독자가 이 데이터를 볼 수 있는가 (발행자 비교가 아니다)
+        scopes?: ["…"],                                  // 구독 시 필요한 scopes
+      },
+    },
+    callbackHosts: ["…"],                                // 필수 · 비어 있으면 안 된다. callback 호스트 allowlist (정확히 일치)
+    ttl?: { defaultMs: 3_600_000, minMs: 60_000, maxMs: 86_400_000 },
+  },
+}
+```
+
+```text
+구독              인증 필수: anonymous = Forbidden (-32024). scopes 부족 = Forbidden. 없는 이름 = -32023 (data.kind "event")
+                  arguments = 스키마 불일치 · delivery.mode ≠ webhook · url (https 아님 · 자격 증명 · fragment · allowlist 밖 · 사설 IP) ·
+                  secret 형식 = -32602. 주체별 구독 상한 100 = -32025 (data.limit "subscriptions")
+검증              (principal, url) 마다 처음 1회 verification 본문 POST → 2xx + 같은 challenge (상수 시간 비교) 일 때만 활성. 결과 캐시 = 메모리 ·
+                  TTL 한정. 실패 = CallbackEndpointError (프로필별 코드) data.reason = challenge_failed · timeout · connection_refused · tls_error ·
+                  http_4xx · http_5xx. 응답 본문 · 헤더는 오류에 싣지 않는다
+TTL               refreshBefore = min(max(ttlMs, minMs), maxMs) 뒤. 생략 = defaultMs. null (무기한) = maxMs 로 부여 (무기한 미지원)
+전달              명령어 성공으로 전달되는 MextEvent (§11.2 전달 규칙 그대로) 마다, 이름이 같고 만료 안 됐고 canReceive · match 가 참인 구독에
+                  POST 1회 (응답을 기다리지 않는다). data = payload · eventId = event.id · timestamp = event.at · cursor = null.
+                  전달 시점에 호스트 IP 를 다시 확인한다. 재시도 · 영속 = 없음 (T4 · T7). 256 KiB 초과 = 보내지 않고 보고
+비밀값            secret · Authorization 은 로그 · 오류 · 감사에 싣지 않는다
+범위              MCP 서버 (HTTP · stdio) 를 지난 호출의 이벤트만. 메모리 저장 = 재시작에 사라진다 (클라이언트 재구독으로 복구)
+제외              DNS rebinding 고정 연결 (T6) · 재시도 worker (T7) · 영속 저장 (T4) · poll · push · gap · terminated · list_changed
+```
+
+미결: ChatGPT 인증 방식 (정적 bearer 가능 여부 · OAuth 필요 여부, T1-C 실측) · ChatGPT 가 인증 없는 연결에서도 events/subscribe 를 부르는지 ·
+이벤트 기반 작업이 Work · dots 에서 실제로 동작하는지 · ChatGPT 의 refresh 주기 · secret 교체 여부 (T1-C 관찰)
+
 ## 12. 상태 · MCP 확장 기능
 
 기준: MCP 2026-07-28 의 Active 기능 전부. Deprecated (Roots · Sampling · Logging) 는 제외 (§6).
