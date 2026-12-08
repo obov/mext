@@ -1263,7 +1263,6 @@ interface MextEvent {
   traceId?: string                   // 요청 traceparent 의 traceId
   taskId?: string                    // 분리 실행 (§12.6)
   apiVersion?: string                // HTTP API 요청 경로 버전
-  origin?: "command"                 // 런타임 = 항상 "command" (§11.3 요청 밖 이벤트와 구분)
 }
 ```
 
@@ -1283,7 +1282,8 @@ sink 실패     응답을 바꾸지 않는다. 예외 = onerror (기본 stderr "
 재시도 · 저장 sink = 1회 전달만 (결정). 재시도 · 큐 · 영속 = sink 안에서 도입 프로젝트가 한다. MCP Events 경로의 저장 · 재시도 = §11.3 (EventStore)
               앱 데이터 변경과 이벤트 저장의 원자성 = 보장하지 않는다 (Transactional outbox = 후속, 공개 API 에 트랜잭션 핸들 없음)
 참조 선언     events: [defineEvent 결과, …] (§11.3) = { [def.name]: def.payload } 와 같다. 인라인 선언과 섞지 않는다 (배열 또는 객체)
-origin        MextEvent.origin = "command" (타입은 선택 필드: 기존 코드 호환). 요청 밖 이벤트 (§11.3, origin "server") 는 sink 로 자동 전달하지 않는다
+origin        명령 이벤트 (MextEvent) 에는 origin 필드가 없다 (MextEvent 를 통째로 비교하는 기존 테스트 · 엄격한 수신자 호환).
+              요청 밖 이벤트 (§11.3) 만 origin: "server" 를 갖는다 (판별 = origin 유무). sink 로 자동 전달하지 않는다
 sink          config.events.sink = 선택 (events.mcp 만 쓰는 경우). sink · mcp 둘 다 없으면 = 설정 오류
 구분          감사 (§11.1) = 누가 무엇을 바꿨는지의 기록 (모든 호출, 실패 포함, mext 가 만든 필드)
               resourceUpdated (§12.5) = 구독 중인 MCP 클라이언트에 자원 갱신 알림 (uri 만, MCP 세션 안)
@@ -1486,7 +1486,7 @@ SQLite 참조 구현    tests 전용 (공식 패키지 아님). durable 시나�
 요청 밖 발행 (MYA-63, T8)
 
 ```text
-MextEvent        origin?: "command" 추가 (런타임 = 항상 "command"). 선택 필드라 MextEvent 를 직접 만드는 기존 코드 · 테스트가 깨지지 않는다
+MextEvent        변경 없음 (origin 필드를 더하지 않는다: 런타임 필드 추가 = 이벤트를 통째로 비교하는 기존 테스트 · 엄격한 sink 수신자가 깨진다)
 요청 밖 이벤트    별도 타입 (origin: "server" · source · id · name · payload · at · principal? · traceId?). 기존 sink 로 자동 전달하지 않는다
                  (opt-in 형태 = T8 에서). principal = 발행 기록일 뿐 수신 권한과 무관
 publish          publish(def, payload, { source, principal?, id? }) → { id, status: "appended" | "duplicate" }. 저장 실패 · conflict = reject.
