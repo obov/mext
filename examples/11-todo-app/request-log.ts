@@ -31,6 +31,16 @@ export function shape(value: unknown): unknown {
   return typeof value
 }
 
+/** URL 의 호스트만 (스킴 · 경로 · 질의 제외). URL 이 아니면 모양 */
+function callbackHost(url: unknown): unknown {
+  if (typeof url !== "string") return shape(url)
+  try {
+    return new URL(url).host
+  } catch {
+    return shape(url)
+  }
+}
+
 /** JSON-RPC 요청 본문 → 기록 필드 (값은 위 규칙대로 가린다) */
 export function describeRequest(body: unknown): Json {
   if (!isObject(body)) return { body: shape(body) }
@@ -63,6 +73,14 @@ export function describeRequest(body: unknown): Json {
     if (params.inputResponses !== undefined) record.inputResponses = shape(params.inputResponses)
   }
   if (body.method === "resources/read") record.uri = params.uri
+  // MCP Events 실험 (README L7): 이벤트 이름 · 인자 키 · callback 호스트만. secret · 경로 · 질의는 남기지 않는다
+  if (body.method === "events/subscribe" || body.method === "events/unsubscribe") {
+    record.event = params.name
+    record.argumentKeys = isObject(params.arguments) ? Object.keys(params.arguments).sort() : []
+    const delivery = isObject(params.delivery) ? params.delivery : {}
+    record.delivery = { mode: delivery.mode, callbackHost: callbackHost(delivery.url), secret: shape(delivery.secret), keys: Object.keys(delivery).sort() }
+    if (params.ttlMs !== undefined) record.ttlMs = params.ttlMs
+  }
   return record
 }
 

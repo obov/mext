@@ -383,6 +383,10 @@ mext inspect ui             오른쪽 Settings 탭 = 상세 화면 모의 (컨�
 인증                webhook 구독 = 인증 필요. 토큰 없음 (anonymous) = -32024. TODO_DEMO_ANON=1 이면 토큰 없는 요청도 host 주체
 callback            https · allowlist 호스트 · 공인 IP (구독 · 전달 때마다 확인) · 리디렉션 금지 · 처음 1회 challenge 응답 필요
 전달                성공한 todos.add 1건 = 구독마다 POST 1회 (재시도 없음). 실패 = stderr "mext: mcp events: …" (secret 없음)
+기록                요청 기록 프록시 (L4) = events/subscribe · unsubscribe 의 event · argumentKeys · delivery.callbackHost · ttlMs.
+                    secret 은 모양 (string(n)) 만, callback 경로 · 질의 · 인자 값은 남기지 않는다
+처음 호스트 찾기    callback 호스트를 모르면 TODO_EVENT_CALLBACK_HOSTS=pending.invalid 로 띄운다. 첫 구독은 -32602 (allowlist 밖) 로
+                    거절되고 requests.ndjson 에 callbackHost 가 남는다. 사람이 그 호스트를 확인한 뒤 넣고 다시 띄운다 (구독은 재시도)
 ```
 
 ```bash

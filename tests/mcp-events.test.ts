@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { CommandError, createRegistry, defineCommand, loadConfig, loadRegistry, memoryState, unauthenticated, type McpHttpOptions, type MextEvent, type Principal } from "@obov/mext"
 import { DEMO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
 import { todoEvents } from "../examples/11-todo-app/events.ts"
+import { describeRequest } from "../examples/11-todo-app/request-log.ts"
 import { canonicalJson, isPublicAddress, type McpEventsExperiment } from "../packages/mext/src/mcp/events-wire.ts"
 import { errorOf, exec, legacyRpc, readRpc, rpc, withHttp, CLIENT_CAPABILITIES_KEY } from "./support/boundary.ts"
 
@@ -476,5 +477,30 @@ describe("MCP Events 실험: 도우미", () => {
     for (const a of ["127.0.0.1", "10.0.0.1", "172.16.5.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "::ffff:10.0.0.1", "2001:db8::1"]) {
       assert.equal(isPublicAddress(a), false, a)
     }
+  })
+
+  test("요청 기록 프록시 (README L7 실측): 구독 = 이벤트 이름 · 인자 키 · callback 호스트만. secret · 경로 · 인자 값 없음", () => {
+    const secret = "whsec_" + randomBytes(32).toString("base64")
+    const record = describeRequest({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "events/subscribe",
+      params: { name: "todo.created", arguments: { keyword: "Milk" }, delivery: { mode: "webhook", url: "https://hooks.example.com/cb/abc?token=x", secret }, ttlMs: 60000 },
+    })
+    assert.deepEqual(record, {
+      rpc: "events/subscribe",
+      id: 7,
+      event: "todo.created",
+      argumentKeys: ["keyword"],
+      delivery: { mode: "webhook", callbackHost: "hooks.example.com", secret: `string(${secret.length})`, keys: ["mode", "secret", "url"] },
+      ttlMs: 60000,
+    })
+    assert.doesNotMatch(JSON.stringify(record), /whsec_|Milk|token=x|\/cb\//)
+    assert.deepEqual(describeRequest({ method: "events/unsubscribe", params: { name: "todo.created", delivery: { url: "not a url" } } }).delivery, {
+      mode: undefined,
+      callbackHost: "string(9)",
+      secret: "undefined",
+      keys: ["url"],
+    })
   })
 })
