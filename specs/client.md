@@ -316,10 +316,11 @@ OAuth 메타데이터  프록시 · TLS 뒤에서는 oauth.resource 를 공개 U
                  → 자원 갱신 알림에 값을 덧붙이는 방식만 SDK 변경 없이 가능. 별도 알림 메서드 (notifications/<custom>) 는 SDK listen router 밖
 후보 2 (HTTP)    HTTP API (http.md) 채택 뒤 GET {basePath}/<ver>/events?topic=… = SSE. http.md §4.5 와 같은 형식:
                  event: <topic> · data: <JSON> · 15초 keepalive 주석 · X-Accel-Buffering: no · 연결 종료 = 구독 종료
-                 정의 = events/<topic>.ts (defineEvent { schema, scopes }) → 타입 생성 (Events 표) · 발행 = ctx.emit(topic, value) → bus 채널
+                 정의 · 발행 = mext.md §11.3 의 defineEvent · ctx.emit 그대로 (이 후보의 별도 defineEvent { schema, scopes } 안은 대체됨, 2026-12-09).
+                 client push 는 events 설정의 경로 하나로 opt-in (events.mcp 와 같은 자리). 권한 = §11.3 canReceive · external
 권장             필요가 생기면 후보 1 (MCP · HTTP 모드 공통 client API, 기존 구독 경로 재사용). 후보 2 는 http.md 채택 뒤 같은 정의로 HTTP 표면만 추가
 미결:            Q1 값 전달 필요 여부 (지금 방법 = 읽기 1회 더) · Q2 전달 보장 (지금 = 최대 1회, 끊긴 동안 유실. Last-Event-ID 재전송 여부)
-                 Q3 권한 단위 (topic scopes 로 충분한지, 레코드별 필터 필요한지) · Q4 이벤트 정의 위치 (resources/ 재사용 · events/ 신설)
+                 Q3 · Q4 = 해소 (mext.md §11.3: 권한 = scopes + 레코드별 canReceive, 정의 = defineEvent 객체 import)
 ```
 
 pipint 검토에서 나온 보완 (G6 ~ G8). 설계만, 구현 보류 (별도 지시 전까지).
