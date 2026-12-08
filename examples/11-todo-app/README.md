@@ -385,6 +385,8 @@ callback            https · allowlist 호스트 · 공인 IP (구독 · 전달 
 전달                성공한 todos.add 1건 = 구독마다 POST 1회 (재시도 없음). 실패 = stderr "mext: mcp events: …" (secret 없음)
 기록                요청 기록 프록시 (L4) = events/subscribe · unsubscribe 의 event · argumentKeys · delivery.callbackHost · ttlMs.
                     secret 은 모양 (string(n)) 만, callback 경로 · 질의 · 인자 값은 남기지 않는다
+구독 유지시간      TODO_EVENT_TTL_MS=<ms> (선택, 최소 60000) = 기본 · 최대 유지시간. 갱신 실측용 (짧게 두고 재구독 여부를 본다).
+                    없음 = 기본 1h · 최대 24h. 갱신 = 같은 키 (주체 · url · 이름 · 인자) 로 events/subscribe 재호출
 처음 호스트 찾기    callback 호스트를 모르면 TODO_EVENT_CALLBACK_HOSTS=pending.invalid 로 띄운다. 첫 구독은 -32602 (allowlist 밖) 로
                     거절되고 requests.ndjson 에 callbackHost 가 남는다. 사람이 그 호스트를 확인한 뒤 넣고 다시 띄운다 (구독은 재시도)
 ```

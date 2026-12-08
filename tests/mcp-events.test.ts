@@ -439,6 +439,12 @@ describe("MCP Events 실험: examples/11-todo-app (todoEvents)", () => {
     const mcpEvents = todoEvents({ TODO_EVENTS: "1", TODO_EVENT_CALLBACK_HOSTS: ` ${HOOKS} ,` })
     assert.ok(mcpEvents)
     assert.deepEqual(mcpEvents.callbackHosts, [HOOKS])
+    assert.equal(mcpEvents.ttl, undefined)
+    // 갱신 실측용 TODO_EVENT_TTL_MS = 기본 · 최대. 60000 미만 · 정수 아님 = 기동 오류
+    assert.deepEqual(todoEvents({ TODO_EVENTS: "1", TODO_EVENT_CALLBACK_HOSTS: HOOKS, TODO_EVENT_TTL_MS: "180000" })?.ttl, { defaultMs: 180_000, maxMs: 180_000 })
+    for (const bad of ["59999", "1.5", "abc", ""]) {
+      assert.throws(() => todoEvents({ TODO_EVENTS: "1", TODO_EVENT_CALLBACK_HOSTS: HOOKS, TODO_EVENT_TTL_MS: bad }), /TODO_EVENT_TTL_MS/, bad)
+    }
     const host = fakeHost()
     const registry = await loadRegistry(join(dir, "commands"))
     const app = config.app!
