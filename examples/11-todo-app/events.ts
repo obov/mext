@@ -10,6 +10,8 @@ type McpEventsExperiment = NonNullable<NonNullable<MextConfig["experimental"]>["
  */
 export function todoEvents(env: Record<string, string | undefined>): McpEventsExperiment | undefined {
   if (env.TODO_EVENTS !== "1") return undefined
+  const ttl = env.TODO_EVENT_TTL_MS === undefined ? undefined : Number(env.TODO_EVENT_TTL_MS)
+  if (ttl !== undefined && !(Number.isInteger(ttl) && ttl >= 60_000)) throw new TypeError("TODO_EVENT_TTL_MS must be an integer >= 60000")
   return {
     events: {
       "todo.created": {
@@ -22,5 +24,7 @@ export function todoEvents(env: Record<string, string | undefined>): McpEventsEx
       },
     },
     callbackHosts: (env.TODO_EVENT_CALLBACK_HOSTS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    // 갱신 실측용: TODO_EVENT_TTL_MS = 기본 · 최대 구독 유지시간 (ms, 최소 60000). 없음 = 서버 기본 (1h · 최대 24h)
+    ...(ttl !== undefined ? { ttl: { defaultMs: ttl, maxMs: ttl } } : {}),
   }
 }
