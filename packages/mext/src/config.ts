@@ -4,6 +4,7 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { auditConfigProblem, type AuditConfig } from "./audit.ts"
 import { eventsConfigProblem, type EventsConfig } from "./events.ts"
+import { experimentProblem, type McpEventsExperiment } from "./mcp/events-wire.ts"
 import { feedbackCommandId, feedbackConfigProblem, feedbackHint, feedbackSettings, type FeedbackConfig } from "./feedback.ts"
 import type { CliErrorFormatter } from "./cli/output.ts"
 import { featureCatalog } from "./catalog.ts"
@@ -102,6 +103,11 @@ export interface MextConfig {
    * webhookSink({ url, secret }) = Standard Webhooks 서명 POST. 재시도 · 영속은 sink 안에서 도입 프로젝트가 한다
    */
   events?: EventsConfig
+  /**
+   * 실험 기능. 공개 API 아님: 이름 · 모양이 예고 없이 바뀌거나 사라진다.
+   * mcpEvents = MCP Events 실험 (specs/mext.md §11.2 'MCP Events 실험', webhook 만 · 메모리 저장)
+   */
+  experimental?: { mcpEvents?: McpEventsExperiment }
   /**
    * 에이전트 개선 요청 (specs/feedback.md). 있으면 내장 명령어 <namespace>.send (기본 feedback.send) 를 만든다.
    * sink = 보고 1건 전달 (메일 · issue · DB · 전화 …). 없으면 기능 없음 (지금과 같은 동작)
@@ -224,7 +230,7 @@ export interface CliConfig {
 
 export const CONFIG_FILE = "mext.config.ts"
 
-const CONFIG_KEYS: readonly string[] = ["version", "commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "events", "feedback", "approval", "types", "api", "meta", "plugin", "features", "skills"]
+const CONFIG_KEYS: readonly string[] = ["version", "commandsDir", "app", "onStart", "onClose", "auth", "tools", "server", "oauth", "localPrincipal", "cli", "mcp", "secret", "state", "resourcesDir", "routesDir", "routes", "promptsDir", "audit", "events", "experimental", "feedback", "approval", "types", "api", "meta", "plugin", "features", "skills"]
 
 /** secret 최소 길이 (바이트, HMAC-SHA256 키) */
 export const SECRET_MIN_BYTES = 32
@@ -336,6 +342,7 @@ export function mcpDeclarations(
   state?: MextState
   audit?: AuditConfig
   events?: EventsConfig
+  experimentalEvents?: McpEventsExperiment
   approval?: ApprovalConfig
 } {
   const mcp = config.mcp
@@ -352,6 +359,7 @@ export function mcpDeclarations(
     ...(config.state !== undefined ? { state: config.state } : {}),
     ...(config.audit !== undefined ? { audit: config.audit } : {}),
     ...(config.events !== undefined ? { events: config.events } : {}),
+    ...(config.experimental?.mcpEvents !== undefined ? { experimentalEvents: config.experimental.mcpEvents } : {}),
     ...(config.approval !== undefined ? { approval: config.approval } : {}),
   }
 }
@@ -565,6 +573,10 @@ function validateConfig(value: unknown): MextConfig {
   }
   if (c.events !== undefined) {
     const problem = eventsConfigProblem(c.events)
+    if (problem !== undefined) fail(problem)
+  }
+  if (c.experimental !== undefined) {
+    const problem = experimentProblem(c.experimental)
     if (problem !== undefined) fail(problem)
   }
   if (c.feedback !== undefined) {

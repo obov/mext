@@ -115,6 +115,8 @@ export interface McpHttpOptions {
   audit?: McpCoreOptions["audit"]
   /** 이벤트 (config.events, §11.2) */
   events?: McpCoreOptions["events"]
+  /** MCP Events 실험 (config.experimental.mcpEvents, §11.2) */
+  experimentalEvents?: McpCoreOptions["experimentalEvents"]
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
   approval?: McpCoreOptions["approval"]
   /**
@@ -207,6 +209,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     ...(options.taskExecution ? { taskExecution: options.taskExecution } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
     ...(options.events ? { events: options.events } : {}),
+    ...(options.experimentalEvents ? { experimentalEvents: options.experimentalEvents } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
     transport: "http",
   })
