@@ -53,7 +53,7 @@ function fakeCallback() {
   const sent: Sent[] = []
   const state = { statuses: [] as number[], problems: {} as Record<string, string> }
   const callback: Callback = {
-    problem: async (url) => state.problems[url.hostname],
+    check: async (url) => (state.problems[url.hostname] ? { problem: state.problems[url.hostname]! } : { address: "93.184.216.34" }),
     post: async (target, webhookId, body): Promise<PostResult> => {
       sent.push({ url: target.url, subscriptionId: target.id, webhookId, secret: target.secret, body: JSON.parse(body) })
       const status = state.statuses.shift() ?? 204
@@ -390,7 +390,7 @@ describe("worker: lease · 동시성 · 복구", () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => (release = resolve))
     const slow: Callback = {
-      problem: async () => undefined,
+      check: async () => ({ address: "93.184.216.34" }),
       verify: async () => undefined,
       post: async (target, webhookId, body) => {
         sent.push({ url: target.url, subscriptionId: target.id, webhookId, secret: target.secret, body: JSON.parse(body) })
@@ -437,7 +437,7 @@ describe("worker: lease · 동시성 · 복구", () => {
 /** 항상 204 인 callback (sent 에 기록) */
 function fakeOf(sent: Sent[]): Callback {
   return {
-    problem: async () => undefined,
+    check: async () => ({ address: "93.184.216.34" }),
     verify: async () => undefined,
     post: async (target, webhookId, body) => {
       sent.push({ url: target.url, subscriptionId: target.id, webhookId, secret: target.secret, body: JSON.parse(body) })

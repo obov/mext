@@ -2,6 +2,7 @@ import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { createHmac, randomBytes } from "node:crypto"
 import { z } from "zod"
+import { createServer } from "node:http"
 import { join } from "node:path"
 import {
   CommandError,
@@ -23,7 +24,7 @@ import { DEMO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
 import { todoEvents } from "../examples/11-todo-app/events.ts"
 import { describeRequest } from "../examples/11-todo-app/request-log.ts"
 import { eventsConfigProblem, mcpEventStore } from "../packages/mext/src/events.ts"
-import { isPublicAddress } from "../packages/mext/src/events/callback.ts"
+import { createCallback, isPublicAddress, pinnedPost } from "../packages/mext/src/events/callback.ts"
 import { canonicalJson, eventHash } from "../packages/mext/src/events/hash.ts"
 import type { McpEventsRuntime } from "../packages/mext/src/mcp/events.ts"
 import { errorOf, exec, legacyRpc, readRpc, rpc, withHttp, CLIENT_CAPABILITIES_KEY } from "./support/boundary.ts"
@@ -563,6 +564,32 @@ describe("MCP Events: examples/11-todo-app (todoEvents)", () => {
 describe("MCP Events: 도우미", () => {
   test("canonicalJson = 키 순서 무관", () => {
     assert.equal(canonicalJson({ b: 1, a: { d: [1, { y: 2, x: 1 }], c: null } }), canonicalJson({ a: { c: null, d: [1, { x: 1, y: 2 }] }, b: 1 }))
+  })
+
+  test("DNS 고정 연결: check 가 검사한 주소로만 연결 (이름 해석 안 함), Host = 원래 호스트. 해석 결과 중 하나라도 사설 = 거부", async () => {
+    const seen: { host?: string; body: string }[] = []
+    const server = createServer((req, res) => {
+      let body = ""
+      req.on("data", (c) => (body += c))
+      req.on("end", () => {
+        seen.push({ ...(req.headers.host !== undefined ? { host: req.headers.host } : {}), body })
+        res.writeHead(200, { "content-type": "application/json" }).end('{"challenge":"ok"}')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    try {
+      const port = (server.address() as { port: number }).port
+      // 해석되지 않는 이름 (.invalid) 이어도 고정 주소로 연결된다 = 이름 해석을 다시 하지 않는다
+      const result = await pinnedPost(new URL(`http://rebind.invalid:${port}/cb`), "127.0.0.1", { "content-type": "application/json" }, '{"a":1}', true)
+      assert.deepEqual(result, { status: 200, text: '{"challenge":"ok"}' })
+      assert.deepEqual(seen, [{ host: `rebind.invalid:${port}`, body: '{"a":1}' }])
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
+    const mixed = createCallback([HOOKS], { resolve: async () => ["93.184.216.34", "10.0.0.1"] })
+    assert.deepEqual(await mixed.check(new URL(`https://${HOOKS}/h`)), { problem: "delivery.url resolves to a non-public address" })
+    const pinned = createCallback([HOOKS], { resolve: async () => ["93.184.216.34", "93.184.216.35"] })
+    assert.deepEqual(await pinned.check(new URL(`https://${HOOKS}/h`)), { address: "93.184.216.34" })
   })
 
   test("isPublicAddress", () => {

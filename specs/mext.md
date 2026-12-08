@@ -1310,7 +1310,7 @@ url           https. http = 루프백 (localhost · 127.0.0.1 · [::1]) 만. 그
 MCP 클라이언트 (ChatGPT 등) 가 도메인 이벤트를 발견 (`events/list`) · 구독 (`events/subscribe`) 하고 webhook 으로 받는다. 정의 · 발행은 §11.2 와
 하나이고, 어느 이벤트를 MCP 로 내보낼지 · 누가 구독 · 수신하는지 · 무엇을 밖으로 보내는지만 이 절이 정한다.
 결정 근거 = Linear 문서 "MCP Events 이벤트 아키텍처 · Storage 계약 기술 검토 (v2.1)" (소유자 승인 2026-12-09, MYA-55 · MYA-56).
-T1 실험 (`config.experimental.mcpEvents`) 은 이 절로 대체했다 (실험 설정 제거). 미구현: DNS 고정 연결 (T6, plan 커밋 참조).
+T1 실험 (`config.experimental.mcpEvents`) 은 이 절로 대체했다 (실험 설정 제거). 구현 완료 (실제 호스트 실측 = T9, MYA-65).
 
 정의 (`defineEvent`, 경로 중립)
 
@@ -1541,7 +1541,9 @@ adapter 경계      규격 차이 = 응답 프로필 하나로 모은다. 프로
 TTL               refreshBefore = min(max(ttlMs, minMs), maxMs) 뒤. 생략 = defaultMs. null (무기한) = maxMs 로 부여 (무기한 미지원)
 전달              위 '전달 (delivery worker)'. envelope data = external 결과 (없으면 payload) · eventId = event.id · timestamp = event.at · cursor = null
 비밀값            secret · Authorization 은 로그 · 오류 · 감사에 싣지 않는다
-제외              DNS rebinding 고정 연결 (T6, MYA-62) · poll · push · gap · terminated · list_changed · replay
+고정 연결         (T6, MYA-62) 구독 검증 · 전달 POST = 검사한 주소로만 연결 (검사 뒤 이름 해석을 다시 하지 않는다: DNS rebinding 방지).
+                  해석 결과 중 하나라도 사설 = 거부, 연결 = 첫 주소. TLS 인증서 검증 · SNI · Host = 원래 호스트 이름. 응답 본문 읽기 64 KiB 상한
+제외              poll · push · gap · terminated · list_changed · replay
 ```
 
 ChatGPT 실측 (T1-C, 2026-12-09. Work · dots, 커넥터 No authentication + 단일 실험 주체):

@@ -152,20 +152,21 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
     const secret = parseSecret(target.secret)
     if (typeof target.url !== "string" || !URL.canParse(target.url) || secret === undefined) return { state: "failed", reason: "rejected" }
     // callback 재검사 (allowlist · 공개 IP). allowlist · 형식 = 영구 거부, 이름 해석 = 재시도
-    let problem: string | undefined
+    let checked: Awaited<ReturnType<Callback["check"]>>
     try {
-      problem = await withTimeout(callback.problem(new URL(target.url)), DNS_TIMEOUT_MS)
+      checked = await withTimeout(callback.check(new URL(target.url)), DNS_TIMEOUT_MS)
     } catch {
-      problem = "delivery.url host does not resolve"
+      checked = { problem: "delivery.url host does not resolve" }
     }
-    if (problem) {
+    if ("problem" in checked) {
+      const problem = checked.problem
       report(`${sub.id} not delivered: ${problem}`)
       return /resolve/.test(problem) ? fail("exhausted", problem) : { state: "failed", reason: "rejected", error: problem }
     }
 
     // webhook-id: OpenAI = eventId, SEP = 메시지별 (eventId 에서 만들지 않는다: 구독 secret 의 HMAC, 재시도에 같은 값)
     const webhookId = target.profile === "sep" ? `msg_${createHmac("sha256", secret).update(delivery.id).digest("base64url").slice(0, 32)}` : event.id
-    const result = await callback.post({ id: sub.id, url: target.url, secret }, webhookId, body)
+    const result = await callback.post({ id: sub.id, url: target.url, secret }, webhookId, body, { address: checked.address })
     if (result.ok) return { state: "delivered" }
     const described = `${result.reason}${result.status ? ` ${result.status}` : ""}`
     report(`delivery of ${event.name} ${event.id} to ${sub.id} (${new URL(target.url).host}) failed: ${described}`)

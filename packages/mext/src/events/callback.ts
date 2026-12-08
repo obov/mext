@@ -1,10 +1,13 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { lookup } from "node:dns/promises"
-import { isIP } from "node:net"
+import { request as httpRequest, type IncomingMessage } from "node:http"
+import { request as httpsRequest } from "node:https"
+import { isIP, type LookupFunction } from "node:net"
 
 /**
  * webhook callback 공통 (spec §11.3 '프로토콜'): URL 검사 (https · 자격 증명 · fragment · allowlist · 공개 IP), Standard Webhooks
  * 서명 POST (리디렉션 따르지 않음 · 10초), verification challenge. 구독 (어댑터) 과 전달 (worker) 이 같이 쓴다.
+ * DNS 고정 연결 (T6): check 가 검사한 주소로만 연결한다 (검사 뒤 이름 해석이 바뀌어도 그 주소. TLS 검증 · SNI · Host = 원래 호스트 이름)
  * secret · 응답 본문 · 헤더는 반환하는 이유 문자열에 싣지 않는다 (G9)
  */
 
@@ -28,71 +31,125 @@ export interface PostResult {
   text?: string
 }
 
+/** check 결과: 문제 (구독 -32602 메시지 · 전달 lastError) 또는 연결할 검사된 주소 */
+export type Checked = { problem: string } | { address: string }
+
+export interface Target {
+  id: string
+  url: string
+  secret: Uint8Array
+}
+
 export interface Callback {
-  /** 실패 = 이유 문자열 (구독 -32602 메시지 · 전달 lastError) */
-  problem(url: URL): Promise<string | undefined>
-  post(target: { id: string; url: string; secret: Uint8Array }, webhookId: string, body: string, readBody?: boolean): Promise<PostResult>
-  verify(target: { id: string; url: string; secret: Uint8Array }): Promise<CallbackFailure | undefined>
+  check(url: URL): Promise<Checked>
+  /** address = check 가 돌려준 주소 (그 주소로만 연결) */
+  post(target: Target, webhookId: string, body: string, options: { address: string; readBody?: boolean }): Promise<PostResult>
+  verify(target: Target, address: string): Promise<CallbackFailure | undefined>
 }
 
 export function createCallback(hosts: readonly string[], runtime: CallbackRuntime = {}): Callback {
   const allowed = new Set(hosts.map((h) => h.toLowerCase()))
-  const send = runtime.fetch ?? globalThis.fetch
+  const send = runtime.fetch
   const resolve = runtime.resolve ?? defaultResolve
   const now = runtime.now ?? Date.now
 
-  async function post(target: { id: string; url: string; secret: Uint8Array }, webhookId: string, body: string, readBody = false): Promise<PostResult> {
+  async function post(target: Target, webhookId: string, body: string, options: { address: string; readBody?: boolean }): Promise<PostResult> {
     const timestamp = Math.floor(now() / 1000).toString()
     const signature = createHmac("sha256", target.secret).update(`${webhookId}.${timestamp}.${body}`).digest("base64")
+    const headers = {
+      "content-type": "application/json",
+      "webhook-id": webhookId,
+      "webhook-timestamp": timestamp,
+      "webhook-signature": `v1,${signature}`,
+      "x-mcp-subscription-id": target.id,
+    }
     try {
-      const response = await send(target.url, {
-        method: "POST",
-        redirect: "manual",
-        signal: AbortSignal.timeout(CALLBACK_TIMEOUT_MS),
-        headers: {
-          "content-type": "application/json",
-          "webhook-id": webhookId,
-          "webhook-timestamp": timestamp,
-          "webhook-signature": `v1,${signature}`,
-          "x-mcp-subscription-id": target.id,
-        },
-        body,
-      })
-      const text = readBody ? await response.text().catch(() => "") : (await response.body?.cancel().catch(() => {}), "")
-      if (response.status >= 200 && response.status < 300) return { ok: true, status: response.status, text }
-      return { ok: false, status: response.status, reason: response.status >= 500 ? "http_5xx" : "http_4xx" }
+      // 시험 주입 fetch = 주소 고정 없음 (가짜 수신기). 기본 = 검사한 주소로 고정 연결
+      const { status, text } = send
+        ? await viaFetch(send, target.url, headers, body, options.readBody === true)
+        : await pinnedPost(new URL(target.url), options.address, headers, body, options.readBody === true)
+      if (status >= 200 && status < 300) return { ok: true, status, text }
+      return { ok: false, status, reason: status >= 500 ? "http_5xx" : "http_4xx" }
     } catch (error) {
       return { ok: false, status: 0, reason: networkReason(error) }
     }
   }
 
   return {
-    async problem(url) {
-      if (url.protocol !== "https:") return "delivery.url must use https"
-      if (url.username !== "" || url.password !== "") return "delivery.url must not contain credentials"
-      if (url.hash !== "") return "delivery.url must not contain a fragment"
+    async check(url) {
+      if (url.protocol !== "https:") return { problem: "delivery.url must use https" }
+      if (url.username !== "" || url.password !== "") return { problem: "delivery.url must not contain credentials" }
+      if (url.hash !== "") return { problem: "delivery.url must not contain a fragment" }
       const host = url.hostname.toLowerCase()
-      if (!allowed.has(host)) return "delivery.url host is not in the callback allowlist"
+      if (!allowed.has(host)) return { problem: "delivery.url host is not in the callback allowlist" }
       let addresses: readonly string[]
       try {
         addresses = isIP(stripBrackets(host)) ? [stripBrackets(host)] : await resolve(host)
       } catch {
-        return "delivery.url host does not resolve"
+        return { problem: "delivery.url host does not resolve" }
       }
-      if (addresses.length === 0 || !addresses.every(isPublicAddress)) return "delivery.url resolves to a non-public address"
-      return undefined
+      // 하나라도 사설이면 거부 (해석 결과 중 무엇에 연결될지 모르는 상태를 만들지 않는다). 연결 = 첫 주소 고정
+      if (addresses.length === 0 || !addresses.every(isPublicAddress)) return { problem: "delivery.url resolves to a non-public address" }
+      return { address: addresses[0]! }
     },
     post,
-    async verify(target) {
+    async verify(target, address) {
       const challenge = randomBytes(24).toString("base64url")
       const body = JSON.stringify({ type: "verification", challenge })
-      const result = await post(target, `msg_verification_${randomBytes(12).toString("base64url")}`, body, true)
+      const result = await post(target, `msg_verification_${randomBytes(12).toString("base64url")}`, body, { address, readBody: true })
       if (!result.ok) return result.reason
       const echoed = parseObject(result.text ?? "")?.challenge
       if (typeof echoed !== "string" || !constantEqual(echoed, challenge)) return "challenge_failed"
       return undefined
     },
   }
+}
+
+async function viaFetch(send: typeof fetch, url: string, headers: Record<string, string>, body: string, readBody: boolean): Promise<{ status: number; text: string }> {
+  const response = await send(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(CALLBACK_TIMEOUT_MS), headers, body })
+  const text = readBody ? await response.text().catch(() => "") : (await response.body?.cancel().catch(() => {}), "")
+  return { status: response.status, text }
+}
+
+/** 응답 본문 읽기 상한 (verification challenge 용) */
+const MAX_RESPONSE_BYTES = 64 * 1024
+
+/**
+ * 주소 고정 POST (DNS rebinding 방지). 연결 = address, TLS servername · 인증서 검증 · Host 헤더 = url 의 호스트 이름.
+ * 리디렉션을 따르지 않는다 (node:http 는 원래 따르지 않음). 10초 (연결 · 응답 전체)
+ */
+export function pinnedPost(url: URL, address: string, headers: Record<string, string>, body: string, readBody: boolean): Promise<{ status: number; text: string }> {
+  const family = isIP(address)
+  const lookup = ((_host: string, options: { all?: boolean }, callback: (...args: unknown[]) => void) => {
+    if (options?.all) callback(null, [{ address, family }])
+    else callback(null, address, family)
+  }) as LookupFunction
+  const request = url.protocol === "https:" ? httpsRequest : httpRequest
+  return new Promise((resolve, reject) => {
+    const req = request(
+      url,
+      {
+        method: "POST",
+        lookup,
+        headers: { ...headers, "content-length": Buffer.byteLength(body).toString() },
+        signal: AbortSignal.timeout(CALLBACK_TIMEOUT_MS),
+        ...(url.protocol === "https:" ? { servername: stripBrackets(url.hostname) } : {}),
+      },
+      (response: IncomingMessage) => {
+        const chunks: Buffer[] = []
+        let size = 0
+        response.on("data", (chunk: Buffer) => {
+          if (!readBody) return
+          size += chunk.length
+          if (size <= MAX_RESPONSE_BYTES) chunks.push(chunk)
+        })
+        response.on("end", () => resolve({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }))
+        response.on("error", reject)
+      },
+    )
+    req.on("error", reject)
+    req.end(body)
+  })
 }
 
 /** "whsec_" + base64 24–64 바이트 → 키. 형식 오류 = undefined */

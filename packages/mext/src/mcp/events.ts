@@ -121,8 +121,8 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
       throw new ProtocolError(CODE.unsupported, "Only webhook delivery is supported", { feature: "deliveryMode", value: isObject(delivery) ? delivery.mode : undefined })
     }
     const url = callbackUrl(delivery.url)
-    const problem = await callback.problem(url)
-    if (problem) throw new ProtocolError(CODE.invalidParams, problem)
+    const checked = await callback.check(url)
+    if ("problem" in checked) throw new ProtocolError(CODE.invalidParams, checked.problem)
     const secret = parseSecret(delivery.secret)
     if (secret === undefined) throw new ProtocolError(CODE.invalidParams, 'delivery.secret must be "whsec_" followed by base64 of 24 to 64 bytes')
     const owner = principalKey(principal)
@@ -135,7 +135,7 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
     }
     const verifyKey = createHash("sha256").update(`${owner}\n${url.href}`).digest("hex")
     if (!(await verified.has(verifyKey))) {
-      const reason: CallbackFailure | undefined = await callback.verify({ id, url: url.href, secret })
+      const reason: CallbackFailure | undefined = await callback.verify({ id, url: url.href, secret }, checked.address)
       if (reason !== undefined) {
         report(`callback verification failed for ${id} (${url.host}): ${reason}`)
         throw new ProtocolError(CALLBACK_ERROR[profile], "Callback endpoint verification failed", { reason })
