@@ -1490,7 +1490,11 @@ MextEvent        변경 없음 (origin 필드를 더하지 않는다: 런타임 
 요청 밖 이벤트    별도 타입 (origin: "server" · source · id · name · payload · at · principal? · traceId?). 기존 sink 로 자동 전달하지 않는다
                  (opt-in 형태 = T8 에서). principal = 발행 기록일 뿐 수신 권한과 무관
 publish          publish(def, payload, { source, principal?, id? }) → { id, status: "appended" | "duplicate" }. 저장 실패 · conflict = reject.
-                 id 를 넘기면 재시도해도 1건 (G11). 핸들을 얻는 방법 = T8
+                 id 를 넘기면 재시도해도 1건 (G11). id 생략 = evt_<uuid>, 상한 200자. payload = def.payload 통과 값 (불일치 = TypeError)
+핸들             createPublisher(store) → publish (@obov/mext). store = 서버 worker 가 읽는 것과 같은 EventStore.
+                 config 에서 얻는 핸들 (events.store 에 묶인 publish) = 어댑터 정식화 (MYA-58) 에서 더한다
+저장 형태        StoredEvent.meta = { origin: "server", source, principal? }. hash = sha256(canonical([name, payload])).
+                 fan-out · 전달 = 전달 worker (명령 이벤트와 같은 경로)
 ```
 
 프로토콜 (어댑터 안. 정의 · 발행 · 권한 코드는 규격을 모른다)
