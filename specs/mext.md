@@ -1310,7 +1310,7 @@ url           https. http = 루프백 (localhost · 127.0.0.1 · [::1]) 만. 그
 MCP 클라이언트 (ChatGPT 등) 가 도메인 이벤트를 발견 (`events/list`) · 구독 (`events/subscribe`) 하고 webhook 으로 받는다. 정의 · 발행은 §11.2 와
 하나이고, 어느 이벤트를 MCP 로 내보낼지 · 누가 구독 · 수신하는지 · 무엇을 밖으로 보내는지만 이 절이 정한다.
 결정 근거 = Linear 문서 "MCP Events 이벤트 아키텍처 · Storage 계약 기술 검토 (v2.1)" (소유자 승인 2026-12-09, MYA-55 · MYA-56).
-T1 실험 (`config.experimental.mcpEvents`) 은 이 절로 대체했다 (실험 설정 제거). 미구현: 전달 worker · 요청 밖 발행 · DNS 고정 연결 (plan 커밋 참조).
+T1 실험 (`config.experimental.mcpEvents`) 은 이 절로 대체했다 (실험 설정 제거). 미구현: DNS 고정 연결 (T6, plan 커밋 참조).
 
 정의 (`defineEvent`, 경로 중립)
 
@@ -1424,7 +1424,10 @@ fencing          processing 행의 모든 상태 변경 (delivered · 재시도 
 해제 · 철회       해제 · 410 = 구독 삭제 + pending Delivery cancelled. 해제가 store 에 기록된 뒤 시작하는 시도는 나가지 않는다.
                  그 시점에 이미 전송 단계에 들어간 시도는 나갈 수 있다 (건수 상한은 약속하지 않는다)
 실행 위치         events.mcp 가 있는 MCP 서버 프로세스 (HTTP · stdio). 시작 = 서버 시작, 종료 = 진행 중 시도 마무리 후 멈춤 (lease 로 회수 가능)
-webhook-id       어댑터 규칙 (OpenAI = eventId, SEP = 메시지별 무작위, 재시도에 같은 값)
+                 같은 프로세스의 append (ctx.emit · publish) = worker 를 바로 깨운다. 그 밖 = 1초 주기 확인. purge = 1시간마다 (보존 7일)
+처리 단위         구독끼리 병렬, 한 구독 안은 claim 순서대로 (410 · 해제 뒤의 다음 시도는 전송 직전 검사에서 멈춘다)
+시간 상한         canReceive · external.data 5초 · callback 이름 해석 5초 · POST 10초. 이름 해석 실패 · 사설 IP = 재시도, allowlist 밖 = failed(rejected)
+webhook-id       어댑터 규칙 (OpenAI = eventId, SEP = 메시지별, 재시도에 같은 값: msg_ + HMAC(구독 secret, Delivery id). eventId 에서 만들지 않는다)
 ```
 
 EventStore 계약 (행위 계약, 특정 DB · ORM 강제 없음)

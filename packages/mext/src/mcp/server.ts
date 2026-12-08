@@ -266,7 +266,7 @@ function createFactory(options: McpCoreOptions, mcpEvents: McpEvents | undefined
     if (appsTools || tools.some((t) => t.featureMeta?.some((e) => e.requires !== undefined))) filterToolList(server, tools, appsTools)
     return server
   }
-  return Object.assign(factory, { close: async () => tasks?.close() })
+  return Object.assign(factory, { close: async () => void (await Promise.all([tasks?.close(), mcpEvents?.close()])) })
 }
 
 /**

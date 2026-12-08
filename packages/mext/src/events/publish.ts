@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { eventHash } from "./hash.ts"
+import { notifyAppend } from "./notify.ts"
 import type { z } from "zod"
 import type { Principal } from "../principal.ts"
 import { isEventDef, type EventDef } from "./define.ts"
@@ -93,6 +94,7 @@ export function createPublisher(store: EventStore): Publish {
       throw new Error(`mext: event ${id} (${def.name}) was not persisted: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
     if (status === "conflict") throw new Error(`mext: event ${id} (${def.name}) conflicts with a stored event of the same id and different content`)
+    if (status === "appended") notifyAppend(store)
     return { id, status }
   }
 }

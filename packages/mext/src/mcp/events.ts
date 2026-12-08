@@ -5,6 +5,8 @@ import { mcpEventStore, TTL_DEFAULTS, type EventsConfig } from "../events.ts"
 import { createCallback, parseSecret, type Callback, type CallbackFailure, type CallbackRuntime } from "../events/callback.ts"
 import type { EventDef } from "../events/define.ts"
 import { canonicalJson } from "../events/hash.ts"
+import { watchAppends } from "../events/notify.ts"
+import { createDeliveryWorker, type DeliveryWorker } from "../events/worker.ts"
 import type { EventStore } from "../events/store.ts"
 import { hasScope, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
@@ -28,13 +30,20 @@ export interface WebhookDelivery {
   profile: Profile
 }
 
-/** 시험 주입 (공개 아님): callback 요청 · 이름 해석 · 시계 */
-export type McpEventsRuntime = CallbackRuntime
+/** 시험 주입 (공개 아님): callback 요청 · 이름 해석 · 시계 · worker 간격 · lease · jitter. worker = 만든 worker 를 받는다 */
+export interface McpEventsRuntime extends CallbackRuntime {
+  intervalMs?: number
+  leaseMs?: number
+  random?: () => number
+  worker?: (worker: DeliveryWorker) => void
+}
 
 export interface McpEvents {
   /** 서버 1개 (요청 · 연결마다) 에 capability · events/* 등록 */
   install(server: McpServer, principal: Principal): void
   readonly store: EventStore
+  /** 전달 worker 를 멈춘다 (진행 중 시도 마무리). 서버 factory close 가 부른다 */
+  close(): Promise<void>
 }
 
 /** 검증 캐시 (principal, url) 유지 시간 */
@@ -72,6 +81,22 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
       // 보고는 동작을 바꾸지 않는다
     }
   }
+
+  const runtime = options.runtime ?? {}
+  const worker = createDeliveryWorker({
+    store,
+    defs: new Map([...descriptors].map(([name, d]) => [name, d.def])),
+    callback,
+    ...(mcp.retry ? { retry: mcp.retry } : {}),
+    ...(runtime.leaseMs !== undefined ? { leaseMs: runtime.leaseMs } : {}),
+    ...(runtime.intervalMs !== undefined ? { intervalMs: runtime.intervalMs } : {}),
+    ...(runtime.random ? { random: runtime.random } : {}),
+    now,
+    report: (message, cause) => report(message, cause),
+  })
+  const unwatch = watchAppends(store, () => worker.notify())
+  runtime.worker?.(worker)
+  worker.start()
 
   async function subscribe(params: SubscribeParams, principal: Principal, profile: Profile) {
     requireAuthenticated(principal)
@@ -139,6 +164,10 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
 
   return {
     store,
+    async close() {
+      unwatch()
+      await worker.stop()
+    },
     install(server, principal) {
       const inner = server.server
       inner.registerCapabilities({ events: {}, extensions: { [EVENTS_EXTENSION]: {} } } as never)

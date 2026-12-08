@@ -5,6 +5,7 @@ import { traceIdOf } from "./invocation.ts"
 import type { Instrumentation } from "./instrumentation.ts"
 import { EVENT_NAME_MAX, isEventDef, isEventName, isZodSchema, type EventDef } from "./events/define.ts"
 import { eventHash } from "./events/hash.ts"
+import { notifyAppend } from "./events/notify.ts"
 import { memoryEventStore, type EventStore } from "./events/store.ts"
 
 /**
@@ -177,6 +178,7 @@ function defaultPersist(config: EventsConfig | undefined): ((event: MextEvent) =
     const meta = { command: event.command, ...(event.traceId !== undefined ? { traceId: event.traceId } : {}), ...(event.taskId !== undefined ? { taskId: event.taskId } : {}) }
     const result = await store.appendEvent({ id: event.id, name: event.name, payload: event.payload, hash: eventHash(event.name, event.payload), at: Date.parse(event.at), meta }, Date.now())
     if (result === "conflict") throw new Error("event id conflict")
+    if (result === "appended") notifyAppend(store)
   }
 }
 
