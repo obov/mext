@@ -5,6 +5,7 @@ import { z } from "zod"
 import { join } from "node:path"
 import { CommandError, createRegistry, defineCommand, loadConfig, loadRegistry, memoryState, unauthenticated, type McpHttpOptions, type MextEvent, type Principal } from "@obov/mext"
 import { DEMO_TOKENS } from "../examples/11-todo-app/demo-tokens.ts"
+import { todoEvents } from "../examples/11-todo-app/events.ts"
 import { canonicalJson, isPublicAddress, type McpEventsExperiment } from "../packages/mext/src/mcp/events-wire.ts"
 import { errorOf, exec, legacyRpc, readRpc, rpc, withHttp, CLIENT_CAPABILITIES_KEY } from "./support/boundary.ts"
 
@@ -429,15 +430,12 @@ describe("MCP Events 실험: 전달", () => {
   })
 })
 
-describe("MCP Events 실험: examples/11-todo-app (TODO_EVENTS=1)", () => {
+describe("MCP Events 실험: examples/11-todo-app (todoEvents)", () => {
   test("events/list 에 todo.created → 구독 → todos.add → 전달 1건 (다른 사람 추가 · keyword 불일치 = 0건)", async () => {
     const dir = join(import.meta.dirname, "../examples/11-todo-app")
-    process.env.TODO_EVENTS = "1"
-    process.env.TODO_EVENT_CALLBACK_HOSTS = HOOKS
     const config = await loadConfig(dir)
-    delete process.env.TODO_EVENTS
-    delete process.env.TODO_EVENT_CALLBACK_HOSTS
-    const mcpEvents = config.experimental?.mcpEvents
+    assert.equal(config.experimental, undefined)
+    const mcpEvents = todoEvents({ TODO_EVENTS: "1", TODO_EVENT_CALLBACK_HOSTS: ` ${HOOKS} ,` })
     assert.ok(mcpEvents)
     assert.deepEqual(mcpEvents.callbackHosts, [HOOKS])
     const host = fakeHost()

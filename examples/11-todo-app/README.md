@@ -13,6 +13,7 @@ commands/todos/clear-done.ts   T5 완료 항목 일괄 삭제. needsApproval (�
 commands/todos/import.ts       T6 파일 가져오기. file entrypoint (.txt · .md, 입력 = FileInput). 화면이 host-resource:// 를 호스트에 read → 줄마다 todos.add
 skills/                        todo-triage · todo-setup (onboardingSkill, 설치 뒤 Setup)
 commands/todos/_views/         화면 (HTML · TS · CSS). ext-apps App, tool-result 로 목록 수신, host context (테마 · 변수 · 표시 방식) 추종
+events.ts                      MCP Events 실험 설정 (todoEvents(env), TODO_EVENTS=1 일 때만. README L7)
 data.ts                        메모리 저장소. 주체 (principal.id) 별 목록, 처음 보는 주체 = 예시 2개. listFor = 목록 + 그 주체의 설정 (ctx.settings())
 mext.config.ts                 데모 토큰 auth · allowedHosts · allowedOrigins · 승인 방식 · 감사 sink (NDJSON) ·
                                설정 (mcp.extensions["com.openai"].settings: hideCompleted · order, state = memoryState())
