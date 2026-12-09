@@ -24,7 +24,7 @@ export default defineCommand({
   async execute({ text }, ctx) {
     const added = add(ctx.app.todos, ctx.principal.id, text)
     if (added === undefined) throw new CommandError("LIST_FULL", `A list holds at most ${MAX_ITEMS} todos.`, { max: MAX_ITEMS })
-    ctx.emit("todo.created", { id: added.id, owner: ctx.principal.id, text: added.text })
+    ctx.emit(todoCreated, { id: added.id, owner: ctx.principal.id, text: added.text })
     return { ...(await listFor(ctx)), added }
   },
 })

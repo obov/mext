@@ -19,6 +19,11 @@ mext test events 단계  --target openai · all 단계 5 (수동 체크리스트
              사양: specs/extensions.md §6 events 단계
 ```
 
+```text
+ctx.emit(정의, payload)  defineEvent 결과를 그대로 넘겨 낸다: ctx.emit(todoCreated, { … }) = ctx.emit("todo.created", { … }) (이름 중복 입력 · 오타 없음, payload 타입 = 정의의 payload).
+             명령어 events 에 선언하지 않은 정의 (이름만 같은 다른 정의 포함) = TypeError · 타입 오류. 이름 형태는 그대로. 사양: specs/mext.md §11.2 · §11.3
+```
+
 ### 수정
 
 ```text

@@ -195,8 +195,8 @@ export interface EventsContext extends AuditContext {
 
 /** 호출 1건의 이벤트 버퍼. deliver · drop 중 먼저 온 것만 적용, 그 뒤 emit = 버린다 */
 export interface EventBuffer {
-  /** ctx.emit. 미선언 이름 · 스키마 불일치 = TypeError */
-  emit(name: string, payload: unknown): void
+  /** ctx.emit. 이름 또는 정의 객체 (defineEvent 결과). 미선언 이름 · 정의 · 스키마 불일치 = TypeError */
+  emit(name: string | EventDef, payload: unknown): void
   /** 성공: 버퍼의 이벤트를 emit 순서대로 저장 (persistEvent) · sink 에 넘긴다 (거부하지 않는다). 반환 = 저장하지 못한 eventId */
   deliver(taskId?: string): Promise<string[]>
   /** 실패 · 취소 · 입력 대기 라운드: 버린다 */
@@ -208,8 +208,10 @@ export function startEvents(command: string, schemas: EventSchemas | undefined, 
   let pending: MextEvent[] | undefined = []
   const persistEvent = context.persistEvent ?? defaultPersist(context.events)
   return {
-    emit(name, payload) {
-      if (typeof name !== "string" || schemas === undefined || !Object.hasOwn(schemas, name)) {
+    emit(target, payload) {
+      // 정의 객체 = 명령어 events 에 같은 이름 · 같은 payload 스키마로 선언된 것만 (이름만 같은 다른 정의는 미선언)
+      const name = isEventDef(target) ? target.name : target
+      if (typeof name !== "string" || schemas === undefined || !Object.hasOwn(schemas, name) || (isEventDef(target) && schemas[name] !== target.payload)) {
         throw new TypeError(`ctx.emit: event ${JSON.stringify(name)} is not declared in ${command} events`)
       }
       let parsed: ReturnType<z.ZodType["safeParse"]>

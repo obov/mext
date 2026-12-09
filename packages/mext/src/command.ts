@@ -83,10 +83,11 @@ export interface CommandContext {
    */
   settings(): Promise<SettingsValues>
   /**
-   * 도메인 이벤트 (spec §11.2). 명령어 events 에 선언한 이름 · 스키마만. 미선언 이름 · 스키마 불일치 = TypeError (실행 오류).
+   * 도메인 이벤트 (spec §11.2). 명령어 events 에 선언한 이름 (또는 그 정의 객체, defineEvent 결과) · 스키마만. 미선언 이름 · 스키마 불일치 = TypeError (실행 오류).
    * 호출이 성공으로 끝나야 config.events.sink 로 전달한다 (실패 · 취소 = 버림)
    */
   emit(name: string, payload: unknown): void
+  emit(definition: EventDef, payload: unknown): void
   /**
    * MCP task 로 실행 중일 때만 있다 (§12.6). taskId = CreateTaskResult 의 taskId.
    * 동기 실행 (확장 미선언 · state 없음) · 로컬 CLI · HTTP API = undefined
@@ -94,9 +95,14 @@ export interface CommandContext {
   task?: { taskId: string }
 }
 
+/** 정의의 payload 스키마가 선언한 스키마와 입 · 출력 타입이 서로 같을 때만 D, 아니면 never */
+type SameSchema<D extends EventDef, S extends z.ZodType> = [z.input<D["payload"]>] extends [z.input<S>] ? ([z.input<S>] extends [z.input<D["payload"]>] ? ([z.output<D["payload"]>] extends [z.output<S>] ? ([z.output<S>] extends [z.output<D["payload"]>] ? D : never) : never) : never) : never
+
 /** execute 의 ctx: emit 의 이름 · 페이로드 타입 = 명령어 events 선언 */
 export type EventContext<E extends EventSchemas> = Omit<CommandContext, "emit"> & {
   emit<K extends keyof E & string>(name: K, payload: z.input<E[K]>): void
+  /** 정의 객체: 선언한 이름 · 같은 payload 스키마인 정의만 (타입 = 정의의 payload) */
+  emit<D extends EventDef & { name: keyof E & string }>(definition: SameSchema<D, E[D["name"]]>, payload: z.input<D["payload"]>): void
 }
 
 /** defineCommand events 선언 (객체 또는 defineEvent 결과 배열) → { 이름: payload 스키마 } */

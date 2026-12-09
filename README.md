@@ -108,7 +108,7 @@ import { webhookSink } from "@obov/mext"
 events: { sink: webhookSink({ url: "https://hooks.example.com/mext", secret: process.env.WEBHOOK_SECRET! }) },
 ```
 
-MCP Events (구독형 webhook): `defineEvent({ name, description, payload, arguments?, match?, scopes?, canSubscribe?, canReceive, external? })` 로 정의해 명령어 `events: [todoCreated]` 에 넣고 `ctx.emit("todo.created", payload)` 로 낸다 (이름 · payload 타입 검사) (요청 밖 = `createPublisher(store)`). `events.mcp: { expose, callbackHosts }` 이면 MCP 클라이언트가 `events/list` 로 발견 · `events/subscribe` 로 구독하고, 성공한 호출의 이벤트를 저장 → 구독마다 전달 (worker 재시도 · lease · fencing).
+MCP Events (구독형 webhook): `defineEvent({ name, description, payload, arguments?, match?, scopes?, canSubscribe?, canReceive, external? })` 로 정의해 명령어 `events: [todoCreated]` 에 넣고 `ctx.emit(todoCreated, payload)` 로 낸다 (정의 객체를 그대로 넘긴다: 이름 오타 없음, payload 타입 검사. `ctx.emit("todo.created", payload)` 도 같다) (요청 밖 = `createPublisher(store)`). `events.mcp: { expose, callbackHosts }` 이면 MCP 클라이언트가 `events/list` 로 발견 · `events/subscribe` 로 구독하고, 성공한 호출의 이벤트를 저장 → 구독마다 전달 (worker 재시도 · lease · fencing).
 보장: 저장 (`events.store`, 기본 메모리 = 재시작에 사라짐) 이후만. 수신 = 호스트의 2xx 까지이며 agent 실행 · 완료는 호스트 동작 (mext 보장 · 관측 밖). 중복 가능 (webhook-id 로 거른다), exactly-once · 순서 보장 없음. 수신권 (`canReceive`) 판정 전에는 밖으로 보내지 않고 (fail-closed), callback = https · allowlist · 공인 IP (검사한 주소로만 연결). 영속 store = `EventStore` 계약 (`@obov/mext/testing` 의 `eventStoreConformance` 로 검사, DB · ORM 무관). 예제 = [examples/11-todo-app](examples/11-todo-app) L7, 규칙 = [specs/mext.md §11.3](specs/mext.md).
 
 ## MCP 확장 기능 (resources · prompts · tasks …)
