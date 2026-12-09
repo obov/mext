@@ -40,7 +40,7 @@ function isLoopback(url: URL): boolean {
 export function registryNamespace(repository: string | undefined, homepage: string | undefined): { namespace: string; via: "github" | "domain" } | undefined {
   const repo = repository === undefined ? undefined : parseUrl(repository)
   if (repo !== undefined && repo.protocol === "https:" && repo.hostname === "github.com") {
-    const owner = /^\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/[^/]+\/?$/.exec(repo.pathname)?.[1]
+    const owner = /^\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/[^/]+(?:\/|$)/.exec(repo.pathname)?.[1]
     if (owner !== undefined) return { namespace: `io.github.${owner}`, via: "github" }
   }
   const site = homepage === undefined ? undefined : parseUrl(homepage)
@@ -56,7 +56,7 @@ export function registryNamespace(repository: string | undefined, homepage: stri
 /** 범위 (^ ~ > < = * x) · "latest" · 공백 = 정확한 버전이 아니다 (스키마 version 설명) */
 function versionProblem(version: string): string | undefined {
   if (version === "latest") return '"latest" is not a specific version'
-  if (/^[\^~<>=]/.test(version) || /[*\s|]/.test(version) || /(^|\.)[xX]$/.test(version)) return "version ranges are rejected (use an exact version such as 1.0.2)"
+  if (/^[\^~<>=]/.test(version) || /[*\s|]/.test(version) || /(^|\.)[xX](\.|$)/.test(version)) return "version ranges are rejected (use an exact version such as 1.0.2)"
   return undefined
 }
 
@@ -98,7 +98,7 @@ export function registryTarget(input: TargetInput): TargetBundle {
   const source = repo === undefined ? undefined : REPOSITORY_SOURCES[repo.hostname]
   let repository: { url: string; source: string } | undefined
   if (plugin.repository !== undefined) {
-    if (repo !== undefined && repo.protocol === "https:" && source !== undefined) repository = { url: `https://${repo.hostname}${repo.pathname.replace(/\/$/, "").replace(/\.git$/, "")}`, source }
+    if (repo !== undefined && repo.protocol === "https:" && source !== undefined) repository = { url: `https://${repo.hostname}/${repo.pathname.split("/").slice(1, 3).join("/").replace(/\.git$/, "")}`, source }
     else warn(`plugin.repository "${plugin.repository}" is not a github.com or gitlab.com https URL; repository is left out (the Registry needs a source)`)
   }
 
@@ -155,7 +155,7 @@ const SERVER_KEYS = ["$schema", "name", "title", "description", "version", "webs
 
 /**
  * T3 출력 층: 공식 server.schema.json (2025-12-11) 의 ServerDetail 규칙 중 mext 가 내는 필드를 직접 검사한다.
- * 문제 없음 = []. 사본 스키마와 같은 판정인지는 tests/extensions.test.ts 가 사본으로 대조한다
+ * 문제 없음 = []. 사본 스키마와 같은 판정인지는 tests/target-registry.test.ts 가 사본으로 대조한다
  */
 export function registryServerProblems(value: unknown): string[] {
   if (!isRecord(value)) return ["server.json must be an object"]

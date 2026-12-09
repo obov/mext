@@ -105,11 +105,19 @@ describe("registry target 생성", () => {
   test("namespace: github repository → io.github.<owner> · 없으면 homepage 도메인 거꾸로 (www. 제외) · 둘 다 없음 = 오류", () => {
     assert.deepEqual(registryNamespace("https://github.com/Acme-Inc/todo.git", undefined), { namespace: "io.github.Acme-Inc", via: "github" })
     assert.deepEqual(registryNamespace("https://github.com/acme/todo/", "https://example.com"), { namespace: "io.github.acme", via: "github" })
+    assert.deepEqual(registryNamespace("https://github.com/acme/todo/tree/main/sub", undefined), { namespace: "io.github.acme", via: "github" })
     assert.deepEqual(registryNamespace(undefined, "https://www.example.com/docs"), { namespace: "com.example", via: "domain" })
     assert.deepEqual(registryNamespace("https://gitlab.com/acme/todo", "https://mcp.example.com"), { namespace: "com.example.mcp", via: "domain" })
     for (const [repo, home] of [[undefined, undefined], ["https://github.com/acme", undefined], [undefined, "https://github.com/acme"], [undefined, "http://localhost:3000"], [undefined, "http://127.0.0.1"], [undefined, "not a url"]] as const) {
       assert.equal(registryNamespace(repo, home), undefined, `${repo} ${home}`)
     }
+    // 추가 경로 = namespace · repository.url 이 같은 두 구간 (owner/repo)
+    for (const [url, host, source] of [["https://github.com/acme/todo/tree/main/x", "github.com", "github"], ["https://gitlab.com/acme/todo.git", "gitlab.com", "gitlab"]] as const) {
+      const b = target({ ...PLUGIN, repository: url, homepage: "https://acme.dev" })
+      assert.deepEqual(serverOf(b).repository, { url: `https://${host}/acme/todo`, source })
+      assert.deepEqual(schemaProblems(serverOf(b)), [])
+    }
+    assert.equal(serverOf(target({ ...PLUGIN, repository: "https://github.com/acme/todo/tree/main" })).name, "io.github.acme/todo")
     const domain = target({ ...PLUGIN, repository: undefined, homepage: "https://acme.dev" })
     assert.equal(serverOf(domain).name, "dev.acme/todo")
     assert.deepEqual(schemaProblems(serverOf(domain)), [])
@@ -137,7 +145,7 @@ describe("registry target 생성", () => {
   test("description 101자 = 오류 (자르지 않는다) · 100자 (코드 포인트) = 통과 · version 범위 · latest = 오류 · mcp.url http(s) 아님 = 오류", () => {
     assert.deepEqual(messages(target({ ...PLUGIN, description: "가".repeat(101) })), ["registry: plugin.description is 101 characters (the Registry allows at most 100; shorten it, mext does not truncate)"])
     assert.deepEqual(target({ ...PLUGIN, description: "😀".repeat(100) }).issues, [])
-    for (const version of ["^1.2.3", "~1.2.3", ">=1.2.3", "1.x", "1.*", "latest", "1.0 || 2.0"]) {
+    for (const version of ["^1.2.3", "~1.2.3", ">=1.2.3", "1.x", "1.x.0", "1.*", "latest", "1.0 || 2.0"]) {
       assert.match(messages(target({ ...PLUGIN, version }))[0] ?? "", /plugin\.version/, version)
     }
     assert.deepEqual(target({ ...PLUGIN, version: "2.1.0-alpha.1" }).issues, [])
@@ -177,7 +185,15 @@ describe("출력 층 검사 = 공식 스키마 사본과 같은 판정", () => {
     ["name 없음", (s) => delete s.name],
     ["name 슬래시 없음", (s) => (s.name = "todo")],
     ["name 슬래시 둘", (s) => (s.name = "io.github.acme/a/b")],
-    ["name 짧음", (s) => (s.name = "a/")],
+    ["name 짧음 (minLength 3 만 걸리는 값은 없다: pattern 이 이미 3자 이상)", (s) => (s.name = "a/")],
+    ["name 201자", (s) => (s.name = `io.github.acme/${"a".repeat(186)}`)],
+    ["name 앞 절반 _", (s) => (s.name = "io_github.acme/todo")],
+    ["name 공백", (s) => (s.name = "io.github.acme/to do")],
+    ["title 빈 문자열", (s) => (s.title = "")],
+    ["version 256자", (s) => (s.version = "1".repeat(256))],
+    ["icon src 256자", (s) => (s.icons = [{ src: `https://a.dev/${"a".repeat(242)}` }])],
+    ["remote url 공백", (s) => (s.remotes = [{ type: "streamable-http", url: "https://a.dev/m cp" }])],
+    ["repository.url 누락", (s) => (s.repository = { source: "github" })],
     ["description 없음", (s) => delete s.description],
     ["description 101자", (s) => (s.description = "a".repeat(101))],
     ["description 빈 문자열", (s) => (s.description = "")],
@@ -205,8 +221,8 @@ describe("출력 층 검사 = 공식 스키마 사본과 같은 판정", () => {
       assert.notEqual(registryServerProblems(s).length, 0, "registryServerProblems")
     })
   }
-  test("스키마보다 엄격한 곳 (의도): remotes 없음 · 빈 배열 (mext 는 packages 를 만들지 않는다) · icon src http (스키마 설명 \"Must be an HTTPS URL\" 은 pattern 이 아니다)", () => {
-    for (const mutate of [(s: Record<string, unknown>) => delete s.remotes, (s: Record<string, unknown>) => (s.remotes = []), (s: Record<string, unknown>) => (s.icons = [{ src: "http://a.dev/i.png" }])]) {
+  test("스키마보다 엄격한 곳 (의도): remotes 없음 · 빈 배열 (mext 는 packages 를 만들지 않는다) · version 빈 문자열 · icon src http (스키마 설명 \"Must be an HTTPS URL\" 은 pattern 이 아니다)", () => {
+    for (const mutate of [(s: Record<string, unknown>) => delete s.remotes, (s: Record<string, unknown>) => (s.remotes = []), (s: Record<string, unknown>) => (s.icons = [{ src: "http://a.dev/i.png" }]), (s: Record<string, unknown>) => (s.version = "")]) {
       const s = valid()
       mutate(s)
       assert.deepEqual(schemaProblems(s), [])

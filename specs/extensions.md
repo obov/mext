@@ -921,11 +921,13 @@ description        필수   plugin.description. 없음 = 오류. 100자 초과 (
 version            필수   plugin.version (없으면 package.json version, §2.2). 없음 = 오류. 범위 (^ ~ > < = * x) · "latest" · 공백 = 오류
                           (스키마 설명: 정확한 버전만, 범위 거부). 255자 이하
 websiteUrl         선택   plugin.homepage. URL (http · https) 아님 = 경고 후 키 없음
-repository         선택   plugin.repository 가 github.com · gitlab.com URL 이면 { url, source: "github" | "gitlab" } (url 은 .git · 끝 / 뺀 https).
+repository         선택   plugin.repository 가 github.com · gitlab.com URL 이면 { url, source: "github" | "gitlab" } (url 은 https://<호스트>/<owner>/<repo> 두 구간만:
+                          .git · 끝 / · 그 뒤 경로 (/tree/main 등) 는 뺀다. namespace 도 같은 두 구간 기준)
                           그 외 호스트 · URL 아님 = 경고 후 키 없음 (source 를 모른다). id (호스트의 저장소 번호) · subfolder = 채우지 않는다
                           (id = 호스트 API 조회가 필요해 mext 가 네트워크를 쓰지 않는다. 필요하면 server.json 을 직접 고쳐 게시)
 icons              선택   mcp.icons 중 https URL (255자 이하) 만 { src, mimeType?, sizes?, theme? }. data: URI · 상대 경로 (mext 가 서버에
-                          인라인하는 형태) 는 Registry 가 https 만 받아 뺀다 = 하나라도 빠지면 경고 하나 ("<n> mcp.icons not https: …").
+                          인라인하는 형태) 는 Registry 가 https 만 받아 뺀다. 255자 초과도 뺀다 = 하나라도 빠지면 경고 하나
+                          ("<n> of <m> mcp.icons left out: the Registry takes https URLs (255 characters at most), …").
                           mimeType 이 스키마 enum (png · jpeg · jpg · svg+xml · webp) 밖 · sizes 가 "WxH" · "any" 밖 = 그 필드만 뺀다
 remotes            필수*  plugin.mcp.url → [{ type: "streamable-http", url }]. url = http(s). 없음 = 오류 (packages 도 못 만들어 * 둘 중 하나가
                           없다). loopback · http 주소 = 경고: Registry 에 공개 주소가 아니면 쓸모없다 (게시 때 거부되는지 미확인, 경고만)
@@ -941,6 +943,7 @@ namespace (name 앞 절반) = 아래 순서로 첫 번째. 결정적이며 네�
    Registry 의 비교 규칙 미확인). 게시 = mcp-publisher login github
 2. plugin.homepage 의 호스트가 도메인 (점이 있고 IP · localhost 아님, github.com · gitlab.com 아님) → 호스트를 거꾸로 (www. 는 뺀다)
    예: https://example.com → com.example, https://mcp.example.com → com.example.mcp. 게시 = login dns · http (도메인 소유 증명)
+   .local · .internal 같은 비공개 이름도 막지 않는다. 도메인 소유 확인은 게시 때 Registry 가 한다
 3. 둘 다 아님 = 오류 INVALID_PLUGIN: "registry: the server name needs a namespace: set plugin.repository (https://github.com/<owner>/<repo>)
    or plugin.homepage (a domain you own)"
 ```
