@@ -202,6 +202,11 @@ CLI             값 = 지금 출력 그대로 (--json = structuredContent 와 �
 ctx.principal    요청 주체. 서버가 요청마다 Authorization 헤더에서 추출 (CLI 원격 실행 · MCP 동일). CLI 로컬 실행 · MCP stdio = kind local
 ctx.caller       호출자 맥락. 표면 · 행위자 · client (아래 호출자 맥락)
 ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (CLI 는 SIGINT 에서 스트림을 닫는다), CLI 로컬 = SIGINT, MCP stdio = notifications/cancelled
+                 abort 된 signal.reason = AbortReason (Error, name "AbortError", 읽기 전용 kind). 원인을 가른다:
+                   cancelled     요청자가 취소: notifications/cancelled · tasks/cancel · CLI 로컬 SIGINT
+                   shutdown      서버가 내려간다: SIGTERM · SIGINT 종료 · close() · stdin EOF 상한 초과
+                   disconnected  응답 연결이 끊김: MCP · HTTP API 의 응답 스트림 종료 (CLI 원격 SIGINT 도 서버에는 이것. task 는 tasks/cancel 이라 cancelled)
+                 핸들러는 ctx.signal.reason 이 AbortReason 인지 보고 kind 를 읽는다. 실행 · 감사 판정 (INTERRUPTED · 이벤트 버림) 은 kind 와 무관하게 signal.aborted 기준
 ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
                  kind = confirm (boolean) · input (schema 로 검증된 값) · url (boolean, §12.4)
@@ -770,7 +775,7 @@ transport
 discover       server/discover 구현
 헤더 검증      MCP-Protocol-Version · Mcp-Method · Mcp-Name 누락 · 본문 불일치 = 400 + -32020 HeaderMismatch
 응답           진행률 없는 요청 = application/json, 진행률 있는 요청 = text/event-stream (X-Accel-Buffering: no)
-취소           SSE 응답 스트림 종료 = 취소. ctx.signal abort, 이후 메시지 전송 없음
+취소           SSE 응답 스트림 종료 = 취소. ctx.signal abort (reason kind disconnected), 이후 메시지 전송 없음
 목록           tools/list 에 ttlMs · cacheScope, 정렬 순서 고정. expose 사용 시 cacheScope private (§4 표면별 노출)
 서명 키        MRTR requestState 서명 = secret (§12.1). 다중 인스턴스 · 재시작을 넘는 재시도는 secret 공유가 필요
 ```
@@ -815,7 +820,7 @@ stdio
 실행           mext dev --stdio · mext serve --stdio · mext start --stdio. 핸들러를 같은 프로세스에서 실행 (로컬 모드, ctx.principal.kind = local)
 메시지         stdin · stdout 줄 단위 JSON-RPC. stdout 에는 MCP 메시지만, 그 외 출력은 stderr
                (console.* · process.stdout.write 모두. Bun 의 console 은 process.stdout.write 를 거치지 않는다)
-취소           notifications/cancelled → ctx.signal abort
+취소           notifications/cancelled → ctx.signal abort (reason kind cancelled)
 종료           stdin EOF = 새 요청 없음. 진행 중 요청은 응답을 쓴 뒤 종료 (아래 종료 줄)
 해당 없음      헤더 검증 · Origin · 바인딩 · Authorization
 ```
@@ -849,7 +854,7 @@ conn.onNotification
 종료           stdin EOF = 새 요청을 받지 않고, 진행 중 요청이 응답을 쓸 때까지 기다린 뒤 cleanup · 종료 (exit 0).
                EOF 부터 5초 안에 끝나지 않은 요청 = abort (응답 없음) · stderr 1줄 · exit 1
                진행 중 = id 있는 요청 중 응답 · notifications/cancelled 가 아직 없는 것
-               close() · SIGINT · SIGTERM = 진행 중 요청 즉시 abort. notifications/cancelled = 그 요청 즉시 abort (지금과 같다)
+               close() · SIGINT · SIGTERM = 진행 중 요청 즉시 abort (reason kind shutdown). notifications/cancelled = 그 요청 즉시 abort (kind cancelled)
                그 뒤 cleanup 완료 후 종료 (상한 5초). onConnect · cleanup 예외 = stderr 보고, 연결 유지
                대상 = mext dev --stdio · mext serve --stdio · mext start --stdio · <bin> mcp serve
 HTTP           stateless 라 서버 발신 경로 없음. onConnect 무시
@@ -1909,12 +1914,12 @@ heartbeat       실행 프로세스가 10초마다 갱신. 30초 넘게 없으�
 ctx.ask         재실행 없이 대기. status input_required + inputRequests 기록 → tasks/update 답으로 resolve
                 답 수신 = bus (없으면 store 1초 폴링)
 tasks/update    답 기록 후 빈 result. 모르는 키 · 이미 답한 키 무시
-tasks/cancel    취소 기록 후 빈 result → 실행 프로세스 ctx.signal abort → cancelled. 핸들러가 끝까지 가면 그 결과
+tasks/cancel    취소 기록 후 빈 result → 실행 프로세스 ctx.signal abort (reason kind cancelled) → cancelled. 핸들러가 끝까지 가면 그 결과
 ctx.task         task 실행의 ctx 에만 { taskId }. 핸들러가 지금 task 인지 가른다 (예: tasks 클라이언트면 끝까지 대기, 아니면 일정 시간 뒤 진행 중 결과 반환).
                  같은 명령어도 동기 실행 (확장 미선언 · state 없음) 이면 undefined
 ctx.progress    statusMessage 갱신 (message, 없으면 "progress/total")
 ttl             종료 후 ttlMs 동안 tasks/get, 이후 없는 task
-종료 신호        SIGTERM · SIGINT = 실행 중 task 취소 → cancelled 기록 (cleanup 상한 5초)
+종료 신호        SIGTERM · SIGINT = 실행 중 task 취소 (ctx.signal reason kind shutdown) → cancelled 기록 (cleanup 상한 5초)
 관측            span = task 실행 전체. onCommandError 규칙 = §11
 CLI 원격         tasks 확장 선언. task 응답 = 종료까지 tasks/get 폴링 (pollIntervalMs). 진행 표시 = statusMessage
                 input_required = 동기 MRTR 과 같은 프롬프트 → tasks/update. SIGINT = tasks/cancel 후 exit 130
