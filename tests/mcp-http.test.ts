@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { z } from "zod"
 import {
   CommandError,
+  createMcpFetchHandler,
   createRegistry,
   defineCommand,
   invoke,
@@ -15,7 +16,9 @@ import {
   OutputValidationError,
   startMcpHttpServer,
   unauthenticated,
+  type McpAuthContext,
   type McpHttpOptions,
+  type MextApp,
   type McpHttpServer,
   type Principal,
   type Registry,
@@ -727,3 +730,118 @@ async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
     await new Promise((r) => setTimeout(r, 10))
   }
 }
+
+describe("auth 두 번째 인자 { app } (config.auth)", () => {
+  interface TokenApp {
+    tokens: Map<string, Principal>
+    revoked: Set<string>
+  }
+  const makeApp = (): TokenApp => ({
+    tokens: new Map([["opaque-1", { id: "user_opaque", kind: "token", scopes: ["*"] } as Principal]]),
+    revoked: new Set(["opaque-revoked"]),
+  })
+  // ctx.app 과 비교하려고 명령어가 app 을 돌려준다
+  let seenByCommand: unknown
+  const appRegistry = createRegistry({
+    commands: [
+      {
+        id: "whoami",
+        command: defineCommand({
+          description: "Who am I",
+          input: z.object({}),
+          readOnly: true,
+          execute: (_input, ctx) => {
+            seenByCommand = ctx.app
+            return { id: ctx.principal.id }
+          },
+        }),
+      },
+    ],
+  })
+  const authOf = (seen: unknown[]) => async ({ authorization }: { authorization: string | undefined }, { app }: McpAuthContext) => {
+    seen.push(app)
+    const token = authorization?.replace(/^Bearer\s+/i, "")
+    const store = app as unknown as TokenApp | undefined
+    if (token === undefined || store === undefined || store.revoked.has(token)) throw unauthenticated("invalid_token")
+    const principal = store.tokens.get(token)
+    if (!principal) throw unauthenticated("invalid_token")
+    return principal
+  }
+
+  test("POST /mcp: app 의 저장소로 토큰 조회 · 명령어 ctx.app 과 같은 인스턴스 · 프로세스당 1회 생성", async () => {
+    const seen: unknown[] = []
+    const app = makeApp()
+    let created = 0
+    await withServer(
+      {
+        registry: appRegistry,
+        app: () => {
+          created++
+          return app as unknown as MextApp
+        },
+        auth: authOf(seen),
+      },
+      async ({ url }) => {
+        const ok = await call(url, "execute", { command: "whoami" }, { headers: { Authorization: "Bearer opaque-1" } })
+        assert.deepEqual(ok.structuredContent, { id: "user_opaque" })
+        assert.equal(seenByCommand, app)
+        assert.equal(seen[0], app)
+        for (const token of ["opaque-revoked", "unknown"]) {
+          const res = await rpc(url, "tools/list", {}, { headers: { Authorization: `Bearer ${token}` } })
+          assert.equal(res.status, 401, token)
+          await res.body?.cancel()
+        }
+        assert.equal(created, 1)
+        assert.ok(seen.every((a) => a === app))
+      },
+    )
+  })
+
+  test("HTTP API · routes · meta 경로도 같은 app", async () => {
+    const seen: unknown[] = []
+    const app = makeApp()
+    const handler = createMcpFetchHandler({
+      registry: appRegistry,
+      app: () => app as unknown as MextApp,
+      auth: authOf(seen),
+      api: { versions: { v1: { status: "current" } } },
+      meta: { access: "auth", info: { name: "t", builtAt: "2026-01-01T00:00:00Z", environment: "test" } },
+      routes: [{ path: "/me", methods: ["GET"], load: async () => ({ auth: true, GET: (_r, ctx) => Response.json({ app: ctx.app === app }) }) }],
+    })
+    const headers = { Authorization: "Bearer opaque-1" }
+    const base = "http://127.0.0.1:3100"
+    const apiRes = await handler.fetch(new Request(`${base}/v1/openapi.json`, { headers }))
+    await apiRes.body?.cancel()
+    const route = await handler.fetch(new Request(`${base}/me`, { headers }))
+    assert.equal(route.status, 200)
+    assert.deepEqual(await route.json(), { app: true })
+    const metaRes = await handler.fetch(new Request(`${base}/.well-known/mext`, { headers }))
+    assert.equal(metaRes.status, 200)
+    await metaRes.body?.cancel()
+    const revoked = await handler.fetch(new Request(`${base}/.well-known/mext`, { headers: { Authorization: "Bearer opaque-revoked" } }))
+    assert.equal(revoked.status, 401)
+    await revoked.body?.cancel()
+    assert.ok(seen.length >= 3, String(seen.length))
+    assert.ok(seen.every((a) => a === app))
+  })
+
+  test("app 미설정 프로젝트: 1인자 auth 그대로 · 2인자 auth 는 app = undefined", async () => {
+    const seen: unknown[] = []
+    await withServer({ auth: bearerAuth }, async ({ url }) => {
+      const read = await call(url, "execute", { command: "ping" }, { headers: { Authorization: "Bearer admin" } })
+      assert.equal((read.structuredContent as { principal: string }).principal, "user_admin")
+    })
+    await withServer(
+      {
+        auth: (_req, ctx) => {
+          seen.push(ctx.app)
+          return TOKENS.admin!
+        },
+      },
+      async ({ url }) => {
+        await call(url, "execute", { command: "ping" })
+        assert.deepEqual(seen, [undefined])
+      },
+    )
+  })
+})

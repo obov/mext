@@ -17,7 +17,7 @@ import { iconsProblem, inlineIcons, type Icon } from "./icons.ts"
 import type { TypesConfig } from "./typegen.ts"
 import type { Transport } from "./instrumentation.ts"
 import { allowedHostProblem, type AllowedHosts, type AllowedOrigins } from "./mcp/host.ts"
-import type { McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
+import type { McpAuthContext, McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
 import { routeOptionsProblem, type RouteOptions } from "./route.ts"
 import { stateProblem, type MextState } from "./state.ts"
@@ -54,9 +54,11 @@ export interface MextConfig {
   /**
    * HTTP 전용. 요청마다 주체 생성. 잘못된 토큰 = unauthenticated() throw.
    * req = { authorization, headers, surface, client } (McpAuthRequest). client 는 자가 신고 값 (판정 근거 아님).
+   * 두 번째 인자 { app } (McpAuthContext, 선택) = ctx.app 과 같은 인스턴스 (onStart 로 만든 DB 등). 불투명 토큰 · 철회 목록 조회용.
+   * app · onStart 미설정 = undefined. api.auth · route export auth · 루트 메타도 같은 인자. 1인자 auth (req) => … 는 그대로 동작.
    * 반환 Principal 의 actor · surface 가 ctx.caller 의 행위자 · 논리 표면을 정한다 (spec §4)
    */
-  auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
+  auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
   /** MCP 노출 방식. 기본 "execute". command = 명령어별 도구 (§12.2) */
   tools?: "execute" | "split" | "command"
   /**

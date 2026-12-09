@@ -9,7 +9,7 @@ import { errorExtras, isCommandError, isMextError, MextError, unauthenticated, t
 import { exposedRegistry } from "../expose.ts"
 import { reportCommandError, type Instrumentation } from "../instrumentation.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
-import type { McpAuthRequest } from "../mcp/http.ts"
+import type { McpAuthContext, McpAuthRequest } from "../mcp/http.ts"
 import { createAskSession, createRequestStateSigner, hasPending, type AskSession, type RequestStateBinding } from "../mcp/mrtr.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { SettingsValues } from "../settings.ts"
@@ -31,8 +31,10 @@ export interface HttpApiOptions {
   api: ResolvedApi
   table: HttpPathTable
   /** api.auth 가 없을 때 쓰는 최상위 auth. 둘 다 없음 = ANONYMOUS */
-  auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
+  auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
   app?: () => Promise<MextApp>
+  /** auth 의 두 번째 인자 ({ app }). 없음 = { app: undefined } */
+  authContext?: () => Promise<McpAuthContext>
   resourceUpdated?: (uri: string) => Promise<void>
   /** ctx.settings (specs/extensions.md §3.3). 없음 = {} */
   settings?: (principal: Principal) => Promise<SettingsValues>
@@ -299,12 +301,15 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
   async function principalOf(request: Request, url: URL): Promise<Principal | Response> {
     if (!authenticate) return ANONYMOUS
     try {
-      const principal = await authenticate({
-        authorization: request.headers.get("authorization") ?? undefined,
-        headers: new Headers(request.headers),
-        surface: "http",
-        client: clientOf(request.headers.get(CLIENT_HEADER)),
-      })
+      const principal = await authenticate(
+        {
+          authorization: request.headers.get("authorization") ?? undefined,
+          headers: new Headers(request.headers),
+          surface: "http",
+          client: clientOf(request.headers.get(CLIENT_HEADER)),
+        },
+        options.authContext ? await options.authContext() : { app: undefined },
+      )
       assertCallerFields(principal, "auth")
       return principal
     } catch (error) {

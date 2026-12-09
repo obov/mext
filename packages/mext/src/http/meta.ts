@@ -1,7 +1,7 @@
 import { surfaceOf } from "../caller.ts"
 import { isMextError, unauthenticated, type MextError } from "../errors.ts"
 import { exposedRegistry } from "../expose.ts"
-import type { McpAuthRequest } from "../mcp/http.ts"
+import type { McpAuthContext, McpAuthRequest } from "../mcp/http.ts"
 import { registryManifestHash } from "../mcp/server.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
@@ -69,7 +69,9 @@ interface MetaHandlerOptions {
   manifestHash?: string
   api?: ResolvedApi
   /** api.auth > 최상위 auth */
-  auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
+  auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
+  /** auth 의 두 번째 인자 ({ app }). 없음 = { app: undefined } */
+  authContext?: () => Promise<McpAuthContext>
   challenge: (error: MextError<"UNAUTHENTICATED">, url: URL) => string
   report: (error: unknown) => void
   /** 사용자 route 가 있는 경로 (routes/index.ts = "/", routes/health.ts = "/health"). 메타가 양보한다 */
@@ -124,12 +126,15 @@ export function createMetaHandler(options: MetaHandlerOptions): (request: Reques
   async function principalOf(request: Request, url: URL): Promise<Principal | Response> {
     if (!options.auth) return ANONYMOUS
     try {
-      const principal = await options.auth({
-        authorization: request.headers.get("authorization") ?? undefined,
-        headers: new Headers(request.headers),
-        surface: "http",
-        client: undefined,
-      })
+      const principal = await options.auth(
+        {
+          authorization: request.headers.get("authorization") ?? undefined,
+          headers: new Headers(request.headers),
+          surface: "http",
+          client: undefined,
+        },
+        options.authContext ? await options.authContext() : { app: undefined },
+      )
       assertCallerFields(principal, "auth")
       return principal
     } catch (error) {
