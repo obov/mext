@@ -1042,7 +1042,7 @@ state         재시작 = 새 자식의 새 state. memoryState 의 실행 중 ta
               includeHidden · input 기준), onerror 호출. tap 의 예외는 삼키고, tap 전달을 기다리지 않는다 (응답 · 프로젝트 sink 를 늦추지 않는다)
               명령어의 audit 함수 (target · summary · input) 는 프로젝트가 기록하지 않는 호출 (readOnly · audit 설정 없음) 에도 tap 을 위해 호출된다.
               그 예외는 프로젝트 onerror 로 가지 않는다
-이벤트 tap    미구현: 전부 (계획 = git log --grep "spec.mext.plan" 의 MYA-171). mext dev (HTTP) 만, events.mcp 가 있을 때 의미가 있다. 감사 tap 과 같은 방식:
+이벤트 tap    mext dev (HTTP) 만, events.mcp 가 있을 때 의미가 있다. 감사 tap 과 같은 방식:
               서버 자식이 전달 관측 레코드 (§11.3 '관측') 를 감독 프로세스로 넘기고, 감독 프로세스가 dev 전용 endpoint 로 내보낸다.
               용도 = mext inspect 의 구독 · 전달 표시 (inspector.md §6). 프로젝트 설정 (mext.config.ts) 을 바꾸지 않는다. 코드 경로 없음 = 감사 tap 과 같다
   endpoint    GET /__mext/dev/events. 응답 = NDJSON 스트림: 한 줄 = { "seq": <1부터 증가>, "record": EventObservation }. ?after=<seq> · 15초 keepalive ·
@@ -1458,7 +1458,7 @@ webhook-id       어댑터 규칙 (OpenAI = eventId, SEP = 메시지별, 재시�
                                        http.response.status_code (POST 했을 때) · error (고정 원인 요약: timeout 503 등). failed = span status ERROR
                  판정 구분 = 필터 불일치 (filtered) · 수신권 차단 (cancelled/denied) · 해제 · 만료 (cancelled/unsubscribed · expired) ·
                  전송 실패 (pending + status · attempt) · 소진 (failed/exhausted) · 수신 (delivered + 2xx). 명령 실패 = 이벤트 저장 없음 (§11.2)
-관측 (dev tap)   미구현: 전부 (MYA-171). mext dev 의 이벤트 tap (§10) 으로 같은 지점의 레코드를 내보낸다 (span 설정과 무관). payload · secret · callback URL · 서명 없음
+관측 (dev tap)   mext dev 의 이벤트 tap (§10) 으로 같은 지점의 레코드를 내보낸다 (span 설정과 무관). payload · secret · callback URL · 서명 없음
                  EventObservation = { type, at (ms), ... }
                  subscription = id · name · principalId · principalKind · createdAt · expiresAt · change (created · renewed · unsubscribed · gone)
                                 생성 · 갱신 (events/subscribe 성공) · 해제 (events/unsubscribe 로 실제 삭제) · 410 삭제. 해제 · gone 은 삭제한 구독의 값

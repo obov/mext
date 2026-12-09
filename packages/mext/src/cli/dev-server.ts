@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { relative, resolve } from "node:path"
 import type { AuditEvent } from "../audit.ts"
+import type { EventObservation } from "../events/observe.ts"
 import { httpServerOptions, isPluginOnlyProject, loadConfig, PLUGIN_ONLY_MESSAGE, mcpDeclarations, projectVersion, resolveCommandsDir, resolvePromptsDir, resolveResourcesDir, resolveRoutesDir, startApp } from "../config.ts"
 import { loadProjectInstrumentation } from "../instrumentation.ts"
 import { createMcpHttpHandler } from "../mcp/http.ts"
@@ -34,6 +35,8 @@ export type DevChildMessage =
   | { type: "error"; message: string; pluginOnly?: true }
   /** 감사 tap (spec §10): 호출 1건의 감사 이벤트 */
   | { type: "audit"; event: AuditEvent }
+  /** 이벤트 tap (spec §10): 구독 · 전달 관측 레코드 1건 (§11.3 '관측') */
+  | { type: "events"; record: EventObservation }
   /** 화면 번들 입력 파일 (절대 경로, specs/apps.md §9). 감시 대상 추가 */
   | { type: "watch"; files: string[] }
 | {
@@ -133,6 +136,12 @@ async function main(): Promise<void> {
     ...(meta ? { meta } : {}),
     ...mcpDeclarations(config, process.env, projectVersion(cwd)),
     audit: tapped.audit,
+    // 이벤트 tap: events.mcp 가 있을 때만 worker · 어댑터가 부른다. 전달을 기다리지 않는다
+    eventsRuntime: {
+      observe: (record) => {
+        if (process.connected) process.send!({ type: "events", record } satisfies DevChildMessage, undefined, {}, () => {})
+      },
+    },
     server: httpServerOptions(config),
     onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
   })
