@@ -1,0 +1,9 @@
+{
+  "default": "ada",
+  "profiles": {
+    "ada": { "description": "고객 ada (자기 주문의 이벤트만 받는다)", "token": { "env": "ORDERS_ADA_TOKEN" } },
+    "bob": { "description": "고객 bob (ada 의 주문 이벤트는 받지 않는다)", "token": { "env": "ORDERS_BOB_TOKEN" } },
+    "ops": { "description": "운영 (orders:admin = 모든 주문의 이벤트)", "token": { "env": "ORDERS_OPS_TOKEN" } },
+    "viewer": { "description": "scopes 없음 (events/subscribe = Forbidden)", "token": { "env": "ORDERS_VIEWER_TOKEN" } }
+  }
+}

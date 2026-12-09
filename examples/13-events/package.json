@@ -1,0 +1,24 @@
+{
+  "name": "mext-example-13-events",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "mext": "node --conditions=src ../../packages/mext/src/cli/bin.ts",
+    "dev": "node --conditions=src ../../packages/mext/src/cli/bin.ts dev --port 3330",
+    "build": "node --conditions=src ../../packages/mext/src/cli/bin.ts build",
+    "start": "node --conditions=src ../../packages/mext/src/cli/bin.ts start --port 3330",
+    "typecheck": "tsc --noEmit",
+    "ship": "node --conditions=src scripts/ship-batch.ts",
+    "inspect": "node --conditions=src ../../packages/mext/src/cli/bin.ts inspect",
+    "test:events": "node --conditions=src ../../packages/mext/src/cli/bin.ts test --target openai"
+  },
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "typescript": "^7.0.2"
+  }
+}

@@ -24,6 +24,11 @@ ctx.emit(정의, payload)  defineEvent 결과를 그대로 넘겨 낸다: ctx.em
              명령어 events 에 선언하지 않은 정의 (이름만 같은 다른 정의 포함) = TypeError · 타입 오류. 이름 형태는 그대로. 사양: specs/mext.md §11.2 · §11.3
 ```
 
+```text
+examples/13-events  MCP Events 운영형 예제 (orders): 서버 · CLI (mext run) · 배치 (createPublisher) 가 같은 SQLite 파일을 쓰는 공유 durable store (참조 구현, 공식 패키지 아님) ·
+             ctx.emit(정의) · 구독 인자 필터 · 수신권 (canReceive) · 외부 표현 · 재시작 뒤 미전달 이벤트 전달 · mext test --target openai events 단계. 사양: specs/mext.md §8 · §11.3
+```
+
 ### 수정
 
 ```text

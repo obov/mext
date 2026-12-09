@@ -929,6 +929,9 @@ Skill 은 Command 없이도 배포된다: commands/ 없이 skills/ 와 plugin �
                    도메인 상태 승인 (요청 → 사람 승인 → 실행) · 공식 MCP Inspector --app-info (CI)
 11-todo-app        MCP Apps 호스트 실측 (specs/apps.md §10.8): 할 일 화면 · 화면 전용 명령어 2개 (authorize) · needsApproval 경로 ·
                    감사 NDJSON · 요청 기록 프록시 (capabilities · _meta) · 공식 MCP Inspector --app-info (CI)
+13-events          MCP Events 운영형 (§11.3): 공유 SQLite EventStore (참조 구현, store.durable) · 명령어 ctx.emit(정의) · 구독 인자 필터 (match) · 수신권 (canReceive) · 외부 표현 (external) ·
+                   요청 밖 발행 (createPublisher, 배치 스크립트) · 별도 CLI 프로세스가 낸 이벤트를 서버 worker 가 전달 · 재시작 뒤 미전달 이벤트 전달 ·
+                   mext test --target openai events 단계 (CI, 가상 callback 호스트)
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.

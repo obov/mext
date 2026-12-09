@@ -68,5 +68,6 @@ Production build: `npx mext build` → `npx mext start` (output in `.mext/`, not
 | [10-apps](10-apps/README.md) | MCP Apps views (`ui`), view-only command (`authorize`), domain-state approval, official MCP Inspector `--app-info`. README in Korean |
 | [11-todo-app](11-todo-app/README.md) | MCP Apps host measurement: todo view, two view-only commands, `needsApproval` path, audit NDJSON, request-log proxy, test levels L1 to L4. README in Korean |
 | [12-skills-plugin](12-skills-plugin/README.md) | Plugin-only project (no `commands/`): one Agent Skill as a ChatGPT and Claude plugin, `skills.exclude`, upload ZIP. README in Korean |
+| [13-events](13-events/README.md) | MCP Events in production shape: shared SQLite store (reference implementation), `ctx.emit(definition)`, out-of-request publish (`createPublisher`), subscription filters, receive permission, external representation, `mext test --target openai` events step. README in Korean |
 
 The per-example READMEs are in Korean.
