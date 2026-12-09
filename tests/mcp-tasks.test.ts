@@ -217,6 +217,20 @@ describe("tasks 확장: 선언 · 생성 · 결과", () => {
     assert.deepEqual(done.result.structuredContent, { released: true })
   })
 
+  test("ctx.task: task 실행 = CreateTaskResult 의 taskId, 동기 (확장 미선언) · CLI 로컬 (invoke) = undefined", async () => {
+    const { result: created } = await callTool(server.url, "jobs.whoami", {})
+    assert.equal(created.resultType, "task")
+    const done = await pollTask(server.url, created.taskId, (t) => t.status === "completed")
+    assert.deepEqual(done.result.structuredContent, { taskId: created.taskId })
+
+    const { result: sync } = await callTool(server.url, "jobs.whoami", {}, { capabilities: { elicitation: {} } })
+    assert.equal(sync.resultType, "complete")
+    assert.deepEqual(sync.structuredContent, { taskId: null })
+
+    const local = await invoke(registry, "jobs.whoami", {}, { principal: { id: "local", kind: "local", scopes: ["*"] } })
+    assert.deepEqual(local.value, { taskId: null })
+  })
+
   test("확장 미선언 클라이언트 · task 아닌 명령어 = 동기", async () => {
     const { result } = await callTool(server.url, "jobs.deploy", { env: "qa" }, { capabilities: { elicitation: {} } })
     assert.equal(result.resultType, "complete")
