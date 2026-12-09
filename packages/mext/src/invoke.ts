@@ -15,6 +15,7 @@ import {
 import { splitResult, type ContentBlock } from "./content.ts"
 import { auditHidden, startAudit, type AuditConfig, type AuditTrail } from "./audit.ts"
 import { startEvents, type EventBuffer, type EventsConfig, type MextEvent } from "./events.ts"
+import type { EventDef } from "./events/define.ts"
 import { callerOf, surfaceOf, type BuiltinSurface, type ReportedClient } from "./caller.ts"
 import type { Ask, AskRequest, Command, CommandContext, InputSchema, MextApp, ProgressUpdate } from "./command.ts"
 import { approvalRequired, attachErrorExtras, inputDeclined, isCommandError, isMextError, MextError, type ArgumentIssue } from "./errors.ts"
@@ -627,7 +628,7 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions, 
     app: options.app ?? ({} as MextApp),
     resourceUpdated: options.resourceUpdated ?? noResourceUpdates,
     settings: options.settings ?? noSettings,
-    emit: (name, payload) => emitter.emit(name, payload),
+    emit: (target: string | EventDef, payload: unknown) => emitter.emit(target, payload),
   }
 }
 

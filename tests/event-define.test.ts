@@ -81,6 +81,47 @@ describe("defineEvent", () => {
   })
 })
 
+describe("ctx.emit(정의 객체, payload)", () => {
+  const other = defineEvent({ name: "todo.created", payload: z.object({ id: z.string() }) })
+  const byDef = defineCommand({
+    description: "emit by definition",
+    input: z.object({ mode: z.enum(["ok", "undeclared", "same-name", "bad"]) }),
+    events: [todoCreated, todoDone],
+    execute({ mode }, ctx) {
+      if (mode === "ok") {
+        ctx.emit(todoCreated, { id: "t1", owner: "local:tester", text: " milk " })
+        ctx.emit(todoDone, { id: "t1" })
+      }
+      // @ts-expect-error 선언하지 않은 정의
+      if (mode === "undeclared") ctx.emit(undeclared, { id: "t1" })
+      // @ts-expect-error 이름만 같은 다른 정의
+      if (mode === "same-name") ctx.emit(other, { id: "t1" })
+      // @ts-expect-error payload 타입 = 정의의 payload
+      if (mode === "bad") ctx.emit(todoDone, { id: 1 })
+      return { ok: true }
+    },
+  })
+  const undeclared = defineEvent({ name: "todo.deleted", payload: z.object({ id: z.string() }) })
+  const reg = createRegistry({ commands: [{ id: "todos.by-def", command: byDef }] })
+  const run = async (mode: string, stored: MextEvent[] = []) =>
+    invoke(reg, "todos.by-def", { mode }, { principal: tester, persistEvent: async (event) => void stored.push(event) })
+
+  test("이름 형태와 같은 이벤트 (name · payload 파싱 결과) 를 성공한 호출만 발행한다", async () => {
+    const stored: MextEvent[] = []
+    await run("ok", stored)
+    assert.deepEqual(stored.map((e) => [e.name, e.payload, e.command]), [
+      ["todo.created", { id: "t1", owner: "local:tester", text: "milk" }, "todos.by-def"],
+      ["todo.done", { id: "t1" }, "todos.by-def"],
+    ])
+  })
+
+  test("미선언 정의 · 이름만 같은 다른 정의 · 스키마 불일치 = TypeError (이름 형태와 같은 메시지)", async () => {
+    await assert.rejects(run("undeclared"), /ctx\.emit: event "todo\.deleted" is not declared in todos\.by-def events/)
+    await assert.rejects(run("same-name"), /ctx\.emit: event "todo\.created" is not declared in todos\.by-def events/)
+    await assert.rejects(run("bad"), /ctx\.emit: payload for "todo\.done" does not match its schema: id:/)
+  })
+})
+
 describe("저장 경로 (persistEvent)", () => {
   const run = async (options: { persist?: (event: MextEvent) => Promise<void>; events?: EventsConfig; audit?: AuditEvent[]; fail?: boolean; span?: SpanLog }) => {
     const auditConfig = options.audit ? { sink: (event: AuditEvent) => void options.audit!.push(event) } : undefined
