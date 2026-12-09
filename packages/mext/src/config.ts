@@ -54,8 +54,8 @@ export interface MextConfig {
   /**
    * HTTP 전용. 요청마다 주체 생성. 잘못된 토큰 = unauthenticated() throw.
    * req = { authorization, headers, surface, client } (McpAuthRequest). client 는 자가 신고 값 (판정 근거 아님).
-   * 두 번째 인자 { app } (McpAuthContext, 선택) = ctx.app 과 같은 인스턴스 (onStart 로 만든 DB 등). 불투명 토큰 · 철회 목록 조회용.
-   * app · onStart 미설정 = undefined. api.auth · route export auth · 루트 메타도 같은 인자. 1인자 auth (req) => … 는 그대로 동작.
+   * 두 번째 인자 { app } (McpAuthContext, 선택). app() = ctx.app 과 같은 인스턴스 (onStart 로 만든 DB 등) 를 돌려준다. 불투명 토큰 · 철회 목록 조회용.
+   * 호출할 때만 app 을 만든다 (부르지 않으면 onStart 에 영향받지 않음). app · onStart 미설정 = undefined 로 resolve. api.auth · route export auth · 루트 메타도 같은 인자. 1인자 auth (req) => … 는 그대로 동작.
    * 반환 Principal 의 actor · surface 가 ctx.caller 의 행위자 · 논리 표면을 정한다 (spec §4)
    */
   auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>

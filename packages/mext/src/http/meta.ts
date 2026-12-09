@@ -13,6 +13,8 @@ import { manifestApi, type ResolvedApi } from "./config.ts"
  * releaseId · builtAt 등 값은 시작 시 정해서 넘긴다 (http/release.ts · manifest.release)
  */
 
+const NO_APP: McpAuthContext = { app: async () => undefined }
+
 export const META_PATH = "/.well-known/mext"
 export const HEALTH_PATH = "/health"
 
@@ -70,8 +72,8 @@ interface MetaHandlerOptions {
   api?: ResolvedApi
   /** api.auth > 최상위 auth */
   auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
-  /** auth 의 두 번째 인자 ({ app }). 없음 = { app: undefined } */
-  authContext?: () => Promise<McpAuthContext>
+  /** auth 의 두 번째 인자. 없음 = app() 가 undefined */
+  authContext?: McpAuthContext
   challenge: (error: MextError<"UNAUTHENTICATED">, url: URL) => string
   report: (error: unknown) => void
   /** 사용자 route 가 있는 경로 (routes/index.ts = "/", routes/health.ts = "/health"). 메타가 양보한다 */
@@ -133,7 +135,7 @@ export function createMetaHandler(options: MetaHandlerOptions): (request: Reques
           surface: "http",
           client: undefined,
         },
-        options.authContext ? await options.authContext() : { app: undefined },
+        options.authContext ?? NO_APP,
       )
       assertCallerFields(principal, "auth")
       return principal

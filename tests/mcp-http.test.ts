@@ -758,7 +758,8 @@ describe("auth 두 번째 인자 { app } (config.auth)", () => {
       },
     ],
   })
-  const authOf = (seen: unknown[]) => async ({ authorization }: { authorization: string | undefined }, { app }: McpAuthContext) => {
+  const authOf = (seen: unknown[]) => async ({ authorization }: { authorization: string | undefined }, context: McpAuthContext) => {
+    const app = await context.app()
     seen.push(app)
     const token = authorization?.replace(/^Bearer\s+/i, "")
     const store = app as unknown as TokenApp | undefined
@@ -768,7 +769,7 @@ describe("auth 두 번째 인자 { app } (config.auth)", () => {
     return principal
   }
 
-  test("POST /mcp: app 의 저장소로 토큰 조회 · 명령어 ctx.app 과 같은 인스턴스 · 프로세스당 1회 생성", async () => {
+  test("POST /mcp: app() 의 저장소로 토큰 조회 · 명령어 ctx.app 과 같은 인스턴스 · 프로세스당 1회 생성", async () => {
     const seen: unknown[] = []
     const app = makeApp()
     let created = 0
@@ -833,14 +834,73 @@ describe("auth 두 번째 인자 { app } (config.auth)", () => {
     })
     await withServer(
       {
-        auth: (_req, ctx) => {
-          seen.push(ctx.app)
+        auth: async (_req, ctx) => {
+          seen.push(await ctx.app())
           return TOKENS.admin!
         },
       },
       async ({ url }) => {
         await call(url, "execute", { command: "ping" })
         assert.deepEqual(seen, [undefined])
+      },
+    )
+  })
+
+  test("lazy: 1인자 auth 는 app 을 만들지 않는다 · 실패하는 onStart 에서도 공개 요청 (/health · 메타) 정상", async () => {
+    let created = 0
+    const handler = createMcpFetchHandler({
+      registry: appRegistry,
+      app: () => {
+        created++
+        throw new Error("onStart failed")
+      },
+      auth: bearerAuth,
+      meta: { access: "public", info: { name: "t", builtAt: "2026-01-01T00:00:00Z", environment: "test" } },
+    })
+    const base = "http://127.0.0.1:3100"
+    for (const path of ["/health", "/.well-known/mext"]) {
+      for (const headers of [{} as Record<string, string>, { Authorization: "Bearer admin" }]) {
+        const res = await handler.fetch(new Request(`${base}${path}`, { headers }))
+        assert.equal(res.status, 200, path)
+        await res.body?.cancel()
+      }
+    }
+    const list = await handler.fetch(
+      new Request(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": VERSION, "Mcp-Method": "tools/list", Authorization: "Bearer admin" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": VERSION, "io.modelcontextprotocol/clientCapabilities": {} } } }),
+      }),
+    )
+    assert.equal(list.status, 200)
+    await list.body?.cancel()
+    assert.equal(created, 0)
+  })
+
+  test("app() 실패 = 해당 요청 500 (+ onerror), 다음 요청에서 재시도", async () => {
+    const app = makeApp()
+    let created = 0
+    const errors: unknown[] = []
+    await withServer(
+      {
+        registry: appRegistry,
+        app: () => {
+          if (++created === 1) throw new Error("onStart failed")
+          return app as unknown as MextApp
+        },
+        auth: authOf([]),
+        onerror: (e) => errors.push(e),
+      },
+      async ({ url }) => {
+        const headers = { headers: { Authorization: "Bearer opaque-1" } }
+        const first = await rpc(url, "tools/list", {}, headers)
+        assert.equal(first.status, 500)
+        await first.body?.cancel()
+        assert.equal(errors.length, 1)
+        const second = await rpc(url, "tools/list", {}, headers)
+        assert.equal(second.status, 200)
+        await second.body?.cancel()
+        assert.equal(created, 2)
       },
     )
   })

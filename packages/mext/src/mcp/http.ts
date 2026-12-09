@@ -46,10 +46,11 @@ export interface McpAuthRequest {
  */
 export interface McpAuthContext {
   /**
-   * ctx.app 과 같은 인스턴스 (onStart 로 만든 DB 등. 프로세스당 1회). 불투명 토큰 · 철회 목록 조회용.
-   * app · onStart 미설정 = undefined. 생성 실패 = auth 예외와 같음 (500 + onerror, 다음 요청에서 재시도)
+   * ctx.app 과 같은 인스턴스 (onStart 로 만든 DB 등. 프로세스당 1회) 를 돌려주는 함수. 불투명 토큰 · 철회 목록 조회용.
+   * 호출할 때만 app 을 만든다 (부르지 않는 auth 는 onStart 에 영향받지 않는다). app · onStart 미설정 = undefined 로 resolve.
+   * 생성 실패 = app() reject = auth 예외와 같음 (500 + onerror, 다음 요청에서 재시도)
    */
-  app: MextApp | undefined
+  app: () => Promise<MextApp | undefined>
 }
 
 export interface McpHttpOptions {
@@ -187,7 +188,7 @@ export interface McpFetchHandler {
 export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler {
   // ctx.app = 프로세스당 1회. 명령어 · route · auth 가 공유
   const app = options.app ? onceApp(options.app) : undefined
-  const authContext = authContextOf(app)
+  const authContext: McpAuthContext = { app: async () => (app ? await app() : undefined) }
   const resourceUpdated = resourceUpdatedFn(options.state)
   const report = reporter(options.onerror)
   const originOk = originJudge(options.server?.allowedOrigins, report)
@@ -295,7 +296,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
             surface: defaultSurface("http"),
             client: reportedClientOf(parsed),
           },
-          await authContext(),
+          authContext,
         )
         // actor · surface 형식 오류 = auth 예외와 같음 (500 + onerror)
         assertCallerFields(principal, "auth")
@@ -450,7 +451,7 @@ function routeGuard(
   options: McpHttpOptions,
   originOk: (origin: string) => Promise<boolean>,
   report: (error: unknown) => void,
-  authContext: () => Promise<McpAuthContext>,
+  authContext: McpAuthContext,
 ): RouteGuard {
   const warned = new Set<string>()
   const challenge = (error: MextError<"UNAUTHENTICATED">, request: Request): Response => {
@@ -482,7 +483,7 @@ function routeGuard(
             client: undefined,
             route,
           },
-          await authContext(),
+          authContext,
         )
         assertCallerFields(principal, "auth")
       } catch (error) {
@@ -504,7 +505,7 @@ function httpApiHandler(
   report: (error: unknown) => void,
   maxBodyBytes: number,
   originOk: (origin: string) => Promise<boolean>,
-  authContext: () => Promise<McpAuthContext>,
+  authContext: McpAuthContext,
 ): HttpApiHandler {
   const { api, table } = assertHttpPaths(options.registry, options.api, options.routes ?? [], options.apiVersionFiles ?? [])
   const title = options.apiTitle ?? options.name ?? "mext"
@@ -536,11 +537,6 @@ function httpApiHandler(
   })
 }
 
-/** auth 의 두 번째 인자. app = ctx.app 과 같은 once 인스턴스 (app 없음 = undefined) */
-function authContextOf(app: (() => Promise<MextApp>) | undefined): () => Promise<McpAuthContext> {
-  return async () => ({ app: app ? await app() : undefined })
-}
-
 function settingsReader(runtime: SettingsRuntime): (principal: Principal) => Promise<SettingsValues> {
   return (principal) => runtime.read(principal)
 }
@@ -550,7 +546,7 @@ function metaHandler(
   options: McpHttpOptions,
   meta: MetaOptions,
   report: (error: unknown) => void,
-  authContext: () => Promise<McpAuthContext>,
+  authContext: McpAuthContext,
 ): (request: Request, url: URL) => Promise<Response | undefined> {
   const api = resolveApi(options.api)
   const auth = api?.auth ?? options.auth

@@ -26,6 +26,8 @@ import { actionPath, type HttpPathEntry, type HttpPathTable } from "./paths.ts"
  * Host 검사 · OAuth well-known 은 앞 단계 (mcp/http.ts) 가 먼저 한다. 이전 버전 = 변환 파일 체인 (§7, convert.ts) · 상태 헤더 · retired 410 (§6)
  */
 
+const NO_APP: McpAuthContext = { app: async () => undefined }
+
 export interface HttpApiOptions {
   registry: Registry
   api: ResolvedApi
@@ -33,8 +35,8 @@ export interface HttpApiOptions {
   /** api.auth 가 없을 때 쓰는 최상위 auth. 둘 다 없음 = ANONYMOUS */
   auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
   app?: () => Promise<MextApp>
-  /** auth 의 두 번째 인자 ({ app }). 없음 = { app: undefined } */
-  authContext?: () => Promise<McpAuthContext>
+  /** auth 의 두 번째 인자. 없음 = app() 가 undefined */
+  authContext?: McpAuthContext
   resourceUpdated?: (uri: string) => Promise<void>
   /** ctx.settings (specs/extensions.md §3.3). 없음 = {} */
   settings?: (principal: Principal) => Promise<SettingsValues>
@@ -308,7 +310,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
           surface: "http",
           client: clientOf(request.headers.get(CLIENT_HEADER)),
         },
-        options.authContext ? await options.authContext() : { app: undefined },
+        options.authContext ?? NO_APP,
       )
       assertCallerFields(principal, "auth")
       return principal
