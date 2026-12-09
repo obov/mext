@@ -1416,7 +1416,7 @@ claim            pending ∧ nextAt ≤ now 또는 processing ∧ lease 만료. 
                  callback 재검사 (allowlist · 공개 IP) → 서명 (그 시점 구독의 secret) → POST (10초) → settle(token)
 재시도           5xx · 408 · 425 · 429 · 401 · 403 · 네트워크 · timeout · hook throw = pending (지수 backoff 1s × 2^n, 최대 10분, jitter).
                  maxAttempts (기본 10) · maxAgeMs (기본 24h, emit 기준) 중 먼저 닿으면 failed(exhausted). 401 · 403 재시도 = secret 교체
-                 경쟁 대비 잠정 (T9 실측 뒤 확정). 410 = 구독 삭제 + 대기 Delivery cancelled(gone) · 413 = failed(too_large) · 그 밖 4xx = failed(rejected)
+                 경쟁 대비 (SEP 호스트용으로 유지. T9: ChatGPT 는 같은 구독의 secret 을 바꾸지 않아 401 은 소진까지 실패한다). 410 = 구독 삭제 + 대기 Delivery cancelled(gone) · 413 = failed(too_large) · 그 밖 4xx = failed(rejected)
 lease            leaseMs (기본 60초) ≥ hook 2개 (5초 × 2) + DNS · POST (10초) + 상태 기록 여유. 시작 시 검사 (짧으면 시작 오류)
 fencing          processing 행의 모든 상태 변경 (delivered · 재시도 · failed · cancelled) = 현재 token 일치일 때만. 늦은 worker 의 settle = false (무시)
                  fencing 은 store 상태의 일관성만 지킨다. 외부 webhook 중복 전송은 막지 못한다 (lease 만료 뒤 늦은 POST 는 이미 나갔다)
@@ -1568,7 +1568,23 @@ ChatGPT 실측 (T1-C, 2026-12-09. Work · dots, 커넥터 No authentication + �
 실패 처리          subscribe 오류 → 같은 url 로 events/unsubscribe (정리) 후 재시도 1회, 사용자에게 "등록 서비스 오류"
 ```
 
-미결 (T9 실측, MYA-65): secret 교체 여부 · 서명 불일치 응답 코드 · 전달 실패 (4xx · 5xx · timeout) 시 ChatGPT 동작 · 장애로 만료된 뒤 재구독 · OAuth 사용자 2명 격리
+ChatGPT 실측 (T9 단일 주체, 2026-12-09. Work, 커넥터 No authentication, todo-app 에 SQLite 참조 store 를 임시로 연결, TTL 3분):
+
+```text
+정식 구현 회귀    구독 → 저장 → fanout → 전달 (2xx) → agent 실행 (원래 대화에 결과). 요청 밖 발행 (다른 프로세스의 publish) 도 같다
+갱신              만료 약 35초 전 같은 키로 재구독. secret · callback url 같음, createdAt 유지 (refreshed)
+재시작 복구       구독 = durable store 에 남아 재구독 없이 계속. 서버 중단 중 발행된 이벤트 = 재시작 직후 fanout · 전달
+장애 (서버 다운)  갱신 실패 → 2회씩 재시도, 간격 약 2배 (34초 · 63초 · 124초 · 244초 …). 만료 뒤 복구되면 같은 키로 재구독 (created, 같은 secret · url).
+                  만료 중 이벤트 = 대상 없음 (설계대로 미전달)
+중복              같은 webhook-id 재전송 = 200, agent 는 1번만 실행 (호스트가 webhook-id 로 거른다)
+callback 응답     서명 불일치 · 오래된 timestamp = 401 "Invalid MCP webhook signature or body". x-mcp-subscription-id 없음 = 400.
+                  Task 일시 중지 (unsubscribe 뒤) = 200 이지만 agent 미실행. 재개 = 새 callback url · 새 secret (새 구독 id) 으로 subscribe,
+                  옛 url = 404. 410 은 관측되지 않음 (해제는 호스트가 events/unsubscribe 로 알린다)
+secret 교체       갱신 · 장애 뒤 재구독 = 교체 없음. 교체 = 일시 중지 → 재개 (새 url · secret). mext 처리 = 새 구독 (기존 구독은 unsubscribe 로 삭제)
+Cloudflare        callback 앞단이 일부 User-Agent 를 1010 으로 막는다 (Python urllib). mext (node http, UA 없음) 는 통과
+```
+
+미결 (T9 실측, MYA-65): OAuth 사용자 2명 격리 · 토큰 갱신과 자동 재구독 · 권한 철회 (OAuth 인가 서버 필요)
 
 ## 12. 상태 · MCP 확장 기능
 
