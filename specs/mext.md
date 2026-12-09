@@ -295,7 +295,11 @@ client          MCP clientInfo. 2026-07-28 = 요청 _meta, stdio 2025 = initiali
 ```
 
 ```ts
-auth: (req) => Principal | Promise<Principal>
+auth: (req, { app }) => Principal | Promise<Principal>
+// 두 번째 인자 { app } (McpAuthContext) 는 선택. 1인자 auth (req) => … 는 그대로 동작
+// app   ctx.app 과 같은 인스턴스 (onStart 로 만든 DB 등. 프로세스당 1회). 불투명 토큰 · 철회 목록 조회용.
+//       app · onStart 미설정 = undefined. 생성 실패 = auth 예외와 같음 (500 + onerror, 다음 요청에서 재시도).
+//       api.auth · route export auth · 루트 메타 경로도 같은 두 번째 인자를 받는다
 // req = { authorization, headers, surface, client }
 //   authorization   Authorization 헤더 원문
 //   headers         요청 헤더 (Web Headers). 세션 쿠키 · 프록시가 붙인 헤더
