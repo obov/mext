@@ -120,12 +120,16 @@ function fold() {
   const start = html.indexOf("/* @fold:start")
   const end = html.indexOf("/* @fold:end */")
   assert.ok(start > 0 && end > start)
-  const inner = runInNewContext(`${html.slice(start, end)}\n;({ foldEvents, filterEvents })`) as { foldEvents: (r: unknown, now: number) => unknown; filterEvents: (f: unknown, filter: unknown) => unknown }
+  const inner = runInNewContext(`${html.slice(start, end)}\n;({ foldEvents, filterEvents, mergeEvents, describeDelivery, describeAttempt, EVENTS_LIMIT })`) as Record<string, (...args: unknown[]) => unknown> & { EVENTS_LIMIT: number }
   // 다른 realm 의 객체 = JSON 을 거쳐 이 realm 의 값으로 (deepEqual 이 prototype 까지 본다)
   const plain = (value: unknown): any => JSON.parse(JSON.stringify(value))
   return {
-    foldEvents: (records: EventObservation[], now: number) => plain(inner.foldEvents(records, now)),
-    filterEvents: (fold: unknown, filter: { name: string; outcome: string }) => plain(inner.filterEvents(fold, filter)),
+    foldEvents: (records: EventObservation[], now: number) => plain(inner.foldEvents!(records, now)),
+    filterEvents: (fold: unknown, filter: { name: string; outcome: string }) => plain(inner.filterEvents!(fold, filter)),
+    mergeEvents: (base: unknown[], extra: unknown[]) => plain(inner.mergeEvents!(base, extra)) as unknown[],
+    describeDelivery: (d: unknown, fmt: (ms: number) => string) => plain(inner.describeDelivery!(d, fmt)) as { cls: string; text: string },
+    describeAttempt: (a: unknown, fmt: (ms: number) => string) => plain(inner.describeAttempt!(a, fmt)) as { cls: string; text: string },
+    limit: inner.EVENTS_LIMIT,
   }
 }
 
@@ -223,5 +227,45 @@ describe("웹 UI 이벤트 탭: API", () => {
       },
       { noSource: true },
     )
+  })
+
+  test("최종 상태 = 정산된 (settled) 마지막 레코드. settled false = 펼침에만 (시도 수 · 상태에 넣지 않는다). pending 최종 행 문구 · 경고색", () => {
+    const api = fold()
+    const d = (attempt: number, outcome: string, extra: Record<string, unknown> = {}, at = attempt) => ({ type: "delivery", at, eventId: "e1", subscriptionId: "s1", deliveryId: "d1", attempt, outcome, settled: true, ...extra })
+    const fmt = (ms: number) => `@${ms}`
+    const records = [
+      { type: "fanout", at: 0, eventId: "e1", name: "todo.created", candidates: 1, targets: 1, filtered: 0 },
+      d(1, "pending", { status: 503, error: "http_5xx 503", nextAt: 900 }),
+      d(2, "delivered", { status: 204 }),
+      d(2, "pending", { status: 503, nextAt: 950, settled: false }, 5),
+    ] as unknown as EventObservation[]
+    const [row] = api.foldEvents(records, 0).deliveries
+    assert.deepEqual([row.outcome, row.tries, row.status, row.nextAt], ["delivered", 2, 204, undefined])
+    assert.equal(row.attempts.length, 3)
+    assert.match(api.describeAttempt(row.attempts[2], fmt).text, /superseded \(lease lost\)/)
+    assert.deepEqual(api.describeDelivery(row, fmt), { cls: "ok", text: "2 attempts · status 204" })
+    // pending 이 최종 = 경고색 + 재시도 대기 문구 (마지막 status 유지)
+    const waiting = api.foldEvents(records.slice(0, 2), 0).deliveries[0]
+    assert.deepEqual(api.describeDelivery(waiting, fmt), { cls: "warn", text: "1 attempt · retry pending (attempt 1, next @900) · status 503" })
+    assert.equal(api.describeAttempt(waiting.attempts[0], fmt).cls, "warn")
+    // failed · cancelled = 오류색 + reason, attempt 0 = 0 attempts
+    const failed = api.foldEvents([d(1, "failed", { reason: "exhausted", status: 503 })] as unknown as EventObservation[], 0).deliveries[0]
+    assert.deepEqual(api.describeDelivery(failed, fmt), { cls: "bad", text: "1 attempt · exhausted · status 503" })
+    const early = api.foldEvents([d(0, "cancelled", { reason: "unsubscribed" })] as unknown as EventObservation[], 0).deliveries[0]
+    assert.deepEqual(api.describeDelivery(early, fmt), { cls: "bad", text: "0 attempts · unsubscribed" })
+    assert.match(api.describeAttempt(early.attempts[0], fmt).text, /^before the first attempt/)
+    // 이름 · outcome 필터
+    const view = api.foldEvents(records, 0)
+    assert.equal(api.filterEvents(view, { name: "todo.created", outcome: "pending" }).deliveries.length, 0)
+    assert.equal(api.filterEvents(view, { name: "todo.created", outcome: "delivered" }).deliveries.length, 1)
+  })
+
+  test("mergeEvents: 내용으로 중복 제거 (재연결 · 보관분과 스트림이 겹쳐도 한 번), 상한 500 은 오래된 것부터 버린다", () => {
+    const api = fold()
+    const rec = (n: number) => ({ type: "fanout", at: n, eventId: `e${n}`, name: "todo.created", candidates: 1, targets: 1, filtered: 0 })
+    assert.deepEqual(api.mergeEvents([rec(1), rec(2)], [rec(2), rec(3)]).map((r: any) => r.at), [1, 2, 3])
+    assert.deepEqual(api.mergeEvents([], [rec(1), rec(1)]).length, 1)
+    const many = api.mergeEvents(Array.from({ length: 498 }, (_, i) => rec(i)), [rec(498), rec(499), rec(500), rec(501)]) as { at: number }[]
+    assert.deepEqual([api.limit, many.length, many[0]!.at, many.at(-1)!.at], [500, 500, 2, 501])
   })
 })
