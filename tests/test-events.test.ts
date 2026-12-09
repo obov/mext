@@ -31,13 +31,32 @@ after(() => rmSync(tmp, { recursive: true, force: true }))
 type Item = { status: string; message: string }
 type Report = { ok: boolean; steps: { name: string; status: string; items: Item[] }[] }
 
+interface FixtureOptions {
+  events?: boolean
+  examples?: boolean
+  /** note.tagged 를 같은 명령어가 함께 낸다 (노출 이벤트 2개) */
+  second?: boolean
+  /** config.state (영속 · 공유 state 대역) */
+  state?: boolean
+  /** note.created scopes (주체에 없음 = 구독 Forbidden) */
+  eventScopes?: boolean
+  /** notes.add scopes (주체에 없음 = PERMISSION_DENIED) */
+  commandScopes?: boolean
+  /** note.created 구독 인자 필수 */
+  requiredArgs?: boolean
+}
+
 /** 시험 프로젝트: note.created (canReceive = 소유자만, FIXTURE_LEAK=1 = 누구나) · notes.add (examples) · 토큰 a · b */
-async function fixture(name: string, options: { events?: boolean; examples?: boolean } = {}): Promise<string> {
+async function fixture(name: string, options: FixtureOptions = {}): Promise<string> {
   const dir = join(tmp, name)
   mkdirSync(join(dir, "commands/notes"), { recursive: true })
   mkdirSync(join(dir, "inspect"), { recursive: true })
   await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir")
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name, type: "module", private: true }))
+  const receive = `canReceive: (payload, subscriber) => {
+    if (process.env.FIXTURE_LEAK === "throw") throw new Error("authz down")
+    return process.env.FIXTURE_LEAK === "1" || payload.owner === subscriber.id
+  },`
   writeFileSync(
     join(dir, "events.ts"),
     `import { z } from "zod"
@@ -46,28 +65,36 @@ export const noteCreated = defineEvent({
   name: "note.created",
   description: "A note was added",
   payload: z.object({ id: z.string(), owner: z.string() }),
-  canReceive: (payload, subscriber) => {
-    if (process.env.FIXTURE_LEAK === "throw") throw new Error("authz down")
-    return process.env.FIXTURE_LEAK === "1" || payload.owner === subscriber.id
-  },
+  ${options.eventScopes ? 'scopes: ["notes:admin"],' : ""}
+  ${options.requiredArgs ? "arguments: z.object({ tag: z.string() })," : ""}
+  ${receive}
   external: { schema: z.object({ id: z.string() }), data: (p) => ({ id: p.id }) },
+})
+export const noteTagged = defineEvent({
+  name: "note.tagged",
+  description: "A note was tagged",
+  payload: z.object({ id: z.string(), owner: z.string() }),
+  ${receive}
 })
 `,
   )
+  const events = options.second ? "[noteCreated, noteTagged]" : "[noteCreated]"
   writeFileSync(
     join(dir, "commands/notes/add.ts"),
     `import { z } from "zod"
 import { defineCommand } from "@obov/mext"
-import { noteCreated } from "../../events.ts"
+import { noteCreated, noteTagged } from "../../events.ts"
 let n = 0
 export default defineCommand({
   description: "Add a note",
   input: z.object({ text: z.string() }),
   ${options.examples === false ? "" : 'examples: [{ text: "hello" }],'}
-  events: [noteCreated],
+  ${options.commandScopes ? 'scopes: ["notes:write"],' : ""}
+  events: ${events},
   execute({ text }, ctx) {
     const id = "n-" + ++n
     ctx.emit("note.created", { id, owner: ctx.principal.id })
+    ${options.second ? 'ctx.emit("note.tagged", { id, owner: ctx.principal.id })' : ""}
     return { id, text }
   },
 })
@@ -75,8 +102,8 @@ export default defineCommand({
   )
   writeFileSync(
     join(dir, "mext.config.ts"),
-    `import { ANONYMOUS, defineConfig, unauthenticated } from "@obov/mext"
-import { noteCreated } from "./events.ts"
+    `import { ANONYMOUS, defineConfig, memoryState, unauthenticated } from "@obov/mext"
+import { noteCreated, noteTagged } from "./events.ts"
 const TOKENS: Record<string, string> = { "token-a": "alice", "token-b": "bob" }
 export default defineConfig({
   auth({ authorization }) {
@@ -85,7 +112,8 @@ export default defineConfig({
     if (id === undefined) throw unauthenticated("invalid_token")
     return { id, kind: "token", scopes: [] }
   },
-  ${options.events === false ? "" : 'events: { mcp: { expose: [noteCreated], callbackHosts: ["10.0.0.1", "hooks.example.com"] } },'}
+  ${options.state ? "state: memoryState()," : ""}
+  ${options.events === false ? "" : `events: { mcp: { expose: ${events}, callbackHosts: ["10.0.0.1", "hooks.example.com"] } },`}
 })
 `,
   )
@@ -174,6 +202,52 @@ describe("events 단계 (가상 callback 호스트)", () => {
       { status: "fail", message: 'note.created: notes.add {"text":"hello"} as a: callback to a: signature mismatch' },
       { status: "pass", message: "note.created: b did not receive a's event (canReceive)" },
     ])
+  })
+
+  test("이벤트 2개를 같은 명령어로: 이벤트마다 (주체, 이벤트) URL · secret, 앞 이벤트 구독이 다음 발행에 섞이지 않는다 = pass", async () => {
+    const result = await step(await fixture("two-events", { second: true }), TOKENS)
+    assert.equal(result.status, "pass", JSON.stringify(result.items))
+    assert.deepEqual(result.items.map((i) => i.message), [
+      "note.created: subscribe as a: challenge answered (signature ok)",
+      "note.created: subscribe as b: challenge answered (signature ok)",
+      'note.created: notes.add {"text":"hello"} as a: a received it (signature ok, 2xx)',
+      "note.created: b did not receive a's event (canReceive)",
+      "note.tagged: subscribe as a: challenge answered (signature ok)",
+      "note.tagged: subscribe as b: challenge answered (signature ok)",
+      'note.tagged: notes.add {"text":"hello"} as a: a received it (signature ok, 2xx)',
+      "note.tagged: b did not receive a's event (canReceive)",
+    ])
+  })
+
+  test("challenge 가 가상 호스트에 오지 않은 구독 = fail. config.state 는 실행마다 메모리 (이전 실행의 검증 캐시로 건너뛰지 않는다)", async () => {
+    // 중간에서 verification 에 대신 답한다 (가상 호스트는 challenge 를 받지 못함)
+    const answer = (send: typeof fetch): typeof fetch =>
+      async (url, init) => {
+        const body = typeof init?.body === "string" ? (JSON.parse(init.body) as { type?: string; challenge?: string }) : {}
+        return body.type === "verification" ? Response.json({ challenge: body.challenge }) : send(url, init)
+      }
+    const stateful = await fixture("stateful", { state: true })
+    const skipped = await step(stateful, TOKENS, { intercept: answer })
+    assert.equal(skipped.status, "fail")
+    assert.deepEqual(skipped.items, [
+      { status: "fail", message: "note.created: subscribe as a: subscribed without a verification request" },
+      { status: "fail", message: "note.created: subscribe as b: subscribed without a verification request" },
+    ])
+    // 같은 config (같은 state 객체) 로 다시 = 매번 challenge
+    for (let i = 0; i < 2; i++) assert.equal((await step(stateful, TOKENS)).status, "pass")
+  })
+
+  test("warn · info: 구독 거부 (Forbidden) · 발행 명령어 거부 (PERMISSION_DENIED) = warn (미검증), 구독 인자 필수 = info (skip)", async () => {
+    const forbidden = await step(await fixture("event-scopes", { eventScopes: true }), TOKENS)
+    assert.equal(forbidden.status, "warn")
+    assert.deepEqual(forbidden.items.map((i) => i.status), ["warn", "warn"])
+    assert.match(forbidden.items[0]!.message, /^note\.created: subscribe as a: -32024 Forbidden \(rejected by the server; not verified\)$/)
+    const denied = await step(await fixture("command-scopes", { commandScopes: true }), TOKENS)
+    assert.equal(denied.status, "warn")
+    assert.deepEqual(denied.items.at(-1)!.status, "warn")
+    assert.match(denied.items.at(-1)!.message, /^note\.created: notes\.add \{"text":"hello"\} as a: PERMISSION_DENIED \(rejected by the server; not verified\): /)
+    const args = await step(await fixture("required-args", { requiredArgs: true }), TOKENS)
+    assert.deepEqual(args, { name: "events", status: "skip", items: [{ status: "info", message: "note.created: subscription arguments are required (not checked)" }] })
   })
 
   test("주체 토큰 없음 = skip (미검증): A 값 없음 · B 후보 값 없음 · 토큰 없는 프로필 지정", async () => {

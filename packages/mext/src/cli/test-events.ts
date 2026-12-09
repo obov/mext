@@ -4,9 +4,10 @@ import { httpServerOptions, mcpDeclarations, projectVersion, resolveCommandsDir,
 import { MextBuildError } from "../errors.ts"
 import type { DeliveryWorker } from "../events/worker.ts"
 import { memoryEventStore } from "../events/store.ts"
-import { createInspector, type CallRecord } from "../inspect/inspector.ts"
+import { createInspector, type CallRecord, type Inspector } from "../inspect/inspector.ts"
 import { resolveProfile, ProfileUnavailableError, type Profile, type ProfileSet } from "../inspect/profiles.ts"
-import { createMcpFetchHandler } from "../mcp/http.ts"
+import { createMcpFetchHandler, type McpFetchHandler } from "../mcp/http.ts"
+import { memoryState } from "../state.ts"
 import { createRemoteClient, isRecord, RemoteRpcError, RemoteUnauthorizedError, type RemoteClient } from "../remote/client.ts"
 import type { Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
@@ -78,31 +79,37 @@ export async function eventsStep(input: EventsStepInput): Promise<TestStep> {
   // 서버의 events 보고 (전달 실패 · hook 예외) = stderr 대신 모아서 미수신 항목에 붙인다
   const reports: string[] = []
   const { maxBodyBytes } = httpServerOptions(config)
+  const declarations = withoutAudit(mcpDeclarations(config, env, projectVersion(input.cwd)))
   const started = await startApp(config, "http", () => {})
-  const handler = createMcpFetchHandler({
-    registry,
-    ...(started.app ? { app: started.app } : {}),
-    ...(config.auth ? { auth: config.auth } : {}),
-    ...(config.tools ? { tools: config.tools } : {}),
-    ...withoutAudit(mcpDeclarations(config, env, projectVersion(input.cwd))),
-    // 시험 구독 · 이벤트 = 이 실행의 메모리 store (프로젝트 공유 store 의 다른 worker 가 가상 URL 로 보내지 않게)
-    events: { ...config.events, store: memoryEventStore(), onerror: (error) => void reports.push(describeReport(error)) },
-    eventsRuntime: {
-      fetch: input.intercept ? input.intercept(host.fetch) : host.fetch,
-      resolve: async () => [VIRTUAL_ADDRESS],
-      worker: (w) => void (worker = w),
-    },
-    // Host · Origin 은 in-process 주소 (loopback) 기준. 본문 상한만 프로젝트 값
-    server: { ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}) },
-  })
-  const inProcess: typeof fetch = (url, init) => handler.fetch(new Request(url, init))
-  const inspector = createInspector({ url: IN_PROCESS_URL, profiles: input.profiles, env, fetch: inProcess })
+  let handler: McpFetchHandler | undefined
+  let inspector: Inspector | undefined
   try {
+    handler = createMcpFetchHandler({
+      registry,
+      ...(started.app ? { app: started.app } : {}),
+      ...(config.auth ? { auth: config.auth } : {}),
+      ...(config.tools ? { tools: config.tools } : {}),
+      ...declarations,
+      // state = 이 실행의 메모리 (callback 검증 캐시 · settings 를 프로젝트 영속 · 공유 state 에 쓰지 않고, 이전 실행의 검증 캐시로 challenge 를 건너뛰지 않게)
+      ...(declarations.state !== undefined ? { state: memoryState() } : {}),
+      // 시험 구독 · 이벤트 = 이 실행의 메모리 store (프로젝트 공유 store 의 다른 worker 가 가상 URL 로 보내지 않게)
+      events: { ...config.events, store: memoryEventStore(), onerror: (error) => void reports.push(describeReport(error)) },
+      eventsRuntime: {
+        fetch: input.intercept ? input.intercept(host.fetch) : host.fetch,
+        resolve: async () => [VIRTUAL_ADDRESS],
+        worker: (w) => void (worker = w),
+      },
+      // Host · Origin 은 in-process 주소 (loopback) 기준. 본문 상한만 프로젝트 값
+      server: { ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}) },
+    })
+    const mcpHandler = handler
+    const inProcess: typeof fetch = (url, init) => mcpHandler.fetch(new Request(url, init))
+    inspector = createInspector({ url: IN_PROCESS_URL, profiles: input.profiles, env, fetch: inProcess })
     const clients = new Map([a, b].map((p) => [p.name, subjectClient(p, env, inProcess)]))
     for (const plan of plans) items.push(...(await scenario(plan, a.name, b.name, clients, host, inspector, () => worker, input.waitMs ?? DELIVERY_WAIT_MS, reports)))
   } finally {
-    inspector.close()
-    await handler.close()
+    inspector?.close()
+    await handler?.close()
     await started.close()
   }
   return { name: "events", status: statusOf(items), items }
@@ -180,17 +187,19 @@ function subjectClient(profile: Profile, env: Record<string, string | undefined>
 
 interface Received {
   subject: string
+  /** 구독한 이벤트 (URL 단위) */
+  event: string
   kind: "verification" | "event"
+  /** 본문 name (이벤트 전달) */
   name?: string
-  status: number
 }
 
-/** 가상 callback 호스트: URL 경로 = 주체, secret = 그 주체가 구독에 보낸 값. 서명 · 시각 검증, challenge 응답 */
+/** 가상 callback 호스트: URL 경로 = (주체, 이벤트), secret = 그 구독에 보낸 값. 서명 · 시각 검증, challenge 응답 */
 function virtualHost(hostname: string) {
-  const subjects = new Map<string, { subject: string; secret: string }>()
+  const subjects = new Map<string, { subject: string; event: string; secret: string }>()
   const received: Received[] = []
-  const problems: { subject: string; kind: Received["kind"]; problem: string }[] = []
-  const urlOf = (subject: string) => `https://${hostname}/mext-test/${encodeURIComponent(subject)}`
+  const problems: { subject: string; event: string; kind: Received["kind"]; problem: string }[] = []
+  const urlOf = (subject: string, event: string) => `https://${hostname}/mext-test/${encodeURIComponent(subject)}/${encodeURIComponent(event)}`
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : input.toString()
     const headers = new Headers(init?.headers)
@@ -207,25 +216,25 @@ function virtualHost(hostname: string) {
     const kind: Received["kind"] = json?.type === "verification" ? "verification" : "event"
     const problem = signatureProblem(target.secret, headers, body)
     if (problem !== undefined) {
-      problems.push({ subject: target.subject, kind, problem })
+      problems.push({ subject: target.subject, event: target.event, kind, problem })
       return new Response(null, { status: 401 })
     }
     if (kind === "verification") {
-      received.push({ subject: target.subject, kind, status: 200 })
+      received.push({ subject: target.subject, event: target.event, kind })
       return Response.json({ challenge: json?.challenge })
     }
-    received.push({ subject: target.subject, kind, ...(typeof json?.name === "string" ? { name: json.name } : {}), status: 204 })
+    received.push({ subject: target.subject, event: target.event, kind, ...(typeof json?.name === "string" ? { name: json.name } : {}) })
     return new Response(null, { status: 204 })
   }
   return {
     fetch,
     received,
     problems,
-    /** 주체의 callback URL · 새 secret 등록 */
-    register(subject: string): { url: string; secret: string } {
+    /** (주체, 이벤트) 의 callback URL · 새 secret 등록 */
+    register(subject: string, event: string): { url: string; secret: string } {
       const secret = `whsec_${randomBytes(32).toString("base64")}`
-      subjects.set(urlOf(subject), { subject, secret })
-      return { url: urlOf(subject), secret }
+      subjects.set(urlOf(subject, event), { subject, event, secret })
+      return { url: urlOf(subject, event), secret }
     },
   }
 }
@@ -255,14 +264,16 @@ async function scenario(
 ): Promise<TestItem[]> {
   const { event } = plan
   const items: TestItem[] = []
-  const problemsOf = (subject: string, kind: Received["kind"]) => host.problems.filter((p) => p.subject === subject && p.kind === kind)
+  const problemsOf = (subject: string, kind: Received["kind"]) => host.problems.filter((p) => p.subject === subject && p.event === event && p.kind === kind)
+  const challenged = (subject: string) => host.received.some((r) => r.subject === subject && r.event === event && r.kind === "verification")
   // 1. 구독 (둘 다). challenge 응답 = 가상 호스트가 서명 검증 후 echo
   const subscribed = new Set<string>()
   for (const subject of [a, b]) {
-    const { url, secret } = host.register(subject)
+    const { url, secret } = host.register(subject, event)
     const outcome = await subscribe(clients.get(subject)!, { name: event, arguments: {}, delivery: { mode: "webhook", url, secret }, cursor: null })
     const bad = problemsOf(subject, "verification")
     if (bad.length > 0) items.push({ status: "fail", message: `${event}: subscribe as ${subject}: verification request ${bad[0]!.problem}` })
+    else if (outcome.ok && !challenged(subject)) items.push({ status: "fail", message: `${event}: subscribe as ${subject}: subscribed without a verification request` })
     else if (outcome.ok) {
       subscribed.add(subject)
       items.push({ status: "pass", message: `${event}: subscribe as ${subject}: challenge answered (signature ok)` })
@@ -277,7 +288,7 @@ async function scenario(
     return items
   }
   // 3. 전달: worker 를 돌려 A 의 수신 (2xx) 까지, 그 뒤 한 번 더 (같은 fan-out 의 B 전달 마무리)
-  const deliveredTo = (subject: string) => host.received.some((r) => r.subject === subject && r.kind === "event" && r.name === event)
+  const deliveredTo = (subject: string) => host.received.some((r) => r.subject === subject && r.event === event && r.kind === "event")
   const deadline = Date.now() + waitMs
   while (!deliveredTo(a) && problemsOf(a, "event").length === 0 && Date.now() < deadline) {
     await worker()?.tick()

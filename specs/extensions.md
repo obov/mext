@@ -1031,10 +1031,13 @@ events 단계 (openai 단계 5). 이 프로젝트의 서버를 프로세스 안�
                   실호스트에서 확인). plugin 전용 프로젝트 = skip (§5.3). --target all = openai 단계에만
 서버              이 프로젝트 (mext.config.ts · commands/) 를 mext dev 와 같은 선언 (mcpDeclarations · auth · tools · app) 으로 프로세스 안에서.
                   다른 점: 이벤트 store = 이 실행의 메모리 store (config.events.store 를 쓰지 않는다: 공유 store 의 다른 worker 가
-                  가상 URL 로 보내지 않게) · 감사 sink 없음 · Host · Origin = in-process 주소 (loopback) 기준.
+                  가상 URL 로 보내지 않게) · state = 이 실행의 메모리 state (config.state 가 있을 때. callback 검증 캐시 · settings 를
+                  프로젝트 영속 · 공유 state 에 쓰지 않고, 이전 실행의 검증 캐시로 challenge 를 건너뛰지 않게) · 감사 sink 없음 ·
+                  Host · Origin = in-process 주소 (loopback) 기준.
                   callback 요청 = 가상 호스트 (주입 fetch), 이름 해석 = 공개 IP (주입 resolve). 명령어 · app · sink 는 실제로 실행된다
-가상 callback      URL = https://<callbackHosts 의 첫 이름 (IP 리터럴 아닌 것, 없으면 첫 항목)>/mext-test/<프로필> (allowlist 정확 일치)
-                  주체마다 새 secret (whsec_). 수신 = Standard Webhooks 검증 (webhook-id · webhook-timestamp ±5분 · webhook-signature v1),
+가상 callback      URL = https://<callbackHosts 의 첫 이름 (IP 리터럴 아닌 것, 없으면 첫 항목)>/mext-test/<프로필>/<이벤트> (allowlist 정확 일치)
+                  (주체, 이벤트) 마다 새 secret (whsec_), 수신 기록 · 문제도 (주체, 이벤트) 단위.
+                  수신 = Standard Webhooks 검증 (webhook-id · webhook-timestamp ±5분 · webhook-signature v1),
                   불일치 = 401 응답 + fail. verification = challenge echo, 이벤트 = 204
 주체              A · B = inspect/profiles.json 프로필. --events-as <a>,<b> (서로 다른 두 이름, 없는 이름 = 사용법 오류 exit 2)
                   없음 = A = --as (없으면 default) · B = A 가 아닌 프로필 중 토큰 (token 또는 headers) 이 있고 값이 읽히는 첫 프로필 (파일 순서)
@@ -1044,7 +1047,8 @@ events 단계 (openai 단계 5). 이 프로젝트의 서버를 프로세스 안�
                   점검한 이벤트 없음 = 단계 skip
 시나리오           이벤트마다: A · B 구독 (events/subscribe, 인자 {}, OpenAI 응답 프로필 = 확장 미선언) → challenge 응답 →
                   A 로 발행 명령어 실행 (그 프로필로 tools/call, 실서버 경로) → 전달 worker 를 돌려 A 수신 (상한 5초) → B 미수신 (격리)
-항목              pass  "<이벤트>: subscribe as <프로필>: challenge answered (signature ok)"
+항목              pass  "<이벤트>: subscribe as <프로필>: challenge answered (signature ok)" = 구독 성공 + 가상 호스트가 그 (주체, 이벤트) 의
+                        verification 을 받음. 받지 않은 구독 성공 = fail "subscribed without a verification request"
                   pass  "<이벤트>: <명령어> <예시 JSON> as <A>: <A> received it (signature ok, 2xx)"
                   pass  "<이벤트>: <B> did not receive <A>'s event (canReceive)"
                   fail  구독 오류 (-32602 · callback 검증 실패 등) · 서명 · 시각 불일치 · A 미수신 · B 가 A 의 이벤트 수신
