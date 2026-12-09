@@ -4,7 +4,8 @@
 MCP 출력 (도구 `_meta`) · 클라이언트별 배포 묶음 (target) · 시험을 만든다.
 작성 위치 = 명령어 파일 (`defineCommand` extensions) · `mext.config.ts` (`plugin` · `features` · `skills`) 두 곳.
 명령어 없이 Skill 만 묶는 plugin 전용 프로젝트 = §5.3. target 산출물은 전부 생성물이다.
-범위 = openai target (ChatGPT · Codex plugin) · claude target (Claude Chat · Cowork · Code plugin, §5.2). mext test = 두 target (§6 · §6.1).
+범위 = openai target (ChatGPT · Codex plugin) · claude target (Claude Chat · Cowork · Code plugin, §5.2) · registry target (공식 MCP Registry server.json, §5.5).
+mext test = 세 target (§6 · §6.1 · §6.2).
 
 ```text
 commands/todos/list.ts   extensions: { "com.openai": { entrypoints: ["global"] } }
@@ -16,7 +17,9 @@ mext.config.ts           plugin: { name, version, …, extensions: { "com.openai
         ├─ mext build --target openai ─► .mext/targets/openai/  plugin.json · mcp.json · skills/ · .app.json · assets
         ├─ mext build --target claude ─► .mext/targets/claude/  .claude-plugin/plugin.json · .mcp.json · skills/ · (marketplace.json) · assets
         ├─ mext test --target openai  ─► 산출물 검사 · 서버 점검 · 모의 호스트 (실서버 경로) · codex (선택) · 수동 체크리스트
-        └─ mext test --target claude  ─► 산출물 검사 · 서버 점검 (Claude 디렉터리 도구 요건) · claude plugin validate (선택) · 수동 체크리스트
+        ├─ mext test --target claude  ─► 산출물 검사 · 서버 점검 (Claude 디렉터리 도구 요건) · claude plugin validate (선택) · 수동 체크리스트
+        ├─ mext build --target registry ─► .mext/targets/registry/  server.json (공식 MCP Registry 형식, 기존 plugin 메타데이터만으로)
+        └─ mext test --target registry  ─► server.json 을 공식 스키마 규칙으로 검사 (서버 접속 없음) · 수동 체크리스트 (게시 = 사용자)
 ```
 
 ## 1. 용어
@@ -25,7 +28,7 @@ mext.config.ts           plugin: { name, version, …, extensions: { "com.openai
 기능 (feature)     카탈로그 항목 하나. 선언 스키마 · 출력 규칙 · 모의 호스트 · 점검을 가진 descriptor (defineFeature, §3)
 namespace          선언 · 출력의 역도메인 이름. Agent Plugins 1.0 §8 extensions 와 같은 규칙 (예 com.openai). 표준 출력 = "mcp"
 status             vendor = 한 클라이언트 전용 · proposed = 표준 제안 진행 중 · standard = MCP 사양 · 공식 확장에 들어감
-target             클라이언트별 배포 묶음 생성기 (mext build --target <이름>). openai · claude (all = 둘 다)
+target             클라이언트별 배포 묶음 생성기 (mext build --target <이름>). openai · claude (all = 둘 다) · registry (공개 목록 메타데이터, all 에 들지 않는다)
 선언 이름          standard 가 되기 전에는 벤더 문서의 이름 그대로 쓴다. mext 고유의 추상 이름을 만들지 않는다
                    예: extensions["com.openai"].entrypoints (OpenAI 문서의 _meta["openai/ui"].entrypoints)
 ```
@@ -572,9 +575,9 @@ UI 자원 출력      resourceMeta 규칙 = featureMeta 항목 { …, on: "uiRes
 
 ```text
 명령              mext build --target openai = mext build (§10 그대로) + .mext/targets/openai/ (plugin 루트)
-                  모르는 target = 사용법 오류 (openai · claude · all). plugin 설정 없음 = 사용법 오류
+                  모르는 target = 사용법 오류 (openai · claude · registry · all). plugin 설정 없음 = 사용법 오류
                   --target all = openai (§5) + claude (§5.2) 를 한 번에 (.mext/targets/openai/ · claude/). 두 묶음의 오류를 한 번에 보고,
-                  하나라도 오류면 둘 다 쓰지 않는다. --bundle · --archive = openai 전용 (all · claude 와 함께 = 사용법 오류)
+                  하나라도 오류면 둘 다 쓰지 않는다. registry 는 all 에 들지 않는다 (§5.5). --bundle · --archive = openai 전용 (all · claude · registry 와 함께 = 사용법 오류)
 산출물            .mext/targets/openai/
                   ├── plugin.json      $schema · name · version · description · author · homepage · repository · license · keywords ·
                   │                    extensions (com.openai = plugin 기능 emit 병합). 적은 키만, 이 순서
@@ -885,11 +888,96 @@ skills:
 Use the portable-docs skill to review docs/ in this pull request.
 ```
 
-## 6. `mext test --target openai · claude · all`
+### 5.5 registry target (`mext build --target registry`)
+
+공식 MCP Registry (https://registry.modelcontextprotocol.io) 게시용 `server.json`. 새 입력을 더하지 않는다:
+plugin 설정 (§2.2) · mcp.icons · 확장 선언의 표시 이름만으로 만든다. 스키마 = 저장소 modelcontextprotocol/registry 의
+`docs/reference/server-json/` 의 안정 버전 **2025-12-11** (`https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json`,
+2026-12-10 확인. 같은 폴더의 CHANGELOG 최신 날짜 항목 = 2025-12-11, 그 위 "Draft" 는 미공개 변경이라 따르지 않는다).
+사본 = tests/fixtures/registry/server.schema.2025-12-11.json (출처 · 해시 = 같은 폴더 SOURCE.md).
+
+```text
+명령              mext build --target registry = mext build + .mext/targets/registry/server.json. plugin 설정 없음 = 사용법 오류
+                  --bundle · --archive 와 함께 = 사용법 오류. 별도 CLI 명령 없음 (publish · login 을 하지 않는다, §7)
+all 과의 관계     --target all = openai + claude 만 (결정). registry 는 --target registry 로만 만든다.
+                  이유: server.json 은 Registry 의 필수 입력 (저장소 · 도메인으로 정한 namespace, 100자 이하 description, 공개 mcp.url) 이
+                  클라이언트 plugin 묶음에는 없던 조건이라 all 에 넣으면 기존 프로젝트의 --target all 이 새 오류로 깨진다 (§8)
+산출물            .mext/targets/registry/server.json 하나. 키 순서 = $schema name title description version websiteUrl repository icons remotes
+                  (있는 것만). 2칸 들여쓰기 + 끝 줄바꿈, 같은 입력 = 같은 바이트 (§5)
+build 출력        "Registry (registry): .mext/targets/registry/ (<name>@<version>, server.json)" + "Check: mext test --target registry ·
+                  Publish (you run it): mcp-publisher login <github | dns | http> && mcp-publisher publish". 게시 명령은 안내만 한다
+```
+
+스키마 필드 ↔ 기존 메타데이터 (차이표). 열 = 스키마 필드 · 필수 · 채우는 곳 · 못 채울 때.
+
+```text
+$schema            선택   고정 "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+name               필수   "<namespace>/<plugin.name>". 스키마 pattern ^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$ · 3~200자.
+                          plugin.name (소문자 · 숫자 · . · -) 은 뒤 절반 패턴 안. namespace (역도메인) = 아래 규칙, 못 정함 = 오류
+title              선택   extensions["com.anthropic"].displayName, 없으면 extensions["com.openai"].interface.displayName. 없음 = 키 없음.
+                          100자 초과 = 오류
+description        필수   plugin.description. 없음 = 오류. 100자 초과 (코드 포인트) = 오류 (자르지 않는다: 의미를 바꾸므로 설정에서 줄인다.
+                          다른 target 의 description 은 길이 제한이 없어 기존 값이 넘을 수 있다)
+version            필수   plugin.version (없으면 package.json version, §2.2). 없음 = 오류. 범위 (^ ~ > < = * x) · "latest" · 공백 = 오류
+                          (스키마 설명: 정확한 버전만, 범위 거부). 255자 이하
+websiteUrl         선택   plugin.homepage. URL (http · https) 아님 = 경고 후 키 없음
+repository         선택   plugin.repository 가 github.com · gitlab.com URL 이면 { url, source: "github" | "gitlab" } (url 은 .git · 끝 / 뺀 https).
+                          그 외 호스트 · URL 아님 = 경고 후 키 없음 (source 를 모른다). id (호스트의 저장소 번호) · subfolder = 채우지 않는다
+                          (id = 호스트 API 조회가 필요해 mext 가 네트워크를 쓰지 않는다. 필요하면 server.json 을 직접 고쳐 게시)
+icons              선택   mcp.icons 중 https URL (255자 이하) 만 { src, mimeType?, sizes?, theme? }. data: URI · 상대 경로 (mext 가 서버에
+                          인라인하는 형태) 는 Registry 가 https 만 받아 뺀다 = 하나라도 빠지면 경고 하나 ("<n> mcp.icons not https: …").
+                          mimeType 이 스키마 enum (png · jpeg · jpg · svg+xml · webp) 밖 · sizes 가 "WxH" · "any" 밖 = 그 필드만 뺀다
+remotes            필수*  plugin.mcp.url → [{ type: "streamable-http", url }]. url = http(s). 없음 = 오류 (packages 도 못 만들어 * 둘 중 하나가
+                          없다). loopback · http 주소 = 경고: Registry 에 공개 주소가 아니면 쓸모없다 (게시 때 거부되는지 미확인, 경고만)
+packages           선택   만들지 않는다. mext 서버는 배포 주소로 쓰는 원격 서버이고 mext 가 npm · PyPI · OCI 패키지를 게시하지 않는다
+                          (registryType · identifier · version · transport 를 알 수 없다). stdio 패키지 게시 = 후속 (§9)
+_meta              선택   만들지 않는다 (publisher-provided 메타데이터는 게시 도구 · 사용자 몫)
+```
+
+namespace (name 앞 절반) = 아래 순서로 첫 번째. 결정적이며 네트워크를 쓰지 않는다. 소유 확인 = Registry 가 게시 때 한다 (mext 는 확인하지 않는다).
+
+```text
+1. plugin.repository 가 https://github.com/<owner>/<repo> (.git · 끝 / 허용) → io.github.<owner>   (owner = URL 그대로, 대소문자 변환 없음.
+   Registry 의 비교 규칙 미확인). 게시 = mcp-publisher login github
+2. plugin.homepage 의 호스트가 도메인 (점이 있고 IP · localhost 아님, github.com · gitlab.com 아님) → 호스트를 거꾸로 (www. 는 뺀다)
+   예: https://example.com → com.example, https://mcp.example.com → com.example.mcp. 게시 = login dns · http (도메인 소유 증명)
+3. 둘 다 아님 = 오류 INVALID_PLUGIN: "registry: the server name needs a namespace: set plugin.repository (https://github.com/<owner>/<repo>)
+   or plugin.homepage (a domain you own)"
+```
+
+검사 (T3). 쓰기 전에 하고, 위반 = 빌드 오류 `INVALID_PLUGIN`. 두 층이다:
+
+```text
+입력 층     생성에 필요한 메타데이터 (위 표의 "오류" 항목) 가 없으면 생성하지 않고 plugin.<필드> 를 짚는 메시지로 보고 (예
+            "registry: plugin.description is required (the Registry needs 1~100 characters)")
+출력 층     생성한 server.json 을 스키마 규칙으로 다시 검사 (생성기 버그 · 길이 · 형식 위반을 막는 안전망): 필수 키 · 타입 · 문자열 길이 ·
+            pattern · enum · 배열 항목 · 모르는 키 (스키마는 닫지 않지만 mext 는 위 표의 키만 낸다) 없음.
+            구현 = 직접 검사 코드 (의존성 추가 없음). 공식 스키마 사본과 같은 판정인지는 저장소 시험이 사본으로 확인한다
+스키마 원본  mext 가 규칙을 코드로 가진다 (실행 중 내려받지 않는다, §5 와 같은 원칙). 스키마 버전을 올릴 때 = 사본 · SOURCE.md · 코드 · 이 절의
+            날짜를 함께 바꾼다
+```
+
+### 5.6 사용 예
+
+```jsonc
+// mext.config.ts plugin: { name: "todo", version: "0.1.0", description: "Todo list with a view",
+//                          repository: "https://github.com/acme/todo", mcp: { url: "https://todo.acme.dev/mcp" } }
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.acme/todo",
+  "description": "Todo list with a view",
+  "version": "0.1.0",
+  "repository": { "url": "https://github.com/acme/todo", "source": "github" },
+  "remotes": [{ "type": "streamable-http", "url": "https://todo.acme.dev/mcp" }]
+}
+```
+
+## 6. `mext test --target openai · claude · registry · all`
 
 ```text
 명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
                   mext test --target claude | all [--url] [--as] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]
+                  mext test --target registry [--json] [--baseline <file>]   (§6.2)
                   --target claude = §6.1 · --target all = openai 단계 다음 claude 단계 (한 보고서, 단계마다 target 필드)
                   --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 · 4 단계의 claude 항목 skip · --no-install = claude 4 단계 skip
                   (해당 target 이 아니면 무시)
@@ -1013,6 +1101,24 @@ review-criteria "Provide tool annotations" · "Tool names must be 64 characters 
                   all = 제목 앞 "[openai] " · "[claude] "
 ```
 
+### 6.2 registry 단계 (`--target registry`)
+
+서버에 접속하지 않는다 (server.json 은 이 프로젝트의 메타데이터만 본다: --url · --as · MEXT_URL 을 쓰지 않고 mext dev 도 찾지 않는다).
+그래서 commands/ 가 없는 프로젝트 (§5.3) 도 같은 동작이다. --target all 에는 들지 않는다 (§5.5).
+
+```text
+단계              1. 산출물: §5.5 생성을 메모리에서 + T3 검사 (.mext/ 를 쓰지 않는다). 항목 = openai 1 단계와 같은 모양
+                     (pass = <name>@<version>: server.json · INVALID_PLUGIN = fail · PLUGIN_TARGET = warn).
+                     필수 메타데이터 (namespace 의 근거 · description · version · mcp.url) 가 없으면 fail → exit 1
+                  2. 수동 체크리스트 (게시는 사용자, §7):
+                     "Registry: publish with mcp-publisher (mcp-publisher login <github for io.github.* · dns · http for a domain>, then
+                     mcp-publisher publish in the folder with server.json); the Registry checks namespace ownership then"
+                     "Registry: the remote url must be a public address the Registry's users can reach (<url>)"  (loopback · http = 경고와 함께)
+                     "Registry: packages (npm · PyPI · OCI) and repository.id are not generated; add by hand if you ship a local package"
+--json · --baseline   §6 과 같다. 단계 이름 = artifacts · manual, 보고서 target = "registry". 기준 비교 단계 키 = artifacts · manual
+사람용 출력        단계 제목 = "1. artifacts" · "2. manual checklist" (보고서 첫 줄의 url · profile = "-")
+```
+
 ## 7. 경계
 
 ```text
@@ -1029,7 +1135,7 @@ mext inspect ui   file entrypoint 모의 열기 (Host 탭): 로컬 파일 선택
                   host-resource:// URI 요청이 실서버로 새면 (중계) = 메시지 기록에 fail 표시. path _meta 주입 없음 (브라우저는 절대 경로를 모른다)
 서버 handler      structured settings = com.openai/settings (§3.3, mext 가 도구 · 저장 처리). extended forms 등 그 외 = 후속 (§9)
 배포              publish · 제출 · marketplace 등록 = 하지 않는다 (산출물 · 시험까지). claude marketplace.json = 파일 생성까지
-                  (marketplace add · 저장소 push = 사용자)
+                  (marketplace add · 저장소 push = 사용자). registry server.json = 파일 생성 · 검사까지 (mcp-publisher 실행 · Registry 네트워크 호출 = 사용자)
 ```
 
 ## 8. 기존 도입 프로젝트 호환
@@ -1039,6 +1145,7 @@ extensions · plugin · features 없음   tools/list · manifest · .mext/ · �
 mcp.extensions 없음                   capabilities · tools/list = 지금과 같다 (settings 도구 · capability 없음)
 mext build (target 없음)              plugin 설정이 있어도 .mext/targets/ 를 만들지 않는다
 --target openai                       claude target 추가 뒤에도 산출물 · 출력 · 오류가 같다 (com.anthropic 선언은 openai 묶음에 들어가지 않는다)
+--target all                          registry target 추가 뒤에도 openai + claude 만 (registry 필수 입력이 없는 기존 프로젝트가 깨지지 않는다)
 새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
 commands/ 있는 프로젝트               plugin 전용 판정 (§5.3) 밖: 산출물 · 출력 · 경고가 같다
 mext test --target claude · all     claude 단계 4 (CI 설치) 가 생긴다 (수동 체크리스트 = 5). 단계 이름 install. 이전 --json 기준 파일 =
@@ -1052,6 +1159,7 @@ Skill 기본 제외 (§5.1)                skills/ 안 점 파일 · node_module
 ## 9. 후속
 
 ```text
+registry packages · 게시      stdio 패키지 (npm · PyPI · OCI) server.json 의 packages 생성 · mcp-publisher 연동 (쓰임새가 생기면. 지금 = 직접 편집 · 수동 게시)
 claude 실제 설치 시험   Chat · Cowork 업로드 · marketplace 추가 자동화 (계정 작업). 지금 = 수동 체크리스트 (§6.1 단계 4)
 Claude 전용 구성        userConfig · hooks · agents · commands · channels · dependencies · defaultEnabled. Chat 이 무시하거나 (agents · hooks)
                        비밀 값을 받는 구성이라 쓰임새가 생기면 com.anthropic 기능으로. 프로젝트 features 는 지금도 Fields 표 키를 낼 수 있다
