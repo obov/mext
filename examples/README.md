@@ -53,6 +53,9 @@ npm run dev                                     # 할 일 화면 (MCP Apps 호�
 
 cd ../12-skills-plugin
 npm run build                                   # commands/ 없이 Skill 만: .mext/targets/openai/ · claude/
+
+cd ../13-events
+npm run dev                                     # MCP Events (공유 SQLite store). 다른 터미널 npm run mext -- run orders pay o-1 4200 --customer ada · npm run ship
 ```
 
 ## 서버로 실행 (원격 CLI · MCP)
@@ -80,3 +83,4 @@ npx mext run --url http://127.0.0.1:3100/mcp greet Ada   # 터미널 2
 | [10-apps](10-apps/README.md) | MCP Apps 화면 (`ui`) · 화면 전용 명령어 (`authorize`) · 도메인 상태 승인 · 공식 MCP Inspector `--app-info` |
 | [11-todo-app](11-todo-app/README.md) | MCP Apps 호스트 실측: 할 일 화면 · 화면 전용 명령어 2개 · `needsApproval` 경로 · 감사 NDJSON · 요청 기록 프록시 · 시험 L1 ~ L4 |
 | [12-skills-plugin](12-skills-plugin/README.md) | plugin 전용 (commands/ 없음): Skill 하나를 ChatGPT · Claude plugin 으로 · `skills.exclude` · 업로드 ZIP |
+| [13-events](13-events/README.md) | MCP Events 운영형: 공유 SQLite store (참조 구현) · `ctx.emit(정의)` · 요청 밖 발행 (`createPublisher`) · 구독 필터 · 수신권 · 외부 표현 · `mext test --target openai` events 단계 |
