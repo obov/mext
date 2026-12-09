@@ -15,9 +15,9 @@ import { compareReports, type TestReport } from "../packages/mext/src/cli/test.t
 // mext test events 단계 (specs/extensions.md §6 'events 단계'): 이 프로젝트의 서버를 프로세스 안에서 + 가상 callback 호스트.
 // 주체 A · B 구독 → A 로 발행 → A 수신 (서명 검증) · B 미수신 (격리). 판정 = received (2xx) 까지
 
-// examples/11-todo-app 의 mext.config.ts 는 import 때 process.env 를 읽는다 (이 파일 = 별도 프로세스)
-process.env.TODO_EVENTS = "1"
-process.env.TODO_EVENT_CALLBACK_HOSTS = "connectors.api.openai.com"
+// examples/11-todo-app 의 mext.config.ts 는 import 때 process.env 를 읽는다. bun test = 모든 파일이 한 프로세스라
+// 그 describe 안에서만 설정 · 복원하고, 예제는 임시 복사본 (다른 경로 = 다른 모듈 캐시) 에서 읽는다
+const EXAMPLE_ENV = { TODO_EVENTS: "1", TODO_EVENT_CALLBACK_HOSTS: "connectors.api.openai.com" } as const
 
 const root = join(import.meta.dirname, "..")
 const bin = join(root, "packages/mext/src/cli/bin.ts")
@@ -297,7 +297,9 @@ describe("examples/11-todo-app (TODO_EVENTS=1, mext dev)", () => {
   let child: ChildProcessWithoutNullStreams
   let dir: string
   let url: string
+  const saved = Object.fromEntries(Object.keys(EXAMPLE_ENV).map((k) => [k, process.env[k]]))
   before(async () => {
+    Object.assign(process.env, EXAMPLE_ENV)
     dir = join(tmp, "11-todo-app")
     await cp(join(root, "examples/11-todo-app"), dir, { recursive: true, filter: (src) => !/[/\\](node_modules|\.mext|logs)$/.test(src) })
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir")
@@ -319,7 +321,13 @@ describe("examples/11-todo-app (TODO_EVENTS=1, mext dev)", () => {
       })
     })
   })
-  after(() => child.kill())
+  after(() => {
+    child.kill()
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  })
 
   const env = { TODO_HOST_TOKEN: DEMO_TOKENS.host, TODO_OTHER_TOKEN: DEMO_TOKENS.other }
 
