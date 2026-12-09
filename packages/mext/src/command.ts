@@ -83,6 +83,11 @@ export interface CommandContext {
    * 호출이 성공으로 끝나야 config.events.sink 로 전달한다 (실패 · 취소 = 버림)
    */
   emit(name: string, payload: unknown): void
+  /**
+   * MCP task 로 실행 중일 때만 있다 (§12.6). taskId = CreateTaskResult 의 taskId.
+   * 동기 실행 (확장 미선언 · state 없음) · 로컬 CLI · HTTP API = undefined
+   */
+  task?: { taskId: string }
 }
 
 /** execute 의 ctx: emit 의 이름 · 페이로드 타입 = 명령어 events 선언 */

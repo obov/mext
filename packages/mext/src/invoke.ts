@@ -256,7 +256,10 @@ async function invokeCommand(
     if (detached) {
       signal = detached.signal
       handoff!({ command: entry.id, value: undefined, detached: detached.handle })
-      const taskCtx = createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress }, events)
+      const taskCtx: CommandContext = {
+        ...createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress }, events),
+        ...(detached.taskId !== undefined ? { task: { taskId: detached.taskId } } : {}),
+      }
       recordInvocation(taskCtx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
       trail?.task(detached.taskId)
       // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전

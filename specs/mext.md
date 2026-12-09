@@ -206,6 +206,7 @@ ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/prog
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도
                  kind = confirm (boolean) · input (schema 로 검증된 값) · url (boolean, §12.4)
                  task 실행 중 = 재실행 없이 대기, tasks/update 로 답 수신 (§12.6)
+ctx.task         task 로 실행 중일 때만 { taskId } (§12.6, CreateTaskResult 의 taskId 와 같다). 동기 실행 · CLI 로컬 · HTTP API = undefined
 ctx.resourceUpdated(uri)
                  자원 갱신 알림 (§12.5). 구독 없음 · 로컬 CLI 실행 = no-op
 ctx.emit(name, payload)
@@ -1904,6 +1905,8 @@ ctx.ask         재실행 없이 대기. status input_required + inputRequests �
                 답 수신 = bus (없으면 store 1초 폴링)
 tasks/update    답 기록 후 빈 result. 모르는 키 · 이미 답한 키 무시
 tasks/cancel    취소 기록 후 빈 result → 실행 프로세스 ctx.signal abort → cancelled. 핸들러가 끝까지 가면 그 결과
+ctx.task         task 실행의 ctx 에만 { taskId }. 핸들러가 지금 task 인지 가른다 (예: tasks 클라이언트면 끝까지 대기, 아니면 일정 시간 뒤 진행 중 결과 반환).
+                 같은 명령어도 동기 실행 (확장 미선언 · state 없음) 이면 undefined
 ctx.progress    statusMessage 갱신 (message, 없으면 "progress/total")
 ttl             종료 후 ttlMs 동안 tasks/get, 이후 없는 task
 종료 신호        SIGTERM · SIGINT = 실행 중 task 취소 → cancelled 기록 (cleanup 상한 5초)
