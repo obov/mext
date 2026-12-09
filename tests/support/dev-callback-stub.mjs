@@ -4,7 +4,7 @@ import https from "node:https"
 import { EventEmitter } from "node:events"
 import { syncBuiltinESMExports } from "node:module"
 
-https.request = (_url, _options, callback) => {
+const fake = (_url, _options, callback) => {
   const req = new EventEmitter()
   req.end = (body) => {
     const json = JSON.parse(body)
@@ -18,4 +18,5 @@ https.request = (_url, _options, callback) => {
   }
   return req
 }
+https.request = fake
 syncBuiltinESMExports()

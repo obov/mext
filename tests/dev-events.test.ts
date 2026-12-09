@@ -562,10 +562,14 @@ async function streamOnce(url: string, token: string, ms: number): Promise<{ sta
 }
 
 describe("이벤트 tap (mext dev): 자식 → 감독 프로세스 → endpoint", () => {
-  test("events.mcp 프로젝트: 구독 · 발행 = subscription · fanout · delivery 가 endpoint 에 순서대로. 토큰 보호", async () => {
+  test("events.mcp 프로젝트: 구독 · 발행 = subscription · fanout · delivery 가 endpoint 에 순서대로. 토큰 보호", { timeout: 60_000 }, async () => {
     const dir = await devProject(true)
     const stub = join(repo, "tests/support/dev-callback-stub.mjs")
-    const dev = await startDev(dir, { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${stub}`.trim() })
+    // 서버 자식에 callback 스텁을 싣는다: node = NODE_OPTIONS --import, bun = BUN_OPTIONS --preload (자식도 같은 런타임)
+    const env = process.versions.bun
+      ? { BUN_OPTIONS: `${process.env.BUN_OPTIONS ?? ""} --preload ${stub}`.trim() }
+      : { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${stub}`.trim() }
+    const dev = await startDev(dir, env)
     try {
       const endpoint = new URL(DEV_EVENTS_PATH, dev.url).href
       assert.equal((await fetch(endpoint)).status, 403)

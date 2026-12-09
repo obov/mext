@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { lookup } from "node:dns/promises"
 import { request as httpRequest, type IncomingMessage } from "node:http"
-import { request as httpsRequest } from "node:https"
+import https from "node:https"
 import { isIP, type LookupFunction } from "node:net"
 
 /**
@@ -124,7 +124,7 @@ export function pinnedPost(url: URL, address: string, headers: Record<string, st
     if (options?.all) callback(null, [{ address, family }])
     else callback(null, address, family)
   }) as LookupFunction
-  const request = url.protocol === "https:" ? httpsRequest : httpRequest
+  const request = url.protocol === "https:" ? https.request : httpRequest
   return new Promise((resolve, reject) => {
     const req = request(
       url,
