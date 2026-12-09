@@ -1,7 +1,7 @@
 import { createApprovals, type Approvals } from "../approval.ts"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
-import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
+import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, PROTOCOL_VERSION_META_KEY, type McpHttpHandler } from "@modelcontextprotocol/server"
 import { auditHidden } from "../audit.ts"
 import type { MextApp } from "../command.ts"
 import { isMextError, unauthenticated, type MextError } from "../errors.ts"
@@ -875,10 +875,10 @@ function negotiationOf(body: unknown, headers: Headers): { protocolVersion?: str
   const params = isObject(message?.params) ? message.params : undefined
   const meta = isObject(params?._meta) ? params._meta : undefined
   const initialize = message?.method === "initialize"
-  const fromMeta = meta?.["io.modelcontextprotocol/protocolVersion"]
+  const fromMeta = meta?.[PROTOCOL_VERSION_META_KEY]
   const header = headers.get("mcp-protocol-version")
   const version = typeof fromMeta === "string" ? fromMeta : initialize && typeof params?.protocolVersion === "string" ? params.protocolVersion : (header ?? undefined)
-  const fromCaps = meta?.["io.modelcontextprotocol/clientCapabilities"]
+  const fromCaps = meta?.[CLIENT_CAPABILITIES_META_KEY]
   const caps = isObject(fromCaps) ? fromCaps : initialize && isObject(params?.capabilities) ? params.capabilities : undefined
   return { ...(version ? { protocolVersion: version } : {}), ...(caps ? { clientCapabilities: caps } : {}) }
 }
