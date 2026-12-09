@@ -1917,6 +1917,7 @@ taskId          임의 128비트 base64url. principal 에 묶임. 다른 princip
 결과            completed + result = 같은 요청의 동기 tools/call 결과 (MextError · CommandError = isError 결과 포함)
                 failed + error = 실행 프로세스 유실 (TASK_LOST) 같은 프로토콜 오류만
 heartbeat       실행 프로세스가 10초마다 갱신. 30초 넘게 없으면 tasks/get = failed (TASK_LOST)
+                이유: lost 30초 = heartbeat 10초 3회 여유. 일시적 지연 1~2회로 TASK_LOST 오판 없게
 ctx.ask         재실행 없이 대기. status input_required + inputRequests 기록 → tasks/update 답으로 resolve
                 답 수신 = bus (없으면 store 1초 폴링)
 tasks/update    답 기록 후 빈 result. 모르는 키 · 이미 답한 키 무시
@@ -1926,6 +1927,11 @@ ctx.task         task 실행의 ctx 에만 { taskId }. 핸들러가 지금 task 
 ctx.progress    statusMessage 갱신 (message, 없으면 "progress/total")
 ttl             종료 후 ttlMs 동안 tasks/get, 이후 없는 task
 종료 신호        SIGTERM · SIGINT = 실행 중 task 취소 (ctx.signal reason kind shutdown) → cancelled 기록 (cleanup 상한 5초)
+                이유: cleanup 상한 5초 = 일반 배포 플랫폼 종료 유예 (SIGTERM 뒤 강제 종료까지) 안에 끝나게
+시간 설정       공개 설정 없음. 값 고정 (pollIntervalMs 2000 · heartbeat 10초 · lost 30초 · store 폴링 1초 · cleanup 상한 5초)
+                mext.config.ts 키 없음. 코드 옵션 (McpCoreOptions · McpHttpOptions · McpStdioOptions 의 taskTiming, createTaskRuntime 의 timing) = 테스트용
+                이유: heartbeat · lost 는 같은 store 를 보는 인스턴스끼리 맞물리는 값. 잘못 맞추면 TASK_LOST 오판
+                재검토 조건: 종료 유예 > 5초 이고 핸들러 정리에 5초 넘게 걸리는 앱이 나오면 shutdownMs 만 여는 것을 검토
 재시작          프로세스 재시작 · TASK_LOST 뒤 같은 taskId 로 실행을 다시 붙이지 않는다 (재부착 없음. mext 는 task 이어받기를 맡지 않음)
                 재시작을 넘기는 작업 = 앱이 외부 job (큐 · DB 등) 에 맡기고 외부 job 키로 중복 실행을 막는다
                 ctx.task.taskId 를 job 에 기록해 task 와 job 을 연결
