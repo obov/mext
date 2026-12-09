@@ -318,9 +318,8 @@ OAuth 메타데이터  프록시 · TLS 뒤에서는 oauth.resource 를 공개 U
                  event: <topic> · data: <JSON> · 15초 keepalive 주석 · X-Accel-Buffering: no · 연결 종료 = 구독 종료
                  정의 · 발행 = mext.md §11.3 의 defineEvent · ctx.emit 그대로 (이 후보의 별도 defineEvent { schema, scopes } 안은 대체됨, 2026-12-09).
                  client push 는 events 설정의 경로 하나로 opt-in (events.mcp 와 같은 자리). 권한 = §11.3 canReceive · external
-권장             필요가 생기면 후보 1 (MCP · HTTP 모드 공통 client API, 기존 구독 경로 재사용). 후보 2 는 http.md 채택 뒤 같은 정의로 HTTP 표면만 추가
-미결:            Q1 값 전달 필요 여부 (지금 방법 = 읽기 1회 더) · Q2 전달 보장 (지금 = 최대 1회, 끊긴 동안 유실. Last-Event-ID 재전송 여부)
-                 Q3 · Q4 = 해소 (mext.md §11.3: 권한 = scopes + 레코드별 canReceive, 정의 = defineEvent 객체 import)
+권장             아래 '재검토' 의 E1 로 대체 (2026-12-09). 이전 권장 = 후보 1 (자원 갱신 알림에 값을 싣는다)
+                 Q1 · Q2 는 아래 '재검토' 의 미결로 옮겼다. Q3 · Q4 = 해소 (mext.md §11.3: 권한 = scopes + 레코드별 canReceive, 정의 = defineEvent 객체 import)
 ```
 
 pipint 검토에서 나온 보완 (G6 ~ G8). 설계만, 구현 보류 (별도 지시 전까지).
@@ -340,4 +339,26 @@ G7 요청 밖 발행   명령어 · route 의 ctx.resourceUpdated 밖 (백그라
 G8 client.read    client.read(uri, options?) = resources/read 1회. 반환 = { contents: [{ uri, mimeType?, text? | blob? }] } (MCP 그대로)
                  + json() 편의: mimeType application/json 의 text 를 JSON.parse. 없는 자원 · scopes 부족 = CallError (mext.md §12.3 오류의 data 본문)
                  subscribe 의 onUpdate 뒤 다시 읽기용. MCP 모드 전용 (HTTP 모드 = 명령어로 읽는다)
+```
+
+재검토 (2026-12-09, MCP Events 정식화 뒤). 설계만, 구현 보류 (별도 지시 전까지). 위 '권장' 과 G6 를 아래로 대체하고 G7 · G8 은 범위를 좁혀 유지한다.
+
+```text
+판단 근거        G6 는 도메인 이벤트를 자원 갱신 알림에 얹는다. 자원 (현재 상태) 과 이벤트 (발생 사실) 를 섞고, 권한 · 외부 표현 ·
+                 요청 밖 발행을 자원 쪽에 다시 만든다. mext.md §11.3 은 이것을 이미 이벤트 쪽에 갖췄다:
+                 defineEvent · ctx.emit (정의 · 발행) · canReceive (구독자별 수신권, Q3) · external.data (구독자별 외부 표현) ·
+                 createPublisher(store) (요청 밖 발행) · EventStore (eventId · 영속). HTTP API (http.md) 도 구현됐다 (후보 2 의 전제 충족)
+E1 이벤트 푸시    G6 대체. client 이벤트 = §11.3 의 같은 defineEvent. 공개 = events 설정의 client 경로 하나로 opt-in
+  (이벤트 경로)  (events.mcp 와 같은 자리, 키 이름은 구현 plan 에서 정한다). 경로별 공개 범위 · 수신권 · payload 는 §11.3 과 같은 규칙
+                 수신 판정 = 스트림 하나 (= 구독자 principal) 마다 canReceive → external.data → external.schema 검증. 실패 = 그 구독자에게 안 보냄
+                 전송 = HTTP 모드: 후보 2 SSE (event: <이름> · id: <eventId> · data: external). MCP 모드: 후보 1 의 listen 스트림
+                 (SDK listen router 가 resource_updated 만 싣는 제약은 위 '후보 1' 그대로. 구현 plan 에서 SDK 확인 후 정한다)
+                 client = client.events.on(defineEvent 결과 | 이름, (data, meta) => …). 타입 = external.schema (없으면 payload)
+E2 전달 보장      기본 = 연결 중 최대 1회 (끊긴 동안 유실, 지금 자원 구독과 같다). durable store + eventId 가 있으므로
+                 재연결 Last-Event-ID 재전송은 선택 기능 후보 (Q2). 웹훅 (§11.3) 의 Durable 보장을 client 스트림에 약속하지 않는다
+G7 (유지 · 축소)  자원 갱신 전용. 이벤트의 요청 밖 발행은 createPublisher (§11.3) 로 해결됐으므로 G7 은 resourceUpdated(state, uri) 만 남긴다
+G8 (유지)         그대로. 자원 읽기는 이벤트와 무관하다
+관계              Linear MYA-47 (이 설계) · MYA-60 (T11 가상 callback 테스트 도구) = 같은 §11.3 정의를 받는 쪽 둘. 테스트 도구는 E1 과 함께
+                 정하는 것이 중복이 적다 (통합 제안만, 범위 결정은 별도)
+미결:            Q1 값 전달 필요 여부 = E1 로 대체 (이벤트는 값 자체가 사실이다). Q2 = E2 의 재전송 채택 여부. E1 의 MCP 모드 전송 방식 (SDK 확인)
 ```
