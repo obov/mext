@@ -122,6 +122,40 @@ describe("ctx.emit(정의 객체, payload)", () => {
   })
 })
 
+describe("ctx.emit(정의 객체, payload) — 인라인 객체 선언", () => {
+  const inline = defineCommand({
+    description: "inline events, same schema object",
+    input: z.object({}),
+    events: { "todo.created": todoCreated.payload },
+    execute(_input, ctx) {
+      ctx.emit(todoCreated, { id: "t1", owner: "local:tester", text: " milk " })
+      return { ok: true }
+    },
+  })
+  const differentSchema = defineEvent({ name: "todo.created", payload: z.object({ id: z.string() }) })
+  const mismatch = defineCommand({
+    description: "inline events, same name but another schema",
+    input: z.object({}),
+    events: { "todo.created": differentSchema.payload },
+    execute(_input, ctx) {
+      // @ts-expect-error 같은 이름이지만 선언한 스키마와 다른 정의
+      ctx.emit(todoCreated, { id: "t1", owner: "local:tester", text: "milk" })
+      return { ok: true }
+    },
+  })
+  const reg = createRegistry({ commands: [{ id: "todos.inline", command: inline }, { id: "todos.mismatch", command: mismatch }] })
+
+  test("같은 스키마 객체로 인라인 선언 = 통과, 이름 형태와 같은 이벤트", async () => {
+    const stored: MextEvent[] = []
+    await invoke(reg, "todos.inline", {}, { principal: tester, persistEvent: async (event) => void stored.push(event) })
+    assert.deepEqual(stored.map((e) => [e.name, e.payload]), [["todo.created", { id: "t1", owner: "local:tester", text: "milk" }]])
+  })
+
+  test("같은 이름 · 다른 스키마로 인라인 선언 = TypeError (이름 형태와 같은 메시지)", async () => {
+    await assert.rejects(invoke(reg, "todos.mismatch", {}, { principal: tester }), /ctx\.emit: event "todo\.created" is not declared in todos\.mismatch events/)
+  })
+})
+
 describe("저장 경로 (persistEvent)", () => {
   const run = async (options: { persist?: (event: MextEvent) => Promise<void>; events?: EventsConfig; audit?: AuditEvent[]; fail?: boolean; span?: SpanLog }) => {
     const auditConfig = options.audit ? { sink: (event: AuditEvent) => void options.audit!.push(event) } : undefined

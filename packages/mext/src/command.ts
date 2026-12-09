@@ -95,11 +95,14 @@ export interface CommandContext {
   task?: { taskId: string }
 }
 
+/** 정의의 payload 스키마가 선언한 스키마와 입 · 출력 타입이 서로 같을 때만 D, 아니면 never */
+type SameSchema<D extends EventDef, S extends z.ZodType> = [z.input<D["payload"]>] extends [z.input<S>] ? ([z.input<S>] extends [z.input<D["payload"]>] ? ([z.output<D["payload"]>] extends [z.output<S>] ? ([z.output<S>] extends [z.output<D["payload"]>] ? D : never) : never) : never) : never
+
 /** execute 의 ctx: emit 의 이름 · 페이로드 타입 = 명령어 events 선언 */
 export type EventContext<E extends EventSchemas> = Omit<CommandContext, "emit"> & {
   emit<K extends keyof E & string>(name: K, payload: z.input<E[K]>): void
   /** 정의 객체: 선언한 이름 · 같은 payload 스키마인 정의만 (타입 = 정의의 payload) */
-  emit<D extends EventDef & { name: keyof E & string }>(definition: D & { payload: E[D["name"]] }, payload: z.input<D["payload"]>): void
+  emit<D extends EventDef & { name: keyof E & string }>(definition: SameSchema<D, E[D["name"]]>, payload: z.input<D["payload"]>): void
 }
 
 /** defineCommand events 선언 (객체 또는 defineEvent 결과 배열) → { 이름: payload 스키마 } */
