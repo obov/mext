@@ -322,6 +322,45 @@ describe("MCP Streamable HTTP", () => {
     assert.deepEqual((body.result as CallResult).structuredContent, { id: "u", name: "Ada" })
   })
 
+  test("2025-11-25 동기 요청: 응답 전 연결 끊김 = reason.kind disconnected, 응답 완료 뒤 abort 없음", async () => {
+    const legacy = (ms: number, id: number, signal?: AbortSignal) =>
+      fetch(server.url, {
+        method: "POST",
+        ...(signal ? { signal } : {}),
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+          Authorization: "Bearer admin",
+          Connection: "close",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "execute", arguments: { command: "jobs.wait", args: { ms } } },
+        }),
+      })
+
+    const before = { started: waitState.started, reasons: waitState.reasons.length, finished: waitState.finished.length }
+    const controller = new AbortController()
+    const pending = legacy(10_000, 20, controller.signal).catch((error: unknown) => error)
+    await waitFor(() => waitState.started === before.started + 1)
+    controller.abort()
+    await pending
+    await waitFor(() => waitState.reasons.length === before.reasons + 1)
+    const reason = waitState.reasons.at(-1) as AbortReason
+    assert.ok(reason instanceof Error && reason.name === "AbortError", String(reason))
+    assert.equal(reason.kind, "disconnected")
+
+    const done = await legacy(10, 21)
+    assert.match(await done.text(), /"waited":true/)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const finished = waitState.finished.at(-1) as AbortSignal
+    assert.equal(waitState.finished.length, before.finished + 2)
+    assert.equal(finished.aborted, false, "응답 완료 뒤 abort 없음")
+  })
+
   test("progressToken 있는 요청 = SSE (X-Accel-Buffering: no) · 스트림 종료 = 취소", async () => {
     const before = { ...waitState }
     const controller = new AbortController()
