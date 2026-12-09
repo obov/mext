@@ -241,7 +241,8 @@ function createFactory(options: McpCoreOptions, mcpEvents: McpEvents | undefined
       deliver: options.transport === "stdio",
       ...(options.onerror ? { onerror: options.onerror } : {}),
     })
-    if (viewTasks) installTaskHandlers(server, viewTasks, principal, taskCreation !== undefined)
+    // 선언 = 2026-07-28 (server/discover) 만. 2025 initialize 는 task 를 만들 수 없으니 광고하지 않는다 (§12.6 선언)
+    if (viewTasks) installTaskHandlers(server, viewTasks, principal, taskCreation !== undefined && requestContext.era === "modern")
     mcpEvents?.install(server, principal)
     // MCP Apps (specs/apps.md §7): 이 호출자에게 보이는 ui 명령어가 있을 때만 확장 선언 · 미지원 클라이언트의 목록 처리
     const appsTools = tools.some((t) => t._meta?.ui !== undefined)

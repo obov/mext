@@ -159,6 +159,33 @@ describe("tasks 확장: 선언 · 생성 · 결과", () => {
     }
   })
 
+  test("2025 initialize: tasks 확장 선언 없음 (같은 서버의 2026 server/discover 에는 있다)", async () => {
+    const res = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
+        Authorization: "Bearer admin",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "old-client", version: "1.0.0" } },
+      }),
+    })
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    const message = JSON.parse(text.includes("data:") ? text.split("\n").find((l) => l.startsWith("data:"))!.slice(5) : text)
+    const capabilities = message.result.capabilities as Record<string, any>
+    assert.equal(message.result.protocolVersion, "2025-11-25")
+    assert.equal(capabilities.extensions?.[TASKS_EXTENSION], undefined, JSON.stringify(capabilities))
+    assert.equal(capabilities.experimental?.[TASKS_EXTENSION], undefined, JSON.stringify(capabilities))
+    const { body } = await rpc(httpFetch, server.url, "server/discover", {})
+    assert.deepEqual(body.result.capabilities.extensions, TASKS)
+  })
+
   test("task 명령어: CreateTaskResult (JSON 응답) → tasks/get completed 결과 = 동기 tools/call 결과", async () => {
     const { result: created, contentType } = await callTool(server.url, "jobs.deploy", { env: "prod" }, { progressToken: "p1" })
     assert.match(contentType, /application\/json/)
