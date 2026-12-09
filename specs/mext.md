@@ -1584,7 +1584,22 @@ secret 교체       갱신 · 장애 뒤 재구독 = 교체 없음. 교체 = 일
 Cloudflare        callback 앞단이 일부 User-Agent 를 1010 으로 막는다 (Python urllib). mext (node http, UA 없음) 는 통과
 ```
 
-미결 (T9 실측, MYA-65): OAuth 사용자 2명 격리 · 토큰 갱신과 자동 재구독 · 권한 철회 (OAuth 인가 서버 필요)
+ChatGPT 실측 (T9 OAuth 2명, 2026-12-09. Work, 커넥터 2개 = 같은 URL · OAuth, 실측 전용 인가 서버 (examples/11-todo-app/oauth-dev.ts,
+access 300초 · refresh 회전), 메모리 store, TTL 3분, 관측 = mext.event.* span):
+
+```text
+연결              PRM → 인가 서버 메타 → 동적 등록 → authorize (PKCE) → token. 승인 직후 1회 refresh 뒤 server/discover · tools/list · events/list
+격리              alice 의 todo.created = alice 구독 delivered (200) · bob 구독 cancelled (denied). bob 쪽도 반대로 같다 (canReceive = owner)
+토큰 갱신         재구독 (만료 약 35초 전) 직전마다 refresh_token 으로 새 access token → 새 토큰으로 events/subscribe. 같은 구독 id (결정적 키)
+권한 철회         인가 서버가 bob refresh 폐기 → 다음 갱신 refresh 거부 → bob 재구독 없음 → 구독 만료 (최대 TTL) 뒤 bob 이벤트 = 대상 없음.
+                  철회부터 전달 중단까지 상한 = 남은 구독 TTL (access token 은 무상태라 철회와 무관하게 만료까지 유효). ChatGPT 화면은 Task 를
+                  "항상 켜기" 로 그대로 둔다 (철회 표시 없음)
+해제              Task 삭제 = token refresh → events/unsubscribe. 토큰을 못 얻는 주체 (bob) 는 unsubscribe 없이 끝 (구독은 TTL 로 만료)
+agent 실행        OAuth 커넥터의 Task 는 2xx 전달 뒤에도 실행 기록 없음 (10분 이상 관찰, 대화 · Task 화면 모두). 인증 없는 커넥터는 실행됐다.
+                  호스트 동작 (mext 관측 밖, '전달 보장' 의 2xx ≠ agent 실행). 원인 미확인
+```
+
+미결 (T9): OAuth 커넥터 Task 의 agent 미실행 (ChatGPT 쪽, 재현 · 문의 대상). mext 쪽 격리 · 갱신 · 철회 동작은 확인됨
 
 ## 12. 상태 · MCP 확장 기능
 
