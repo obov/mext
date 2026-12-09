@@ -215,8 +215,8 @@ ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (M
 ctx.task         task 로 실행 중일 때만 { taskId } (§12.6, CreateTaskResult 의 taskId 와 같다). 동기 실행 · CLI 로컬 · HTTP API = undefined
 ctx.resourceUpdated(uri)
                  자원 갱신 알림 (§12.5). 구독 없음 · 로컬 CLI 실행 = no-op
-ctx.emit(name, payload)
-                 도메인 이벤트 (§11.2). 선언한 이름 · 스키마만. 호출이 성공해야 config.events.sink 로 전달
+ctx.emit(name | 정의, payload)
+                 도메인 이벤트 (§11.2). 선언한 이름 (또는 그 정의 객체) · 스키마만. 호출이 성공해야 config.events.sink 로 전달
 ```
 
 구조화 오류
@@ -1288,6 +1288,7 @@ interface MextEvent {
 manifest      commands[].events = { "<이름>": JSON Schema 2020-12 (io output) }. 선언 없음 = 필드 없음
               manifestHash 입력이 아니다 (outputSchema 와 같은 이유: 호출 계약 · help 캐시 · 플래그 파싱에 영향 없음) (결정)
 ctx.emit      동기. 선언하지 않은 이름 · 스키마 불일치 = TypeError (핸들러가 잡지 않으면 실행 오류 EXECUTION_ERROR)
+              ctx.emit(name, payload) 와 ctx.emit(정의 객체, payload) (§11.3 defineEvent 결과). 정의 = 이름 형태와 같은 이벤트 (name · payload · 검사 · 전달)
               스키마 safeParse (동기). 비동기 refine 스키마 = 불일치와 같다. 실릴 값 = 파싱 결과
               config.events 가 없어도 검사한다 (전달만 없다)
 전달          핸들러 성공 (output 검증 통과) 뒤, 응답 전에 emit 순서대로 sink 를 1건씩 await. task = 분리 실행이 성공으로 끝날 때 (결과 기록 전)
@@ -1350,7 +1351,7 @@ export const todoCreated = defineEvent({
 })
 
 // commands/todos/add.ts — 이벤트 참조 = 정의 객체 (타입 = payload). 인라인 { "<이름>": 스키마 } 도 계속 된다 (§11.2)
-export default defineCommand({ events: [todoCreated], async execute(input, ctx) { …; ctx.emit("todo.created", { … }) } })
+export default defineCommand({ events: [todoCreated], async execute(input, ctx) { …; ctx.emit(todoCreated, { … }) } })   // ctx.emit("todo.created", { … }) 도 같다
 
 // mext.config.ts — 경로별 opt-in · 정책
 events: {
@@ -1369,6 +1370,8 @@ events: {
 defineEvent      형식 오류 (이름 · payload 가 zod 아님 · 함수 자리에 함수 아님) = TypeError. 반환 = 동결 객체 (EventDef<Name, Payload, Args>)
                  경로 정책 (TTL · 재시도 · 프로필 · callback) 은 정의에 두지 않는다 (경로 추가가 정의를 바꾸지 않는다)
 명령어 참조      events: [todoCreated, …] = 내부적으로 { [def.name]: def.payload } 와 같다 (manifest · ctx.emit 검사 · 타입 동일). 같은 이름 둘 = TypeError
+ctx.emit(def)    정의 객체를 그대로 넘긴다: ctx.emit(todoCreated, payload) = ctx.emit("todo.created", payload) (이름 중복 입력 · 오타 없음, 페이로드 타입 = def.payload).
+                 선언 판정 = 명령어 events 에 같은 이름이고 payload 스키마 객체가 같은 정의. 아니면 (이름만 같은 다른 정의 포함) TypeError (이름 형태와 같은 메시지 형식), 타입 오류
 expose 검사      시작 시: expose 의 각 항목 = defineEvent 결과 · 이름 중복 없음 · description 있음 · canReceive 있음 (없으면 시작 오류)
                  명령어 events 와 이름은 같지만 다른 정의 객체 (payload 스키마 다름) = 시작 오류
 ```
