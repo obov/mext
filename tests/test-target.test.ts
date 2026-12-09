@@ -83,7 +83,7 @@ describe("examples/11-todo-app (mext dev)", () => {
     const report = JSON.parse(r.stdout) as Report
     assert.deepEqual(Object.keys(report), ["target", "url", "profile", "ok", "steps"])
     assert.deepEqual([report.target, report.profile, report.ok], ["openai", "host", true])
-    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "pass"], ["mock-host", "pass"], ["codex", "skip"], ["manual", "manual"]])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "pass"], ["mock-host", "pass"], ["codex", "skip"], ["events", "skip"], ["manual", "manual"]])
     assert.match(stepOf(report, "artifacts").items[0]!.message, /^todo@0\.1\.0: 5 files \(assets\/todo\.svg · mcp\.json · plugin\.json · skills\/todo-setup\/SKILL\.md · skills\/todo-triage\/SKILL\.md\)$/)
     const mock = stepOf(report, "mock-host").items
     assert.deepEqual(mock.map((i) => [i.status, i.tool, i.audit]), [
@@ -170,7 +170,7 @@ describe("examples/11-todo-app (mext dev)", () => {
     const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"])
     assert.equal(r.code, 1)
     const report = JSON.parse(r.stdout) as Report
-    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "fail"], ["mock-host", "skip"], ["codex", "skip"], ["manual", "manual"]])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "pass"], ["server", "fail"], ["mock-host", "skip"], ["codex", "skip"], ["events", "skip"], ["manual", "manual"]])
     assert.match(stepOf(report, "server").items[0]!.message, /TODO_HOST_TOKEN/)
   })
 
@@ -205,7 +205,7 @@ describe("examples/11-todo-app (mext dev)", () => {
     assert.equal(diff.code, 1, diff.stdout + diff.stderr)
     const diffReport = JSON.parse(diff.stdout) as Report
     assert.equal(diffReport.ok, false)
-    assert.deepEqual(diffReport.steps.map((s) => s.status), ["pass", "pass", "pass", "skip", "manual"])
+    assert.deepEqual(diffReport.steps.map((s) => s.status), ["pass", "pass", "pass", "skip", "skip", "manual"])
     const { traceId: _t, ...firstItem } = first
     assert.deepEqual(diffReport.baseline, {
       file: "baseline.json",
@@ -421,6 +421,7 @@ describe("examples/11-todo-app (mext dev)", () => {
       "openai/server",
       "openai/mock-host",
       "openai/codex",
+      "openai/events",
       "openai/manual",
       "claude/artifacts",
       "claude/server",
@@ -514,7 +515,7 @@ describe("file entrypoint · 거부 · 실행 실패 · 산출물 실패 (프로
     const r = await mextTest(dir, ["--target", "openai", "--json", "--no-codex"])
     assert.equal(r.code, 1, r.stdout + r.stderr)
     const report = JSON.parse(r.stdout) as Report
-    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "fail"], ["server", "fail"], ["mock-host", "fail"], ["codex", "skip"], ["manual", "manual"]])
+    assert.deepEqual(report.steps.map((s) => [s.name, s.status]), [["artifacts", "fail"], ["server", "fail"], ["mock-host", "fail"], ["codex", "skip"], ["events", "skip"], ["manual", "manual"]])
     const byTool = (tool: string) => stepOf(report, "mock-host").items.filter((i) => i.tool === tool)
     const [open] = byTool("cad.open")
     assert.equal(open!.status, "pass")

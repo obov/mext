@@ -13,7 +13,7 @@ import { otherSettingValue, settingsReadProblems, settingsServerFindings } from 
 import { readViewResource, UI_EXTENSIONS, type ViewResource } from "../inspect/app.ts"
 import { resolveAudit } from "../inspect/audit.ts"
 import { createInspector, InspectUsageError, resolveTarget, type CallRecord, type Inspector } from "../inspect/inspector.ts"
-import { loadProfiles, ProfileFileError } from "../inspect/profiles.ts"
+import { loadProfiles, ProfileFileError, type ProfileSet } from "../inspect/profiles.ts"
 import { isRecord, type RemoteTool } from "../remote/client.ts"
 import type { Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
@@ -23,6 +23,7 @@ import { openAiTarget } from "../targets/openai.ts"
 import { REGISTRY_FILE, registryTarget } from "../targets/registry.ts"
 import { CLAUDE_MARKETPLACE_FILE } from "../catalog.ts"
 import { table } from "./help.ts"
+import { eventsSkipped, eventsStep } from "./test-events.ts"
 import type { CliIo } from "./io.ts"
 import { EXIT, formatJson } from "./output.ts"
 
@@ -50,7 +51,7 @@ export interface TestItem {
 }
 
 export interface TestStep {
-  name: "artifacts" | "server" | "mock-host" | "codex" | "claude" | "install" | "manual"
+  name: "artifacts" | "server" | "mock-host" | "codex" | "events" | "claude" | "install" | "manual"
   /** --target all 일 때 이 단계의 target */
   target?: TargetName
   status: StepStatus
@@ -99,6 +100,8 @@ interface Flags {
   as?: string
   profiles?: string
   baseline?: string
+  /** events 단계 주체 A · B (--events-as <a>,<b>) */
+  eventsAs?: readonly [string, string]
   json: boolean
   codex: boolean
   claude: boolean
@@ -144,7 +147,14 @@ function parseFlags(argv: readonly string[]): Flags {
     else if (tok === "--no-codex") flags.codex = false
     else if (tok === "--no-claude") flags.claude = false
     else if (tok === "--no-install") flags.install = false
-    else if (/^--(target|url|as|profiles|baseline)(=|$)/.test(tok)) {
+    else if (/^--events-as(=|$)/.test(tok)) {
+      const value = tok.includes("=") ? tok.slice(tok.indexOf("=") + 1) : argv[++i]
+      if (value === undefined || value === "" || (!tok.includes("=") && value.startsWith("--"))) throw new UsageError("--events-as requires a value")
+      if (flags.eventsAs !== undefined) throw new UsageError("--events-as given twice")
+      const names = value.split(",").map((s) => s.trim())
+      if (names.length !== 2 || names.some((n) => n === "") || names[0] === names[1]) throw new UsageError("--events-as takes two different profiles (<a>,<b>)")
+      flags.eventsAs = [names[0]!, names[1]!]
+    } else if (/^--(target|url|as|profiles|baseline)(=|$)/.test(tok)) {
       const eq = tok.indexOf("=")
       const name = tok.slice(2, eq < 0 ? undefined : eq) as "target" | "url" | "as" | "profiles" | "baseline"
       const value = eq < 0 ? argv[++i] : tok.slice(eq + 1)
@@ -186,7 +196,10 @@ async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit.available ? { audit: audit.source } : {}) })
   try {
     const profile = inspector.profile(flags.as).name
-    const server: ServerTarget = { inspector, profile, url: target.url }
+    // 없는 프로필 = 사용법 오류 (시험 전)
+    for (const name of flags.eventsAs ?? []) inspector.profile(name)
+    const explicit = flags.url !== undefined ? "--url" : (io.env.MEXT_URL ?? "") !== "" ? "MEXT_URL" : undefined
+    const server: ServerTarget = { inspector, profile, url: target.url, profiles, ...(explicit ? { explicit } : {}) }
     const steps: TestStep[] = []
     for (const name of names) {
       const own = name === "openai" ? await openAiSteps(flags, io, config, catalog, server) : await claudeSteps(flags, io, config, catalog, server)
@@ -203,6 +216,9 @@ interface ServerTarget {
   inspector: Inspector
   profile: string
   url: string
+  profiles: ProfileSet
+  /** 대상을 직접 지정함 (이 프로젝트의 mext dev 가 아님) */
+  explicit?: "--url" | "MEXT_URL"
 }
 
 /** plugin 전용 프로젝트의 서버 단계 skip 이유 (specs/extensions.md §5.3) */
@@ -220,7 +236,18 @@ async function openAiSteps(flags: Flags, io: CliIo, config: MextConfig, catalog:
       ? await mockHostStep(target.inspector, target.profile, catalog, tools, resources, capabilities)
       : { step: skipped("mock-host", "server checks could not list tools") }
   const codex = !flags.codex ? skipped("codex", "--no-codex") : bundle === undefined ? skipped("codex", "artifacts failed") : await codexStep(bundle, io.env)
-  return [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources, serverIcons, settingsRead)]
+  const events = await openAiEventsStep(flags, io, config, target)
+  return [artifacts, server, mock, codex, events, manualStep(config, tools ?? [], resources, serverIcons, settingsRead)]
+}
+
+/** events 단계 (specs/extensions.md §6 단계 5): 이 프로젝트의 서버를 프로세스 안에서 + 가상 callback 호스트 */
+async function openAiEventsStep(flags: Flags, io: CliIo, config: MextConfig, target: ServerTarget | undefined): Promise<TestStep> {
+  if (!target) return skipped("events", PLUGIN_ONLY_SKIP)
+  if (config.events?.mcp === undefined) return eventsSkipped("no events.mcp in mext.config.ts")
+  if (target.explicit !== undefined) {
+    return eventsSkipped(`${target.explicit}: runs only against this project's server in process (a remote server's callbacks need https and a public address: check on the real host)`)
+  }
+  return eventsStep({ cwd: io.cwd, config, profiles: target.profiles, env: io.env, primary: target.profile, ...(flags.eventsAs ? { subjects: flags.eventsAs } : {}) })
 }
 
 /** registry 단계 (specs/extensions.md §6.2). 산출물 + 수동 체크리스트. 서버 점검 없음 */
@@ -831,6 +858,8 @@ export function compareReports(baseline: TestReport, current: TestReport): Basel
   for (const name of names) {
     const before = baseline.steps.find((s) => key(s) === name)
     const after = current.steps.find((s) => key(s) === name)
+    // 기준에 없는 단계가 지금 skip = 차이 아님 (mext 가 더한 단계를 쓰지 않는 프로젝트의 기준 파일 유지)
+    if (before === undefined && after?.status === "skip") continue
     if ((before?.status ?? null) !== (after?.status ?? null)) differences.push({ kind: "status", step: name, baseline: before?.status ?? null, current: after?.status ?? null })
     const a = (before?.items ?? []).map((i) => baselineItem(i, baseline.url))
     const b = (after?.items ?? []).map((i) => baselineItem(i, current.url))
@@ -884,7 +913,7 @@ function statusOf(items: readonly TestItem[]): StepStatus {
 }
 
 const STEP_TITLES: Readonly<Record<TargetName, Partial<Record<TestStep["name"], string>>>> = {
-  openai: { artifacts: "1. artifacts", server: "2. server checks", "mock-host": "3. mock host", codex: "4. codex", manual: "5. manual checklist" },
+  openai: { artifacts: "1. artifacts", server: "2. server checks", "mock-host": "3. mock host", codex: "4. codex", events: "5. events", manual: "6. manual checklist" },
   claude: { artifacts: "1. artifacts", server: "2. server checks", claude: "3. claude plugin validate", install: "4. CI install", manual: "5. manual checklist" },
   registry: { artifacts: "1. artifacts", manual: "2. manual checklist" },
 }
@@ -925,8 +954,8 @@ export function testHelp(): string {
     "Test a client plugin bundle against a running server (no deploy, no publish).",
     "",
     "Usage:",
-    `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--baseline <file>]`,
-    `  ${TEST_PROG} --target claude | all [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]`,
+    `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--events-as <a>,<b>] [--json] [--no-codex] [--baseline <file>]`,
+    `  ${TEST_PROG} --target claude | all [--url <MCP URL>] [--as <profile>] [--events-as <a>,<b>] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]`,
     `  ${TEST_PROG} --target registry [--json] [--baseline <file>]`,
     "",
     "Steps (openai):",
@@ -935,7 +964,8 @@ export function testHelp(): string {
       ["2. server checks", "tools/list as an MCP Apps client, feature checks per tool (UI resource included)"],
       ["3. mock host", "host actions through the real server path (entrypoints with {} · file with FileInput · settings round trip), audit by trace ID"],
       ["4. codex", "codex plugin marketplace add · plugin add in a temporary CODEX_HOME (skip without codex)"],
-      ["5. manual checklist", "what only ChatGPT shows (install, sidebar, Desktop file entrypoints, onboarding)"],
+      ["5. events", "events.mcp: this project's server in process + a virtual callback host: two profiles subscribe, the first runs a command example that emits the event, it is received (signed) and the other profile does not get it (skip without events.mcp, with --url · MEXT_URL or without two tokens)"],
+      ["6. manual checklist", "what only ChatGPT shows (install, sidebar, Desktop file entrypoints, onboarding)"],
     ]).map((l) => `  ${l}`),
     "",
     "Steps (claude):",
@@ -955,9 +985,10 @@ export function testHelp(): string {
     "",
     "--target all runs the openai steps, then the claude steps, in one report (each step has a target). registry is not part of all.",
     "",
-    "Server: --url > MEXT_URL > this project's mext dev. Profiles: inspect/profiles.json (--as).",
+    "Server: --url > MEXT_URL > this project's mext dev. Profiles: inspect/profiles.json (--as; events subjects --events-as, default = --as and the next profile with a token).",
     "Plugin-only project (no commands/): without --url or MEXT_URL the server and mock-host steps are skipped.",
-    "Baseline: --baseline <file> compares with a saved --json report (save: --json > <file>). Any difference fails, improvements included.",
+    "Baseline: --baseline <file> compares with a saved --json report (save: --json > <file>). Any difference fails, improvements included",
+    "  (a step the baseline does not have and that is skipped now is not a difference).",
     "  The url and trace IDs are not compared. Save the baseline in the same environment (--no-codex in CI).",
     "Exit: 0 = no fail · 1 = a step failed · 2 = usage. Rejections (PERMISSION_DENIED · APPROVAL_REQUIRED …) and warnings are not failures.",
   ]

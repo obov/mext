@@ -978,8 +978,8 @@ namespace (name 앞 절반) = 아래 순서로 첫 번째. 결정적이며 네�
 ## 6. `mext test --target openai · claude · registry · all`
 
 ```text
-명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--json] [--no-codex] [--baseline <file>]
-                  mext test --target claude | all [--url] [--as] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]
+명령              mext test --target openai [--url <MCP URL>] [--as <프로필>] [--events-as <a>,<b>] [--json] [--no-codex] [--baseline <file>]
+                  mext test --target claude | all [--url] [--as] [--events-as] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]
                   mext test --target registry [--json] [--baseline <file>]   (§6.2)
                   --target claude = §6.1 · --target all = openai 단계 다음 claude 단계 (한 보고서, 단계마다 target 필드)
                   --no-codex = openai 4 단계 skip · --no-claude = claude 3 단계 · 4 단계의 claude 항목 skip · --no-install = claude 4 단계 skip
@@ -999,16 +999,20 @@ namespace (name 앞 절반) = 아래 순서로 첫 번째. 결정적이며 네�
                      로 codex plugin marketplace add <root> · list 를 실행해 인식 여부 확인. 사용자 codex 설정을 바꾸지 않는다.
                      없음 · --no-codex = skip 표시
                      entrypoint 표시 (title · icons · serverInfo.icons) = §3.3 "entrypoint 표시" 판정
-                  5. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 (실제 title · 아이콘) · 제출 길이 한도 · apps id 형식 ·
+                  5. events: MCP Events 설정 (specs/mext.md §11.3) 을 실호스트 없이 점검. 아래 'events 단계'
+                  6. 수동 체크리스트: ChatGPT 에서만 확인되는 항목 (등록 · 설치 · entrypoint 표시 (실제 title · 아이콘) · 제출 길이 한도 · apps id 형식 ·
                      onboarding Setup 실행 · 표시 방식). file entrypoint = ChatGPT Desktop 전용 (Web · iOS · Android 미지원) 표기
 결과              단계마다 pass · fail · skip · 항목 줄. exit 0 = fail 없음 · 1 = fail 있음 · 2 = 사용법 오류
                   모의 호스트 호출의 거부 (PERMISSION_DENIED · APPROVAL_REQUIRED 등) = fail 아님, 결과 그대로 표시 (서버가 정한 경계)
                   checks 경고 = warn (exit 0)
 --json            { target, url, profile, ok, steps: [{ name, status, items: [...] }] }
+                  name = artifacts · server · mock-host · codex · events · manual (openai), artifacts · server · claude · install · manual (claude)
 --baseline <file> 기준 결과와 비교 (회귀 시험). file = 같은 명령의 --json 출력 그대로. 갱신 = 다시 --json > file
                   비교 = target · profile · steps (name · status · items 의 status · tool · message · code · audit), 순서 포함
                   제외 = url · ok · traceId · baseline (실행마다 바뀌는 값). message 안의 대상 url = "<url>" 로 바꿔 비교 (기준 파일 = 그 파일의 url)
                   차이 = fail, 나아진 것 포함 (warn → pass · 항목 추가도 차이). 차이 있음 = ok false · exit 1
+                  예외: 기준에 없는 단계가 지금 skip = 차이 아님 (mext 가 단계를 더한 뒤에도 그 단계를 쓰지 않는 프로젝트의 기준 파일 유지).
+                  지금 skip 아닌 새 단계 = 단계 상태 · 항목 차이 (다시 저장)
                   기준 파일 없음 · JSON 아님 · 모양 아님 (target 문자열 · steps 배열 아님) = 사용법 오류 exit 2, 시험을 시작하지 않는다
                   차이 단위 = target · profile (<필드>: <기준> → <현재>) · 단계 상태 (<단계>: <기준> → <현재>, 단계 없음 = none) ·
                   항목 (단계별 순서 비교, - 기준에만 · + 현재에만)
@@ -1016,6 +1020,42 @@ namespace (name 앞 절반) = 아래 순서로 첫 번째. 결정적이며 네�
                   --json 에 baseline = { file, ok, differences: [{ kind: "field", field, baseline, current } | { kind: "status", step, baseline, current } |
                   { kind: "removed" | "added", step, item }] } (baseline · current 없음 = null, item = 비교한 값)
                   환경에 따라 바뀌는 항목 (codex 유무 · 감사 연결) 도 비교한다: 기준 = 같은 환경에서 저장 (CI = --no-codex 권장)
+```
+
+events 단계 (openai 단계 5). 이 프로젝트의 서버를 프로세스 안에서 띄우고 가상 callback 호스트를 붙인다. 네트워크 · 터널 없음.
+판정 = received (callback 2xx) 까지. 실서버 · 실호스트 (ChatGPT) 실측을 대체하지 않는다 (호스트의 Agent 실행 여부 · 재시도 · TTL 갱신 = 범위 밖).
+
+```text
+조건              config.events.mcp 없음 = skip ("no events.mcp in mext.config.ts")
+                  --url · MEXT_URL = skip (대상을 직접 지정함. 원격 서버의 callback = https · 공개 IP · allowlist 만 받아 가상 호스트를 붙일 수 없다,
+                  실호스트에서 확인). plugin 전용 프로젝트 = skip (§5.3). --target all = openai 단계에만
+서버              이 프로젝트 (mext.config.ts · commands/) 를 mext dev 와 같은 선언 (mcpDeclarations · auth · tools · app) 으로 프로세스 안에서.
+                  다른 점: 이벤트 store = 이 실행의 메모리 store (config.events.store 를 쓰지 않는다: 공유 store 의 다른 worker 가
+                  가상 URL 로 보내지 않게) · state = 이 실행의 메모리 state (config.state 가 있을 때. callback 검증 캐시 · settings 를
+                  프로젝트 영속 · 공유 state 에 쓰지 않고, 이전 실행의 검증 캐시로 challenge 를 건너뛰지 않게) · 감사 sink 없음 ·
+                  Host · Origin = in-process 주소 (loopback) 기준.
+                  callback 요청 = 가상 호스트 (주입 fetch), 이름 해석 = 공개 IP (주입 resolve). 명령어 · app · sink 는 실제로 실행된다
+가상 callback      URL = https://<callbackHosts 의 첫 이름 (IP 리터럴 아닌 것, 없으면 첫 항목)>/mext-test/<프로필>/<이벤트> (allowlist 정확 일치)
+                  (주체, 이벤트) 마다 새 secret (whsec_), 수신 기록 · 문제도 (주체, 이벤트) 단위.
+                  수신 = Standard Webhooks 검증 (webhook-id · webhook-timestamp ±5분 · webhook-signature v1),
+                  불일치 = 401 응답 + fail. verification = challenge echo, 이벤트 = 204
+주체              A · B = inspect/profiles.json 프로필. --events-as <a>,<b> (서로 다른 두 이름, 없는 이름 = 사용법 오류 exit 2)
+                  없음 = A = --as (없으면 default) · B = A 가 아닌 프로필 중 토큰 (token 또는 headers) 이 있고 값이 읽히는 첫 프로필 (파일 순서)
+                  토큰 없음 · 환경변수 값 없음 · 두 번째 주체 없음 = skip (미검증, 이유 표시)
+이벤트 · 발행      expose 의 이벤트마다. 발행 명령어 = 그 이벤트를 events 에 선언하고 examples 가 있는 첫 명령어 (Registry 순서), 입력 = 첫 예시.
+                  새 설정 없음. 발행 명령어 없음 · 구독 인자 필수 (arguments 가 {} 를 받지 않음) = info 항목 (그 이벤트 미검증).
+                  점검한 이벤트 없음 = 단계 skip
+시나리오           이벤트마다: A · B 구독 (events/subscribe, 인자 {}, OpenAI 응답 프로필 = 확장 미선언) → challenge 응답 →
+                  A 로 발행 명령어 실행 (그 프로필로 tools/call, 실서버 경로) → 전달 worker 를 돌려 A 수신 (상한 5초) → B 미수신 (격리)
+항목              pass  "<이벤트>: subscribe as <프로필>: challenge answered (signature ok)" = 구독 성공 + 가상 호스트가 그 (주체, 이벤트) 의
+                        verification 을 받음. 받지 않은 구독 성공 = fail "subscribed without a verification request"
+                  pass  "<이벤트>: <명령어> <예시 JSON> as <A>: <A> received it (signature ok, 2xx)"
+                  pass  "<이벤트>: <B> did not receive <A>'s event (canReceive)"
+                  fail  구독 오류 (-32602 · callback 검증 실패 등) · 서명 · 시각 불일치 · A 미수신 · B 가 A 의 이벤트 수신
+                        ("<B> received <A>'s event (canReceive lets another subject receive it)")
+                  warn  구독 거부 (-32024 Forbidden · 401) · 발행 명령어 거부 (PERMISSION_DENIED 등) = 서버가 정한 경계, 그 뒤 미검증
+                  A 구독 실패 = 발행 안 함. B 구독 실패 = 격리 항목 없음
+결과              단계 = fail > warn > pass. pass 항목 없음 = skip
 ```
 
 settings (com.openai/settings). 판정 = 실서버 출력 (mext 서버가 아니어도 같은 규칙). server/discover capabilities 의
@@ -1151,6 +1191,9 @@ mext build (target 없음)              plugin 설정이 있어도 .mext/targets
 --target all                          registry target 추가 뒤에도 openai + claude 만 (registry 필수 입력이 없는 기존 프로젝트가 깨지지 않는다)
 새 선택 필드                          defineCommand extensions · manifest commands[].extensions · featureMeta (schemaVersion 1 유지)
 commands/ 있는 프로젝트               plugin 전용 판정 (§5.3) 밖: 산출물 · 출력 · 경고가 같다
+mext test --target openai · all    openai 단계 5 events 가 생긴다 (수동 체크리스트 = 6). events.mcp 없음 · --url = skip 이라
+                                      이전 --json 기준 파일 = 차이 없음 (기준에 없는 skip 단계 예외). events.mcp 있음 = 단계 추가 차이 (다시 저장).
+                                      기존 단계 결과 · 순서 그대로
 mext test --target claude · all     claude 단계 4 (CI 설치) 가 생긴다 (수동 체크리스트 = 5). 단계 이름 install. 이전 --json 기준 파일 =
                                       단계 추가 차이 1번 (다시 저장), claude · gh 없는 환경 = skip
 plugin.version 없음                  최상위 version · package.json version 이 있으면 plugin.json version 이 그 값 (이전 = version 없음).

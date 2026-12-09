@@ -13,6 +13,10 @@ mext build --target registry   .mext/targets/registry/server.json = 공식 MCP R
              이름 = io.github.<owner>/<plugin.name> (plugin.repository 가 GitHub) 또는 <거꾸로 homepage 도메인>/<plugin.name>. remotes = plugin.mcp.url
              필수 메타데이터 (namespace 근거 · description 100자 이하 · version · mcp.url) 가 없으면 INVALID_PLUGIN. --target all 에는 들지 않는다
 mext test --target registry  산출물 검사 (서버 접속 없음) · 수동 체크리스트. 게시 (mcp-publisher) 는 하지 않는다. 사양: specs/extensions.md §5.5 · §6.2
+mext test events 단계  --target openai · all 단계 5 (수동 체크리스트 = 6). events.mcp 를 실호스트 없이 점검: 서버를 프로세스 안에서 + 가상 callback 호스트,
+             두 프로필 구독 (challenge) → 이벤트 선언 명령어의 첫 examples 실행 → 서명 검증 수신 · 다른 프로필 미수신 (canReceive 격리).
+             --events-as <a>,<b>. events.mcp 없음 · --url · MEXT_URL · 토큰 없음 = skip. --baseline: 기준에 없는 단계가 skip = 차이 아님.
+             사양: specs/extensions.md §6 events 단계
 ```
 
 ### 수정
