@@ -668,7 +668,66 @@ ChatGPT 실측 (examples/11-todo-app, 2026-11-13, 공개 터널 · 인증 없음
   등록 시 server/discover → tools/list → 화면 UI 자원 전부 resources/read. 모델 호출 결과 = 화면 렌더 (사용자 확인)
   화면발 tools/call · 승인 (needsApproval) 경로 · entrypoints (§5.1) = 미확인
 
-미결: P8 지원 표 확정 (ChatGPT · Claude Code · Codex CLI). 구현 후 Claude Desktop · VS Code · MCPJam 실측으로 채운다. 구현 단계를 막지 않는다 (§7 판정은 클라이언트 선언 기준). 실측 대상 = examples/11-todo-app (§10.8)
+P8 (지원 표 확정) = §11.1 로 해소 (2026-12-09). 빈 칸 (미확인) 의 실측은 후속이며 구현 단계를 막지 않는다 (§7 판정은 클라이언트 선언 기준).
+실측 대상 = examples/11-todo-app (§10.8). Claude Desktop · MCPJam 은 실측하면 열을 더한다.
+
+### 11.1 지원표 (기능 × 호스트 × 인증)
+
+위 기록과 specs/mext.md · specs/extensions.md 의 실측을 한 곳에 모은 판정표. 원 기록은 각 위치에 그대로 둔다 (이 표는 색인).
+
+```text
+판정 단계   I = Implemented   mext 구현 완료 (모든 행 해당)
+            S = Spec Verified 사양 · 계약 테스트 또는 모의 호스트로 확인 (저장소 tests/)
+            H = Host Verified 그 호스트 · 인증 방식에서 실측
+            미확인 = 실측 기록 없음 (괄호 = 확인된 최고 단계) · 실패 = 실측에서 동작하지 않음 · 해당 없음
+            호스트 하나의 H 는 다른 호스트 · 인증 방식의 지원을 뜻하지 않는다. Production Ready = 기준이 정해지면 추가
+열          ChatGPT 무인증 = Work · dots 커넥터 No authentication · ChatGPT OAuth = 같은 커넥터 OAuth (T9 실측 인가 서버)
+            Claude Code · Codex · VS Code (2차 = 2차 출처만 있음, 실측 아님)
+
+1 연결 · 도구 (server/discover · tools/list · tools/call)
+  ChatGPT 무인증  H  §11 ChatGPT 실측 (2026-11-13) · mext.md §11.3 T1-C
+  ChatGPT OAuth   H  mext.md §11.3 T9 OAuth "연결" (PRM → 동적 등록 → PKCE → discover · tools/list)
+  Claude Code     H (stdio)  Claude Code 2.1.317 stdio 연결 (impl 6857136, mext.md §6 stdioEra). HTTP 연결 = 미확인
+  Codex           H (부분)  Codex 0.171 (ChatGPT Desktop 로컬 plugin) 이 인증 없는 서버에 initialize (extensions.md §5 "인증 표기", 2026-12-01).
+                  Codex CLI 단독 · OAuth = 미확인
+  VS Code         미확인 (S: tests/client-compat.test.ts SDK 클라이언트 호환)
+2 명령어 title · icons 표시
+  ChatGPT 무인증  H  extensions.md §3.3 title · icons 검사 (2026-11-30 메뉴 이름 · 2026-12-01 다크 모드 아이콘)
+  ChatGPT OAuth   미확인 (S)
+  Claude Code · Codex · VS Code  미확인 (S)
+3 Apps 화면 렌더 (ui 명령어 결과)
+  ChatGPT 무인증  H  §11 ChatGPT 실측 (확장 선언 · UI 자원 read · 화면 렌더)
+  ChatGPT OAuth   미확인 (S)
+  Claude Code · Codex  미확인 (S). 터미널 = 화면 미지원이면 일반 도구로 동작 (§7 판정, 실측 아님)
+  VS Code         2차 (MCP Apps 문서 지원 목록 · VS Code GitHub Copilot) · 미확인 (S)
+4 Apps 화면발 tools/call · 승인 (needsApproval) · entrypoints (§5.1)
+  ChatGPT 무인증 · OAuth  미확인 (S)  §11 ChatGPT 실측 마지막 줄
+  Claude Code · Codex  미확인 (S)
+  VS Code         2차: 화면 호출의 params._meta 를 버린다는 보고 (§8 승인 표시 미전달 가능) · 미확인
+5 Events 발견 · 구독 · callback 검증 · 전달 (2xx)
+  ChatGPT 무인증  H  mext.md §11.3 T1-C · T9 단일 주체
+  ChatGPT OAuth   H  mext.md §11.3 T9 OAuth (격리 행의 delivered 200)
+  Claude Code · Codex · VS Code  미확인 (S: tests/mcp-events.test.ts · T1-B 가짜 호스트)
+6 Events 갱신 · 수명주기 (만료 전 재구독 · 일시 중지 · 삭제 = unsubscribe)
+  ChatGPT 무인증  H  mext.md §11.3 T1-C "갱신 · 수명주기" · T9 단일 "갱신"
+  ChatGPT OAuth   H  mext.md §11.3 T9 OAuth "토큰 갱신 · 해제" (재구독 직전 refresh)
+  Claude Code · Codex · VS Code  미확인 (S)
+7 Events 재시작 복구 · 중복 전달
+  ChatGPT 무인증  H  mext.md §11.3 T9 단일 "재시작 복구 · 중복" (durable store)
+  ChatGPT OAuth   미확인 (S: eventStoreConformance durable 시나리오). OAuth 실측은 메모리 store
+  Claude Code · Codex · VS Code  미확인 (S)
+8 Events 사용자별 격리 · 권한 철회
+  ChatGPT 무인증  해당 없음 (정적 bearer 없음 = 단일 주체. mext.md §11.3 T1-C "인증 선택지")
+  ChatGPT OAuth   H  mext.md §11.3 T9 OAuth "격리 · 권한 철회" (철회 → 전달 중단 상한 = 남은 구독 TTL)
+  Claude Code · Codex · VS Code  미확인 (S: tests/mcp-events.test.ts 다른 principal = 다른 구독)
+9 Events 전달 뒤 호스트 agent 실행 (호스트 동작, mext 보장 밖)
+  ChatGPT 무인증  H  mext.md §11.3 T9 단일 "정식 구현 회귀" (원래 대화에 결과)
+  ChatGPT OAuth   실패 · 원인 미확인  mext.md §11.3 T9 OAuth "agent 실행", 미결 (T9), Linear MYA-101
+  Claude Code · Codex · VS Code  미확인
+10 Claude channel 알림 (stdio, experimental claude/channel)
+  Claude Code     H  2025 연결 (stdioEra legacy) = 세션에 전달. 2026-07-28 연결 = 호스트가 버림 (같은 실측, plan a7412b1 · impl 6857136)
+  그 외           해당 없음 (Claude Code 전용 확장)
+```
 
 ## 12. 기존 도입 프로젝트 호환
 
