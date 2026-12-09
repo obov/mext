@@ -1926,6 +1926,10 @@ ctx.task         task 실행의 ctx 에만 { taskId }. 핸들러가 지금 task 
 ctx.progress    statusMessage 갱신 (message, 없으면 "progress/total")
 ttl             종료 후 ttlMs 동안 tasks/get, 이후 없는 task
 종료 신호        SIGTERM · SIGINT = 실행 중 task 취소 (ctx.signal reason kind shutdown) → cancelled 기록 (cleanup 상한 5초)
+재시작          프로세스 재시작 · TASK_LOST 뒤 같은 taskId 로 실행을 다시 붙이지 않는다 (재부착 없음. mext 는 task 이어받기를 맡지 않음)
+                재시작을 넘기는 작업 = 앱이 외부 job (큐 · DB 등) 에 맡기고 외부 job 키로 중복 실행을 막는다
+                ctx.task.taskId 를 job 에 기록해 task 와 job 을 연결
+                ctx.signal reason kind shutdown = 외부 job 유지 (취소하지 않음). cancelled = job 도 취소
 관측            span = task 실행 전체. onCommandError 규칙 = §11
 CLI 원격         tasks 확장 선언. task 응답 = 종료까지 tasks/get 폴링 (pollIntervalMs). 진행 표시 = statusMessage
                 input_required = 동기 MRTR 과 같은 프롬프트 → tasks/update. SIGINT = tasks/cancel 후 exit 130
