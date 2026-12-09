@@ -155,6 +155,169 @@ describe("저장 경로 (persistEvent)", () => {
   })
 })
 
+// 저장하지 않는 분기 (invoke.ts: 동기 = 취소 · 입력 대기 라운드 → drop, 예외 · output 검증 실패 → catch 의 drop,
+// 분리 실행 (task) = 취소 → drop, 예외 → drop). 각 분기마다 emit 한 뒤 끝나게 하고 store · sink 가 모두 비었는지 본다
+describe("저장 경로 (persistEvent) — 저장하지 않는 분기", () => {
+  const job = defineEvent({ name: "job.done", payload: z.object({ id: z.string() }) })
+  const late: { emit?: () => void } = {}
+  const commands = {
+    "jobs.ok": defineCommand({
+      description: "emit then succeed",
+      input: z.object({}),
+      events: [job],
+      execute(_input, ctx) {
+        ctx.emit("job.done", { id: "j1" })
+        return { ok: true }
+      },
+    }),
+    "jobs.throws": defineCommand({
+      description: "emit then throw",
+      input: z.object({}),
+      events: [job],
+      execute(_input, ctx) {
+        ctx.emit("job.done", { id: "j1" })
+        throw new Error("handler failed")
+      },
+    }),
+    "jobs.bad-output": defineCommand({
+      description: "emit then return a value that fails the output schema",
+      input: z.object({}),
+      output: z.object({ ok: z.literal(true) }),
+      events: [job],
+      execute(_input, ctx) {
+        ctx.emit("job.done", { id: "j1" })
+        return { ok: "no" } as never
+      },
+    }),
+    // 취소를 받고도 예외 없이 반환한다 (반환했어도 취소 = 버림)
+    "jobs.cancelled": defineCommand({
+      description: "emit, wait for abort, then return normally",
+      input: z.object({}),
+      events: [job],
+      async execute(_input, ctx) {
+        ctx.emit("job.done", { id: "j1" })
+        await new Promise<void>((resolve) => ctx.signal.addEventListener("abort", () => resolve(), { once: true }))
+        return { ok: true }
+      },
+    }),
+    "jobs.late": defineCommand({
+      description: "keeps ctx.emit for after the call",
+      input: z.object({}),
+      events: [job],
+      execute(_input, ctx) {
+        late.emit = () => ctx.emit("job.done", { id: "late" })
+        return { ok: true }
+      },
+    }),
+  }
+  const jobs = createRegistry({ commands: Object.entries(commands).map(([id, command]) => ({ id, command })) })
+
+  /** store · sink 를 함께 기록한다 (store 만 비고 sink 로 새는 경우도 잡는다) */
+  const recorder = () => {
+    const stored: MextEvent[] = []
+    const sunk: MextEvent[] = []
+    return {
+      stored,
+      sunk,
+      options: { persistEvent: async (event: MextEvent) => void stored.push(event), events: { sink: (event: MextEvent) => void sunk.push(event) } },
+    }
+  }
+
+  /** 분리 실행 대역: invoke 는 handle 로 바로 끝나고, settle 이 실제 종료를 알린다 */
+  const detached = (controller: AbortController) => {
+    let settled!: (outcome: { value: unknown } | { error: unknown }) => void
+    const done = new Promise<{ value: unknown } | { error: unknown }>((resolve) => (settled = resolve))
+    const detach = async () => ({
+      handle: { taskId: "task-1" },
+      taskId: "task-1",
+      signal: controller.signal,
+      ask: async () => undefined,
+      progress: () => {},
+      settle: async (outcome: { value: unknown } | { error: unknown }) => settled(outcome),
+    })
+    return { detach, done }
+  }
+
+  test("대조: 성공 = 저장 1건 · sink 1건 (아래 분기들과 같은 명령어 모양)", async () => {
+    const { stored, sunk, options } = recorder()
+    await invoke(jobs, "jobs.ok", {}, { principal: tester, ...options })
+    assert.deepEqual(stored.map((e) => [e.name, e.payload]), [["job.done", { id: "j1" }]])
+    assert.equal(sunk.length, 1)
+  })
+
+  test("핸들러 예외 = 저장하지 않는다", async () => {
+    const { stored, sunk, options } = recorder()
+    await assert.rejects(invoke(jobs, "jobs.throws", {}, { principal: tester, ...options }), /handler failed/)
+    assert.deepEqual(stored, [])
+    assert.deepEqual(sunk, [])
+  })
+
+  test("output 스키마 오류 = 저장하지 않는다", async () => {
+    const { stored, sunk, options } = recorder()
+    await assert.rejects(invoke(jobs, "jobs.bad-output", {}, { principal: tester, ...options }), {
+      name: "OutputValidationError",
+      message: /jobs\.bad-output returned a value that does not match its output schema/,
+    })
+    assert.deepEqual(stored, [])
+    assert.deepEqual(sunk, [])
+  })
+
+  test("취소 (핸들러가 반환했어도) = 저장하지 않는다", async () => {
+    const { stored, sunk, options } = recorder()
+    const controller = new AbortController()
+    const call = invoke(jobs, "jobs.cancelled", {}, { principal: tester, signal: controller.signal, ...options })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    controller.abort()
+    await call
+    assert.deepEqual(stored, [])
+    assert.deepEqual(sunk, [])
+  })
+
+  test("입력 대기 라운드 (MRTR, 결과를 버린다) = 저장하지 않는다", async () => {
+    const { stored, sunk, options } = recorder()
+    await invoke(jobs, "jobs.ok", {}, { principal: tester, pendingInput: () => true, ...options })
+    assert.deepEqual(stored, [])
+    assert.deepEqual(sunk, [])
+  })
+
+  test("끝난 호출의 emit = 저장하지 않는다", async () => {
+    const { stored, sunk, options } = recorder()
+    await invoke(jobs, "jobs.late", {}, { principal: tester, ...options })
+    late.emit!()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.deepEqual(stored, [])
+    assert.deepEqual(sunk, [])
+  })
+
+  test("task: 성공 종료 = taskId 와 함께 저장. 취소 · 예외 · output 오류 = 저장하지 않는다", async () => {
+    const ok = recorder()
+    const okRun = detached(new AbortController())
+    await invoke(jobs, "jobs.ok", {}, { principal: tester, detach: okRun.detach, ...ok.options })
+    assert.deepEqual(await okRun.done, { value: { ok: true } })
+    assert.deepEqual(ok.stored.map((e) => [e.name, e.taskId]), [["job.done", "task-1"]])
+
+    const cancelled = recorder()
+    const controller = new AbortController()
+    const cancelRun = detached(controller)
+    await invoke(jobs, "jobs.cancelled", {}, { principal: tester, detach: cancelRun.detach, ...cancelled.options })
+    controller.abort()
+    await cancelRun.done
+    assert.deepEqual(cancelled.stored, [])
+    assert.deepEqual(cancelled.sunk, [])
+
+    for (const id of ["jobs.throws", "jobs.bad-output"]) {
+      const failed = recorder()
+      const failRun = detached(new AbortController())
+      // 분리 실행의 거부는 invoke 의 race 가 받는다 (handle 로 먼저 resolve)
+      await invoke(jobs, id, {}, { principal: tester, detach: failRun.detach, ...failed.options })
+      const outcome = await failRun.done
+      assert.ok("error" in outcome, `${id}: settle 에 error`)
+      assert.deepEqual(failed.stored, [], id)
+      assert.deepEqual(failed.sunk, [], id)
+    }
+  })
+})
+
 interface SpanLog {
   attributes: Record<string, string>
   exceptions: unknown[]
