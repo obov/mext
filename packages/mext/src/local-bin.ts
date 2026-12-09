@@ -1,6 +1,7 @@
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { table } from "./cli/help.ts"
+import { AbortReason } from "./errors.ts"
 import { resolveIo, type CliIo } from "./cli/io.ts"
 import { emitError, EXIT, type CliErrorFormatter } from "./cli/output.ts"
 import { runLocalCommand, type LocalRunSource } from "./cli/run.ts"
@@ -46,7 +47,7 @@ export async function mainLocalBin(dir: string | URL, options: LocalBinOptions):
   const controller = new AbortController()
   process.on("SIGINT", () => {
     if (controller.signal.aborted) process.exit(130)
-    controller.abort()
+    controller.abort(new AbortReason("cancelled", "Interrupted."))
   })
   const code = await runLocalBin(dir, options, process.argv.slice(2), { signal: controller.signal })
   process.stdout.write("", () => process.stderr.write("", () => process.exit(code)))
@@ -91,7 +92,7 @@ async function mcp(dir: string | URL, options: LocalBinOptions, argv: readonly s
   if (sub === "serve" && rest.length === 0) {
     // 종료 = SIGINT (io.signal) · SIGTERM → close → cleanup 후 exit 0 (mext start --stdio 와 같음)
     const term = new AbortController()
-    const onTerm = (): void => term.abort()
+    const onTerm = (): void => term.abort(new AbortReason("shutdown"))
     process.once("SIGTERM", onTerm)
     try {
       const signal = io.signal ? AbortSignal.any([io.signal, term.signal]) : term.signal

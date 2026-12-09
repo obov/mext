@@ -137,6 +137,10 @@ test("exit 130: SIGINT = ctx.signal abort", async () => {
   const r = await pending
   assert.equal(r.code, 130)
   assert.match(r.stderr, /"code": "INTERRUPTED"/)
+  // 핸들러가 보는 reason = cancelled (io.signal 이 reason 없이 abort 돼도)
+  const reason = (globalThis as Record<string, unknown>).__mextCliAbortReason as { kind?: string; name?: string } | undefined
+  assert.equal(reason?.kind, "cancelled")
+  assert.equal(reason?.name, "AbortError")
 })
 
 // ---------------------------------------------------------------- ask · --yes

@@ -2,10 +2,14 @@ import { z } from "zod"
 import { defineCommand } from "@obov/mext"
 
 /** 진행률 1회 보고 후 signal abort 까지 대기. 테스트가 globalThis 로 abort 를 관찰 */
-export const state: { started: number; aborted: number } = ((globalThis as Record<string, unknown>).__mextJobsWait ??= {
+export const state: { started: number; aborted: number; reasons: unknown[]; finished: unknown[] } = ((globalThis as Record<string, unknown>).__mextJobsWait ??= {
   started: 0,
   aborted: 0,
-}) as { started: number; aborted: number }
+  /** abort 때 본 ctx.signal.reason */
+  reasons: [],
+  /** 끝난 호출의 signal (응답 완료 뒤 abort 여부 관찰) */
+  finished: [],
+}) as { started: number; aborted: number; reasons: unknown[]; finished: unknown[] }
 
 export default defineCommand({
   description: "Report progress, then wait until cancelled",
@@ -19,9 +23,11 @@ export default defineCommand({
       ctx.signal.addEventListener("abort", () => {
         clearTimeout(timer)
         state.aborted++
+        state.reasons.push(ctx.signal.reason)
         resolve()
       })
     })
+    state.finished.push(ctx.signal)
     return { waited: !ctx.signal.aborted }
   },
 })

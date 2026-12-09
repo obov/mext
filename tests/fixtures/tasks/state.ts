@@ -4,6 +4,8 @@ export interface TasksState {
   waitStarted: number
   /** jobs.hang 이 signal abort 를 본 횟수 */
   aborted: number
+  /** jobs.hang 이 본 abort reason (순서대로) */
+  reasons: unknown[]
   /** 실행 중인 jobs.hang 을 값으로 끝낸다 (테스트가 호출) */
   release?: () => void
 }
@@ -11,4 +13,5 @@ export interface TasksState {
 export const state: TasksState = ((globalThis as Record<string, unknown>).__mextTasks ??= {
   waitStarted: 0,
   aborted: 0,
+  reasons: [],
 }) as TasksState

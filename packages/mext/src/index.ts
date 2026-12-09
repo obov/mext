@@ -119,8 +119,10 @@ export type {
 } from "./feedback.ts"
 export {
   CommandError,
+  AbortReason,
   approvalRequired,
   inputDeclined,
+  isAbortReason,
   isCommandError,
   isMextError,
   MextBuildError,
@@ -128,7 +130,7 @@ export {
   RESERVED_ERROR_CODES,
   unauthenticated,
 } from "./errors.ts"
-export type { ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
+export type { AbortKind, ArgumentIssue, BuildIssue, BuildIssueCode, MextErrorCode, MextErrorDetails } from "./errors.ts"
 export { authorize, confirmationMessage, createContext, findCommand, invalidArgument, invoke, OutputValidationError, parseInput } from "./invoke.ts"
 export type { AskHandler, AskHandlerRequest, DetachedExecution, InvokeOptions, InvokeResult } from "./invoke.ts"
 export {

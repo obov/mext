@@ -5,7 +5,7 @@ import type { EventsConfig } from "../events.ts"
 import { reportedClient, surfaceOf, type ReportedClient } from "../caller.ts"
 import { coerceValue, jsonFieldKind } from "../cli/args.ts"
 import type { MextApp, ProgressUpdate } from "../command.ts"
-import { errorExtras, isCommandError, isMextError, MextError, unauthenticated, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
+import { AbortReason, errorExtras, isCommandError, isMextError, MextError, unauthenticated, type ArgumentIssue, type MextErrorDetails } from "../errors.ts"
 import { exposedRegistry } from "../expose.ts"
 import { reportCommandError, type Instrumentation } from "../instrumentation.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
@@ -686,7 +686,7 @@ function sse(
     },
     cancel() {
       clearInterval(timer)
-      cancelled.abort()
+      cancelled.abort(new AbortReason("disconnected"))
     },
   })
   return new Response(stream, {

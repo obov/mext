@@ -64,6 +64,10 @@ export interface CommandContext {
    * surface · actor = 서버가 정한 값, client = 자가 신고 값 (판정 근거로 쓰지 않는다)
    */
   caller: Caller
+  /**
+   * 취소 신호. abort 된 signal.reason = AbortReason (name "AbortError", kind = cancelled 요청자 취소 · shutdown 서버 종료 · disconnected 응답 연결 끊김).
+   * 응답을 다 보낸 뒤에는 abort 하지 않는다 (specs/mext.md §4 ctx.signal)
+   */
   signal: AbortSignal
   progress(update: ProgressUpdate): void
   ask: Ask

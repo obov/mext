@@ -16,6 +16,7 @@ import {
   startMcpHttpServer,
   TASKS_EXTENSION,
   unauthenticated,
+  type AbortReason,
   type McpHttpOptions,
   type McpHttpServer,
   type MextState,
@@ -420,6 +421,33 @@ describe("tasks 확장: ctx.ask · cancel · heartbeat · ttl", () => {
       await pollTask(reader.url, created.taskId, (t) => t.statusMessage === "3")
       await executor.close()
       assert.equal((await getTask(reader.url, created.taskId)).status, "cancelled")
+    } finally {
+      await reader.close()
+    }
+  })
+
+  test("ctx.signal.reason: tasks/cancel = cancelled, 서버 종료 (close) = shutdown. Error · name AbortError", async () => {
+    const shared = memoryState()
+    const executor = await startServer({ state: shared })
+    const reader = await startServer({ state: shared })
+    try {
+      const before = state.reasons.length
+      const { result: first } = await callTool(executor.url, "jobs.hang", {})
+      await pollTask(reader.url, first.taskId, (t) => t.statusMessage === "3")
+      await taskRpc(reader.url, "tasks/cancel", { taskId: first.taskId })
+      await pollTask(reader.url, first.taskId, (t) => t.status === "cancelled")
+      const cancelled = state.reasons[before] as AbortReason
+      assert.ok(cancelled instanceof Error)
+      assert.equal(cancelled.name, "AbortError")
+      assert.equal(cancelled.kind, "cancelled")
+
+      const { result: second } = await callTool(executor.url, "jobs.hang", {})
+      await pollTask(reader.url, second.taskId, (t) => t.statusMessage === "3")
+      await executor.close()
+      const shutdown = state.reasons[before + 1] as AbortReason
+      assert.ok(shutdown instanceof Error)
+      assert.equal(shutdown.name, "AbortError")
+      assert.equal(shutdown.kind, "shutdown")
     } finally {
       await reader.close()
     }

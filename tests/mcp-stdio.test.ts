@@ -200,6 +200,7 @@ describe("mext dev --stdio", () => {
       await child.until(() => (child.stderr.includes("wait:started") ? true : undefined), "handler start")
       child.send({ method: "notifications/cancelled", params: { requestId: 7, reason: "test", _meta: META } })
       await child.until(() => (child.stderr.includes("wait:aborted") ? true : undefined), "signal abort")
+      assert.match(child.stderr, /wait:aborted:cancelled/)
       // 연결은 계속 사용 가능
       const result = await callStdio(child, 8, "echo", { text: "after" })
       assert.deepEqual(result.structuredContent, { echoed: "after", greeting: "hi" })
@@ -235,7 +236,7 @@ describe("mext dev --stdio", () => {
       const took = Date.now() - started
       assert.ok(took >= 4_500 && took < 9_000, `${took}ms`)
       assert.match(slow.stderr, /stdin closed with 1 request still running; aborted after 5000ms/)
-      assert.match(slow.stderr, /wait:aborted/)
+      assert.match(slow.stderr, /wait:aborted:shutdown/)
       assert.equal(slow.messages().find((m) => m.id === 1), undefined)
     } finally {
       await slow.kill()
@@ -264,6 +265,7 @@ describe("mext dev --stdio", () => {
       child.proc.kill("SIGTERM")
       assert.equal(await child.exited, 0, child.stderr)
       assert.ok(Date.now() - started < 3_000, "SIGTERM = 즉시")
+      assert.match(child.stderr, /wait:aborted:shutdown/)
     } finally {
       await child.kill()
     }

@@ -12,6 +12,7 @@ export default defineCommand({
       state.release = resolve
       ctx.signal.addEventListener("abort", () => {
         state.aborted++
+        state.reasons.push(ctx.signal.reason)
         reject(ctx.signal.reason)
       })
     })

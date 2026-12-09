@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { ProtocolError, ProtocolErrorCode, type McpServer } from "@modelcontextprotocol/server"
 import * as z from "zod"
 import type { ProgressUpdate } from "../command.ts"
+import { AbortReason } from "../errors.ts"
 import type { AskHandler, DetachedExecution } from "../invoke.ts"
 import type { Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
@@ -287,7 +288,7 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
     const wake = async (): Promise<void> => {
       try {
         if (!controller.signal.aborted && (await store.get(cancelKey(taskId))) !== undefined) {
-          controller.abort(new DOMException("Task cancelled", "AbortError"))
+          controller.abort(new AbortReason("cancelled", "Task cancelled"))
         }
         for (const [key, resolve] of [...waiters]) {
           const raw = await store.get(inputKey(taskId, key))
@@ -505,7 +506,7 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
       closed = true
       const tasks = [...running.values()]
       if (tasks.length === 0) return
-      for (const task of tasks) task.abort(new DOMException("Server shutting down", "AbortError"))
+      for (const task of tasks) task.abort(new AbortReason("shutdown"))
       let timer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.all(tasks.map((task) => task.done)),
