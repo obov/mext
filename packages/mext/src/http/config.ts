@@ -1,4 +1,4 @@
-import type { McpAuthRequest } from "../mcp/http.ts"
+import type { McpAuthContext, McpAuthRequest } from "../mcp/http.ts"
 import type { Principal } from "../principal.ts"
 import { isSegment } from "../ids.ts"
 import { isDate, VERSION_NAME, versionNumber } from "./definition.ts"
@@ -35,7 +35,7 @@ export interface ApiConfigObject {
   /** 버전 접두 앞 경로 (장착 경로). 기본 "" */
   basePath?: string
   /** HTTP API 의 주체 생성. 없으면 최상위 auth. req.surface = "http" */
-  auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
+  auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
   openapi?: ApiOpenApiConfig
   /** Scalar 화면 경로 ({basePath} 뒤). 기본 "/docs". false = 없음 */
   docs?: string | false
@@ -66,7 +66,7 @@ export interface ResolvedApi {
   docs: string | false
   versionsDir: string
   openapi: { title?: string; surfaces: string[]; cookie?: string; access: "public" | "auth" }
-  auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
+  auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
 }
 
 /** .mext/manifest.json 의 api (함수 없음) */

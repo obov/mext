@@ -41,6 +41,18 @@ export interface McpAuthRequest {
   route?: { method: RouteMethod; path: string }
 }
 
+/**
+ * auth 의 두 번째 인자. 1인자 auth (req) => … 는 그대로 동작
+ */
+export interface McpAuthContext {
+  /**
+   * ctx.app 과 같은 인스턴스 (onStart 로 만든 DB 등. 프로세스당 1회) 를 돌려주는 함수. 불투명 토큰 · 철회 목록 조회용.
+   * 호출할 때만 app 을 만든다 (부르지 않는 auth 는 onStart 에 영향받지 않는다). app · onStart 미설정 = undefined 로 resolve.
+   * 생성 실패 = app() reject = auth 예외와 같음 (500 + onerror, 다음 요청에서 재시도)
+   */
+  app: () => Promise<MextApp | undefined>
+}
+
 export interface McpHttpOptions {
   registry: Registry
   app?: () => MextApp | Promise<MextApp>
@@ -48,7 +60,7 @@ export interface McpHttpOptions {
    * 요청마다 Authorization → Principal. 없으면 모든 요청 = ANONYMOUS (readOnly 명령어만).
    * 잘못된 토큰은 unauthenticated() 를 던진다 → HTTP 401. anonymous 로 낮추지 않는다
    */
-  auth?: (req: McpAuthRequest) => Principal | Promise<Principal>
+  auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
   tools?: ToolExposure
   server?: {
     /** 기본 127.0.0.1 */
@@ -174,8 +186,9 @@ export interface McpFetchHandler {
  * progressToken 있는 2026-07-28 요청 = SSE 응답 (진행률 알림), 그 외 = JSON.
  */
 export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler {
-  // ctx.app = 프로세스당 1회. 명령어 · route 가 공유
+  // ctx.app = 프로세스당 1회. 명령어 · route · auth 가 공유
   const app = options.app ? onceApp(options.app) : undefined
+  const authContext: McpAuthContext = { app: async () => (app ? await app() : undefined) }
   const resourceUpdated = resourceUpdatedFn(options.state)
   const report = reporter(options.onerror)
   const originOk = originJudge(options.server?.allowedOrigins, report)
@@ -185,7 +198,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
         app: onceApp(app),
         resourceUpdated,
         ...optionalApprovals(createApprovals(options.approval, options.state)),
-        guard: routeGuard(options, originOk, report),
+        guard: routeGuard(options, originOk, report, authContext),
         maxBodyBytes: options.server?.maxBodyBytes ?? MAX_BODY_BYTES,
         ...(options.routeDefaults ? { defaults: options.routeDefaults } : {}),
       })
@@ -228,8 +241,8 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
 
   const allowedHosts = options.server?.allowedHosts
-  const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes, originOk)
-  const meta = options.meta === undefined ? undefined : metaHandler(options, options.meta, report)
+  const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes, originOk, authContext)
+  const meta = options.meta === undefined ? undefined : metaHandler(options, options.meta, report, authContext)
 
   const handle = async (request: Request, context: McpFetchContext | undefined): Promise<Response> => {
     const url = new URL(request.url)
@@ -276,12 +289,15 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     let principal: Principal = ANONYMOUS
     if (options.auth) {
       try {
-        principal = await options.auth({
-          authorization: request.headers.get("authorization") ?? undefined,
-          headers: new Headers(request.headers),
-          surface: defaultSurface("http"),
-          client: reportedClientOf(parsed),
-        })
+        principal = await options.auth(
+          {
+            authorization: request.headers.get("authorization") ?? undefined,
+            headers: new Headers(request.headers),
+            surface: defaultSurface("http"),
+            client: reportedClientOf(parsed),
+          },
+          authContext,
+        )
         // actor · surface 형식 오류 = auth 예외와 같음 (500 + onerror)
         assertCallerFields(principal, "auth")
       } catch (error) {
@@ -431,7 +447,12 @@ function reporter(onerror: ((error: Error) => void) | undefined): (error: unknow
  * routes/ 의 export origin · auth 판정 (§12.4). /mcp 와 같은 allowedOrigins · auth · WWW-Authenticate.
  * 본문 = { error: { code, message, ...details } } (specs/http.md §3.3 오류 본문 모양)
  */
-function routeGuard(options: McpHttpOptions, originOk: (origin: string) => Promise<boolean>, report: (error: unknown) => void): RouteGuard {
+function routeGuard(
+  options: McpHttpOptions,
+  originOk: (origin: string) => Promise<boolean>,
+  report: (error: unknown) => void,
+  authContext: McpAuthContext,
+): RouteGuard {
   const warned = new Set<string>()
   const challenge = (error: MextError<"UNAUTHENTICATED">, request: Request): Response => {
     const metadata = options.oauth ? resourceMetadataUrl(options.oauth, new URL(request.url)) : undefined
@@ -454,13 +475,16 @@ function routeGuard(options: McpHttpOptions, originOk: (origin: string) => Promi
       }
       let principal: Principal
       try {
-        principal = await options.auth({
-          authorization: request.headers.get("authorization") ?? undefined,
-          headers: new Headers(request.headers),
-          surface: defaultSurface("http"),
-          client: undefined,
-          route,
-        })
+        principal = await options.auth(
+          {
+            authorization: request.headers.get("authorization") ?? undefined,
+            headers: new Headers(request.headers),
+            surface: defaultSurface("http"),
+            client: undefined,
+            route,
+          },
+          authContext,
+        )
         assertCallerFields(principal, "auth")
       } catch (error) {
         if (isMextError(error, "UNAUTHENTICATED")) return challenge(error, request)
@@ -481,6 +505,7 @@ function httpApiHandler(
   report: (error: unknown) => void,
   maxBodyBytes: number,
   originOk: (origin: string) => Promise<boolean>,
+  authContext: McpAuthContext,
 ): HttpApiHandler {
   const { api, table } = assertHttpPaths(options.registry, options.api, options.routes ?? [], options.apiVersionFiles ?? [])
   const title = options.apiTitle ?? options.name ?? "mext"
@@ -492,6 +517,7 @@ function httpApiHandler(
     documents: options.apiDocuments ?? openApiDocuments(options.registry, api!, table!, context),
     ...(api!.docs !== false ? { docs: docsPage(api!, title) } : {}),
     app,
+    authContext,
     resourceUpdated,
     report,
     maxBodyBytes,
@@ -516,7 +542,12 @@ function settingsReader(runtime: SettingsRuntime): (principal: Principal) => Pro
 }
 
 /** 루트 메타 · /health (specs/http.md §9). auth = api.auth > 최상위 auth. routes/index.ts · routes/health.ts 가 있으면 그 경로는 사용자 route */
-function metaHandler(options: McpHttpOptions, meta: MetaOptions, report: (error: unknown) => void): (request: Request, url: URL) => Promise<Response | undefined> {
+function metaHandler(
+  options: McpHttpOptions,
+  meta: MetaOptions,
+  report: (error: unknown) => void,
+  authContext: McpAuthContext,
+): (request: Request, url: URL) => Promise<Response | undefined> {
   const api = resolveApi(options.api)
   const auth = api?.auth ?? options.auth
   return createMetaHandler({
@@ -525,6 +556,7 @@ function metaHandler(options: McpHttpOptions, meta: MetaOptions, report: (error:
     ...(options.manifestHash !== undefined ? { manifestHash: options.manifestHash } : {}),
     ...(api ? { api } : {}),
     ...(auth ? { auth } : {}),
+    authContext,
     challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, url) : undefined),
     report,
     routePaths: new Set((options.routes ?? []).map((r) => r.path)),
