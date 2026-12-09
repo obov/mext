@@ -202,6 +202,7 @@ describe("mext test --target: plugin 전용 프로젝트", () => {
       "openai/server:skip",
       "openai/mock-host:skip",
       "openai/codex:skip",
+      "openai/events:skip",
       "openai/manual:manual",
       "claude/artifacts:pass",
       "claude/server:skip",

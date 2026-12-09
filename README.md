@@ -206,7 +206,10 @@ mext build --target openai   .mext/targets/openai/ = plugin.json · mcp.json · 
   --bundle local   ChatGPT Desktop 개인 marketplace 용: mcp.json (type · url 만) · .app.json 없음 · 이름 <name>-local + marketplace 파일 (홈에 쓰지 않음)
 검사         Agent Plugins 스키마 사본 (INVALID_PLUGIN) · Agent Skills frontmatter (INVALID_SKILL) · Skill 본문의 없는 명령어 ID (경고)
 mext test --target openai   산출물 (메모리) · 서버 점검 · 모의 호스트 (entrypoint {} · file FileInput, 실서버 경로 · 감사) ·
-             codex (임시 CODEX_HOME, 없으면 skip) · 수동 체크리스트. exit 0 · 1 (fail) · 2 (사용법)
+             codex (임시 CODEX_HOME, 없으면 skip) · events · 수동 체크리스트. exit 0 · 1 (fail) · 2 (사용법)
+  events     events.mcp 를 실호스트 없이: 서버를 프로세스 안에서 + 가상 callback 호스트. 두 프로필 구독 → 첫 프로필로 이벤트 선언 명령어의
+             첫 examples 실행 → 서명 검증한 수신 · 다른 프로필 미수신 (격리). --events-as <a>,<b> (기본 = --as 와 다음 토큰 프로필).
+             events.mcp 없음 · --url · MEXT_URL · 토큰 없음 = skip. 실측 대체 아님 (specs/extensions.md §6 events 단계)
   --baseline <file>  저장한 --json 결과와 비교 (url · trace ID 제외). 차이 = 나아진 것 포함 exit 1 (회귀 시험)
 mext build --target claude   .mext/targets/claude/ = .claude-plugin/plugin.json · .mcp.json (type http · url) · skills/ · marketplace.json · 자산
              Chat · Cowork · Claude Code 가 모두 설치하는 구성만 (bin/ · stdio 서버 · userConfig 없음). 묶음 폴더 = marketplace (source "./")
