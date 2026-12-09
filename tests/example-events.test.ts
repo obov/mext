@@ -2,7 +2,7 @@ import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { createHmac, randomBytes } from "node:crypto"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { cp, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,7 +11,7 @@ import { loadConfig, loadRegistry, memoryState, runCli, startMcpHttpServer, type
 import { eventStoreConformance } from "@obov/mext/testing"
 import { DEMO_ENV, DEMO_TOKENS } from "../examples/13-events/demo-tokens.ts"
 import { orderEvents } from "../examples/13-events/events.ts"
-import { sqliteEventStore } from "../examples/13-events/sqlite-event-store.ts"
+import { lazySqliteEventStore, sqliteEventStore } from "../examples/13-events/sqlite-event-store.ts"
 import { errorOf, exec, readRpc, rpc } from "./support/boundary.ts"
 
 // examples/13-events e2e (specs/mext.md §8 · §11.3): 서버 (이 프로세스, 가상 callback 호스트) 와 별도 OS 프로세스 (mext run · 배치 스크립트) 가
@@ -214,6 +214,15 @@ describe("examples/13-events: 서버 재시작 뒤 미전달 이벤트 (durable)
     } finally {
       await stop(second)
     }
+  })
+
+  test("lazySqliteEventStore: await · Promise.resolve 가 store 를 그대로 돌려주고 (then 없음) 메서드를 부르기 전에는 DB 를 열지 않는다", async () => {
+    const path = join(mkdtempSync(join(tmp, "lazy-")), "lazy.db")
+    const store = await Promise.resolve(lazySqliteEventStore(path))
+    assert.equal(store.durable, true)
+    assert.equal(existsSync(path), false)
+    assert.equal(await store.getEvent("none"), undefined)
+    assert.equal(existsSync(path), true)
   })
 
   test("예제 store = eventStoreConformance (durable) 통과 · mext.config.ts = ORDERS_EVENTS_DB 의 durable store", async () => {

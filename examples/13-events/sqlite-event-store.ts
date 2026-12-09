@@ -12,7 +12,7 @@ function deliveryId(eventId: string, subscriptionId: string): string {
 /**
  * SQLite 참조 EventStore (공식 패키지 아님, 참조 구현. specs/mext.md §11.3 'Conformance' · tests/event-store.test.ts 가 eventStoreConformance 로 검사).
  * 계약 (G1 ~ G12) 이 실제 영속 구현에서 성립함을 보이는 용도. 같은 파일을 여는 인스턴스 = 같은 저장소 (재시작 · 다중 프로세스).
- * node:sqlite (Node 22.13+ · Bun) 하나로 두 실행기를 돈다. 상태를 바꾸는 메서드 = BEGIN IMMEDIATE 트랜잭션 (쓰기 잠금 선점)
+ * node:sqlite (Node 22.18+ · Bun) 하나로 두 실행기를 돈다. 상태를 바꾸는 메서드 = BEGIN IMMEDIATE 트랜잭션 (쓰기 잠금 선점)
  */
 export function sqliteEventStore(path: string): EventStore & { close(): void } {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true })
@@ -215,9 +215,26 @@ export function sqliteEventStore(path: string): EventStore & { close(): void } {
  * DB 파일을 만들지 않게 한다 (메서드를 처음 부를 때 sqliteEventStore(path) 를 연다)
  */
 export function lazySqliteEventStore(path: string): EventStore {
-  let store: (EventStore & { close(): void }) | undefined
+  let store: EventStore | undefined
   const open = (): EventStore => (store ??= sqliteEventStore(path))
-  return new Proxy({ durable: true } as EventStore, {
-    get: (target, key) => (key === "durable" ? target.durable : (...args: unknown[]) => (open() as any)[key](...args)),
-  })
+  // 계약 메서드마다 위임하는 평범한 객체 (Proxy 가 아니다: await · Promise.resolve 가 then 을 찾아도 undefined, DB 를 열지 않는다).
+  // Record 라서 EventStore 에 메서드가 늘면 여기서 컴파일 오류
+  const delegate: Record<keyof Omit<EventStore, "durable">, true> = {
+    upsertSubscription: true,
+    getSubscription: true,
+    removeSubscription: true,
+    countSubscriptions: true,
+    findSubscriptions: true,
+    appendEvent: true,
+    getEvent: true,
+    fanout: true,
+    pendingFanouts: true,
+    claim: true,
+    settle: true,
+    cancelPending: true,
+    purge: true,
+  }
+  const lazy: Record<string, unknown> = { durable: true }
+  for (const name of Object.keys(delegate)) lazy[name] = (...args: unknown[]) => (open() as any)[name](...args)
+  return lazy as unknown as EventStore
 }
