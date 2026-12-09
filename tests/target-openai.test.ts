@@ -202,7 +202,7 @@ describe("mext build --target openai", () => {
       "commands/a/b.ts": `import { z } from "zod"\nimport { defineCommand } from "@obov/mext"\nexport default defineCommand({ description: "b", input: z.object({}), execute: () => 1 })\n`,
     })
     const cases: [string[], RegExp][] = [
-      [["--target", "foo"], /error: unknown target "foo" \(available: openai, claude, all\)/],
+      [["--target", "foo"], /error: unknown target "foo" \(available: openai, claude, registry, all\)/],
       [["--target"], /error: --target needs a value/],
       [["--target=openai", "--target=openai"], /error: --target given twice/],
       [["--target", "openai"], /error: --target openai needs plugin in mext\.config\.ts/],

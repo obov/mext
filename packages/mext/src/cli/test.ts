@@ -18,8 +18,9 @@ import { isRecord, type RemoteTool } from "../remote/client.ts"
 import type { Registry } from "../registry.ts"
 import { loadRegistry } from "../scan.ts"
 import { claudeManualItems, claudeTarget, claudeToolFindings, claudeValidateItems, CLAUDE_MANIFEST_FILE } from "../targets/claude.ts"
-import { assertTarget, TARGET_ALL, TargetUsageError, TARGETS, type TargetBundle, type TargetInput, type TargetName } from "../targets/common.ts"
+import { ALL_TARGETS, assertTarget, TARGET_ALL, TargetUsageError, TARGETS, type TargetBundle, type TargetInput, type TargetName } from "../targets/common.ts"
 import { openAiTarget } from "../targets/openai.ts"
+import { REGISTRY_FILE, registryTarget } from "../targets/registry.ts"
 import { CLAUDE_MARKETPLACE_FILE } from "../catalog.ts"
 import { table } from "./help.ts"
 import type { CliIo } from "./io.ts"
@@ -162,8 +163,13 @@ async function runTest(flags: Flags, io: CliIo): Promise<TestReport> {
   // all 도 받는다 (assertTarget 의 좁힘은 사본에만)
   const requested: string = flags.target!
   assertTarget(requested, config.plugin, { all: true })
-  const names: readonly TargetName[] = flags.target === TARGET_ALL ? TARGETS : [flags.target as TargetName]
+  const names: readonly TargetName[] = flags.target === TARGET_ALL ? ALL_TARGETS : [flags.target as TargetName]
   const catalog = featureCatalog(config.features ?? [])
+  // registry (specs/extensions.md §6.2): 서버에 접속하지 않는다 (--url · MEXT_URL · mext dev 를 보지 않는다)
+  if (flags.target === "registry") {
+    const steps = await registrySteps(io, config, catalog)
+    return { target: "registry", ok: steps.every((s) => s.status !== "fail"), steps }
+  }
   // plugin 전용 프로젝트 (specs/extensions.md §5.3): --url · MEXT_URL 이 없으면 점검할 서버가 없다 (mext dev 잠금을 찾지 않는다)
   const pluginOnly = isPluginOnlyProject(io.cwd, config)
   if (pluginOnly && flags.url === undefined && (io.env.MEXT_URL ?? "") === "") {
@@ -215,6 +221,25 @@ async function openAiSteps(flags: Flags, io: CliIo, config: MextConfig, catalog:
       : { step: skipped("mock-host", "server checks could not list tools") }
   const codex = !flags.codex ? skipped("codex", "--no-codex") : bundle === undefined ? skipped("codex", "artifacts failed") : await codexStep(bundle, io.env)
   return [artifacts, server, mock, codex, manualStep(config, tools ?? [], resources, serverIcons, settingsRead)]
+}
+
+/** registry 단계 (specs/extensions.md §6.2). 산출물 + 수동 체크리스트. 서버 점검 없음 */
+async function registrySteps(io: CliIo, config: MextConfig, catalog: ReadonlyMap<string, Feature>): Promise<TestStep[]> {
+  const { step: artifacts, bundle } = await artifactStep(io.cwd, config, catalog, undefined, registryTarget, REGISTRY_FILE)
+  const remote = config.plugin?.mcp?.url
+  const manual: TestStep = {
+    name: "manual",
+    status: "manual",
+    items:
+      bundle === undefined
+        ? []
+        : [
+            "Registry: publish with mcp-publisher (mcp-publisher login <github for io.github.* · dns · http for a domain>, then mcp-publisher publish in the folder with server.json); the Registry checks namespace ownership then",
+            ...(remote !== undefined ? [`Registry: the remote url must be a public address the Registry's users can reach (${remote})`] : []),
+            "Registry: packages (npm · PyPI · OCI) and repository.id are not generated; add by hand if you ship a local package",
+          ].map((message) => ({ status: "todo" as const, message })),
+  }
+  return [artifacts, manual]
 }
 
 /** claude 단계 (specs/extensions.md §6.1). 모의 호스트 없음 (Claude 벤더 도구 확장 없음) */
@@ -861,6 +886,7 @@ function statusOf(items: readonly TestItem[]): StepStatus {
 const STEP_TITLES: Readonly<Record<TargetName, Partial<Record<TestStep["name"], string>>>> = {
   openai: { artifacts: "1. artifacts", server: "2. server checks", "mock-host": "3. mock host", codex: "4. codex", manual: "5. manual checklist" },
   claude: { artifacts: "1. artifacts", server: "2. server checks", claude: "3. claude plugin validate", install: "4. CI install", manual: "5. manual checklist" },
+  registry: { artifacts: "1. artifacts", manual: "2. manual checklist" },
 }
 
 /** 단계 제목. all = "[<target>] " 접두 */
@@ -901,6 +927,7 @@ export function testHelp(): string {
     "Usage:",
     `  ${TEST_PROG} --target openai [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--baseline <file>]`,
     `  ${TEST_PROG} --target claude | all [--url <MCP URL>] [--as <profile>] [--json] [--no-codex] [--no-claude] [--no-install] [--baseline <file>]`,
+    `  ${TEST_PROG} --target registry [--json] [--baseline <file>]`,
     "",
     "Steps (openai):",
     ...table([
@@ -920,7 +947,13 @@ export function testHelp(): string {
       ["5. manual checklist", "what only Claude shows (Claude Code --plugin-dir, Chat upload and Connectors tab, Cowork, CI pinning)"],
     ]).map((l) => `  ${l}`),
     "",
-    "--target all runs the openai steps, then the claude steps, in one report (each step has a target).",
+    "Steps (registry):",
+    ...table([
+      ["1. artifacts", "build server.json in memory and check it against the official MCP Registry schema rules (nothing is written, no server needed)"],
+      ["2. manual checklist", "publishing is yours: mcp-publisher login · publish (mext does not run it)"],
+    ]).map((l) => `  ${l}`),
+    "",
+    "--target all runs the openai steps, then the claude steps, in one report (each step has a target). registry is not part of all.",
     "",
     "Server: --url > MEXT_URL > this project's mext dev. Profiles: inspect/profiles.json (--as).",
     "Plugin-only project (no commands/): without --url or MEXT_URL the server and mock-host steps are skipped.",
