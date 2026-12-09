@@ -1466,7 +1466,9 @@ webhook-id       어댑터 규칙 (OpenAI = eventId, SEP = 메시지별, 재시�
                  delivery     = eventId · subscriptionId · deliveryId · attempt · outcome · reason? · status? · error? · nextAt? · settled
                                 (mext.event.delivery span 과 같은 시점 · 값. pending = 재시도 예약, nextAt = 다음 시도 시각 ms)
                  해제 · 410 으로 cancelPending 이 취소한 대기 Delivery = worker 를 거치지 않으므로, 그 프로세스가 pending 으로 본 Delivery 마다
-                 delivery(cancelled, reason = unsubscribed · gone, status 없음) 를 해제 시점에 낸다 (store 조회 없음. 재시작 전에 예약된 대기 건은 알 수 없다)
+                 delivery(cancelled, reason = unsubscribed · gone, status 없음) 를 해제 시점에 낸다 (store 조회 없음).
+                 fan-out 뒤 첫 시도 전 건 = attempt 0 (Delivery id 는 결정적), 시도가 시작 (claim) 된 건은 낸 뒤 정산에서 한 번만 나온다.
+                 재시작 전에 예약된 대기 건 · 다른 인스턴스의 건은 알 수 없다 (관측 한계)
 ```
 
 EventStore 계약 (행위 계약, 특정 DB · ORM 강제 없음)

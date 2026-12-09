@@ -9,10 +9,11 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
-import { createRegistry, defineCommand, defineEvent, type EventsConfig, type Principal } from "@obov/mext"
-import { memoryEventStore } from "@obov/mext/testing"
+import { createRegistry, defineCommand, defineEvent, type AuditEvent, type EventsConfig, type McpHttpOptions, type Principal } from "@obov/mext"
+import { memoryEventStore, type EventStore } from "@obov/mext/testing"
 import { DEV_EVENTS_LIMIT, DEV_EVENTS_PATH, createDevEventsHub, type DevEventsLine } from "../packages/mext/src/cli/dev-events.ts"
 import type { EventObservation } from "../packages/mext/src/events/observe.ts"
+import type { DeliveryWorker } from "../packages/mext/src/events/worker.ts"
 import type { McpEventsRuntime } from "../packages/mext/src/mcp/events.ts"
 import { createInspector, parseProfiles, resolveEvents } from "@obov/mext/inspect"
 import { exec, readRpc, rpc, withHttp } from "./support/boundary.ts"
@@ -52,6 +53,19 @@ function registry() {
           },
         }),
       },
+      {
+        id: "todos.add-two",
+        command: defineCommand({
+          description: "Add two todos at once",
+          input: z.object({ text: z.string().min(1) }),
+          events: [todoCreated],
+          execute({ text }, ctx) {
+            ctx.emit("todo.created", { id: "t-a", owner: ctx.principal.id, text })
+            ctx.emit("todo.created", { id: "t-b", owner: ctx.principal.id, text })
+            return { ok: true }
+          },
+        }),
+      },
     ],
   })
 }
@@ -73,6 +87,28 @@ function virtualHost() {
     return new Response(null, { status: state.status })
   }
   return { state, deliveries, fetch }
+}
+
+/** 가상 callback 의 첫 전달 응답을 붙잡아 두는 호스트 (gate.release() 로 풀어 준다) */
+function gatedHost() {
+  const host = virtualHost()
+  const inner = host.fetch
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let gated = false
+  const arrived: string[] = []
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const json = JSON.parse(init?.body as string)
+    if (json.type !== "verification") {
+      arrived.push(json.eventId)
+      if (!gated) {
+        gated = true
+        await gate
+      }
+    }
+    return inner(input, init)
+  }
+  return { ...host, fetch, release, arrived }
 }
 
 const secret = (): string => `whsec_${randomBytes(32).toString("base64")}`
@@ -97,11 +133,14 @@ interface Ctx {
 }
 
 /** observe 를 hub 로 이은 서버 (mext dev 의 자식 → 감독 프로세스와 같은 모양). observe = 바꿔 끼울 수 있다 */
-async function withTap(run: (ctx: Ctx) => Promise<void>, options: { observe?: false | ((record: EventObservation) => void); runtime?: McpEventsRuntime } = {}): Promise<void> {
-  const host = virtualHost()
+async function withTap(
+  run: (ctx: Ctx) => Promise<void>,
+  options: { observe?: false | ((record: EventObservation) => void); runtime?: McpEventsRuntime; store?: EventStore; host?: ReturnType<typeof virtualHost>; http?: Partial<McpHttpOptions> } = {},
+): Promise<void> {
+  const host = options.host ?? virtualHost()
   const hub = createDevEventsHub(TOKEN)
   const records: EventObservation[] = []
-  const config: EventsConfig = { store: memoryEventStore(), onerror: () => {}, mcp: { expose: [todoCreated], callbackHosts: [HOST] } }
+  const config: EventsConfig = { store: options.store ?? memoryEventStore(), onerror: () => {}, mcp: { expose: [todoCreated], callbackHosts: [HOST] } }
   const observe =
     options.observe === false
       ? undefined
@@ -113,7 +152,7 @@ async function withTap(run: (ctx: Ctx) => Promise<void>, options: { observe?: fa
   const runtime: McpEventsRuntime = { fetch: host.fetch, resolve: async () => ["93.184.216.34"], random: () => 0, ...(observe ? { observe } : {}), ...options.runtime }
   const key = secret()
   try {
-    await withHttp({ registry: registry(), auth, events: config, eventsRuntime: runtime }, ({ url }) => run({ url, host, records, secret: key, callback: `https://${HOST}/hook`, hub }))
+    await withHttp({ registry: registry(), auth, events: config, eventsRuntime: runtime, ...options.http }, ({ url }) => run({ url, host, records, secret: key, callback: `https://${HOST}/hook`, hub }))
   } finally {
     hub.close()
   }
@@ -216,6 +255,71 @@ describe("이벤트 tap: 관측 레코드", () => {
     })
   })
 
+  test("첫 시도 전 대기 건 (fan-out 뒤 claim 전) 도 해제 = cancelled(unsubscribed, attempt 0), 한 건에 한 번", async () => {
+    const base = memoryEventStore()
+    let hold = true
+    const store: EventStore = Object.assign(Object.create(base) as EventStore, { durable: false, claim: (limit: number, now: number, leaseMs: number) => (hold ? Promise.resolve([]) : base.claim(limit, now, leaseMs)) })
+    await withTap(
+      async (ctx) => {
+        await subscribe(ctx, "alice")
+        await exec(ctx.url, "todos.add", { text: "a" }, { token: "alice" })
+        await until(() => ctx.records.some((r) => r.type === "fanout"))
+        await unsubscribe(ctx, "alice")
+        hold = false
+        await sleep(1_200)
+        const cancelled = ctx.records.filter((r) => r.type === "delivery") as Extract<EventObservation, { type: "delivery" }>[]
+        assert.deepEqual(types(ctx.records), ["subscription:created", "fanout", "subscription:unsubscribed", "delivery:cancelled"])
+        assert.deepEqual([cancelled[0]!.attempt, cancelled[0]!.reason, cancelled[0]!.settled], [0, "unsubscribed", true])
+        assert.match(cancelled[0]!.deliveryId, /^dlv_/)
+        assert.equal(ctx.host.deliveries.length, 0)
+      },
+      { store },
+    )
+  })
+
+  test("claim 됐지만 아직 시도 전인 건은 해제 때 cancelled 가 두 번 나오지 않는다 (정산의 한 번만)", async () => {
+    const base = memoryEventStore()
+    const batches: number[] = []
+    let hold = false
+    const store: EventStore = Object.assign(Object.create(base) as EventStore, {
+      durable: false,
+      claim: async (limit: number, now: number, leaseMs: number) => {
+        if (hold) return []
+        const leases = await base.claim(limit, now, leaseMs)
+        if (leases.length > 0) batches.push(leases.length)
+        return leases
+      },
+    })
+    const host = gatedHost()
+    let worker: DeliveryWorker | undefined
+    await withTap(
+      async (ctx) => {
+       try {
+        await subscribe(ctx, "alice")
+        hold = true
+        await exec(ctx.url, "todos.add-two", { text: "a" }, { token: "alice" })
+        await until(() => ctx.records.filter((r) => r.type === "fanout").length === 2)
+        hold = false
+        void worker!.tick()
+        await until(() => host.arrived.length === 1)
+        // 한 배치에 두 건: 첫 건은 callback 응답을 기다리는 중, 둘째는 claim 됐지만 시도 전
+        assert.deepEqual(batches, [2])
+        await unsubscribe(ctx, "alice")
+        host.release()
+        await until(() => ctx.records.filter((r) => r.type === "delivery").length >= 2)
+        await sleep(100)
+        const deliveries = ctx.records.filter((r) => r.type === "delivery") as Extract<EventObservation, { type: "delivery" }>[]
+        assert.equal(new Set(deliveries.map((d) => d.deliveryId)).size, deliveries.length, JSON.stringify(deliveries))
+        assert.deepEqual(deliveries.map((d) => d.outcome).sort((a, b) => a.localeCompare(b)), ["cancelled", "delivered"])
+        assert.equal(deliveries.find((d) => d.outcome === "cancelled")!.reason, "unsubscribed")
+       } finally {
+        host.release()
+       }
+      },
+      { store, host, runtime: { worker: (w) => void (worker = w) } },
+    )
+  })
+
   test("레코드에 payload · secret · callback URL · 서명이 없다", async () => {
     await withTap(async (ctx) => {
       ctx.host.state.status = 503
@@ -235,20 +339,53 @@ describe("이벤트 tap: 관측 레코드", () => {
 /* ---------------------------------------------------------------- 2. 관측은 동작을 바꾸지 않는다 */
 
 describe("이벤트 tap: tap 유무와 무관하게 같다", () => {
+  /** span (이름 · 속성) 을 모으는 가짜 otel */
+  function fakeOtel() {
+    const spans: { name: string; attributes: Record<string, string> }[] = []
+    const otel = {
+      trace: {
+        getTracer: () => ({
+          startActiveSpan: (name: string, options: { attributes: Record<string, string> }, _context: unknown, fn: (span: unknown) => unknown) => {
+            const span = { name, attributes: { ...options.attributes } }
+            spans.push(span)
+            return fn({ setAttribute: (k: string, v: string) => void (span.attributes[k] = v), setStatus() {}, recordException() {}, end() {} })
+          },
+        }),
+      },
+      context: { active: () => ({}) },
+      propagation: { extract: (c: unknown) => c },
+      SpanStatusCode: { ERROR: 2 },
+    }
+    return { otel, spans }
+  }
+
   async function flow(options: Parameters<typeof withTap>[1]): Promise<unknown> {
     let outcome: unknown
-    await withTap(async (ctx) => {
-      const sub = await subscribe(ctx, "alice")
-      const added = await exec(ctx.url, "todos.add", { text: "same" }, { token: "alice" })
-      await until(() => ctx.host.deliveries.length === 1)
-      await unsubscribe(ctx, "alice")
-      outcome = { id: sub.id, added: added.structuredContent, deliveries: ctx.host.deliveries.length }
-    }, options)
+    const { otel, spans } = fakeOtel()
+    const sink: AuditEvent[] = []
+    await withTap(
+      async (ctx) => {
+        const sub = await subscribe(ctx, "alice")
+        const added = await exec(ctx.url, "todos.add", { text: "same" }, { token: "alice" })
+        await until(() => ctx.host.deliveries.length === 1)
+        await sleep(30)
+        await unsubscribe(ctx, "alice")
+        // 이벤트 · 전달 id 는 실행마다 다르다: 값 대신 존재만
+        const eventSpans = spans
+          .filter((s) => s.name.startsWith("mext.event."))
+          .map((s) => ({ name: s.name, attributes: Object.fromEntries(Object.entries(s.attributes).map(([k, v]) => [k, k.endsWith(".id") ? "<id>" : v])) }))
+        const audit = sink.map(({ at: _at, durationMs: _d, traceId: _t, spanId: _s, ...rest }) => rest)
+        outcome = { id: sub.id, added: added.structuredContent, deliveries: ctx.host.deliveries.length, eventSpans, audit }
+      },
+      { ...options, http: { instrumentation: { otel: otel as never }, audit: { sink: (event: AuditEvent) => void sink.push(event) } } },
+    )
     return outcome
   }
 
-  test("응답 · 전달 수가 같다. observe 가 던져도 · 느려도 영향 없다", async () => {
-    const plain = await flow({ observe: false })
+  test("응답 · 전달 수 · span (이름 · 속성) · 프로젝트 audit sink 이벤트가 같다. observe 가 던져도 · 끝나지 않아도 영향 없다", async () => {
+    const plain = (await flow({ observe: false })) as { eventSpans: unknown[]; audit: unknown[] }
+    assert.deepEqual(plain.eventSpans.map((s) => (s as { name: string }).name).sort(), ["mext.event.delivery", "mext.event.fanout"])
+    assert.ok(plain.audit.length > 0)
     assert.deepEqual(await flow({}), plain)
     assert.deepEqual(await flow({ observe: () => { throw new Error("tap is broken") } }), plain)
     assert.deepEqual(await flow({ observe: () => void new Promise(() => {}) }), plain)
@@ -374,7 +511,7 @@ async function devProject(events: boolean): Promise<string> {
   return dir
 }
 
-async function startDev(dir: string, env: Record<string, string> = {}): Promise<{ url: string; token: string; stop(): Promise<void> }> {
+async function startDev(dir: string, env: Record<string, string> = {}): Promise<{ url: string; token: string; log(): string; stop(): Promise<void> }> {
   let stderr = ""
   const proc = spawn(process.execPath, [...process.execArgv.filter((a) => !a.startsWith("--test")), bin, "dev", "--port", "0"], { cwd: dir, env: { ...process.env, ...env } })
   proc.stdout.resume()
@@ -390,6 +527,7 @@ async function startDev(dir: string, env: Record<string, string> = {}): Promise<
   return {
     url,
     token,
+    log: () => stderr,
     async stop() {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL")
       await exited
@@ -445,6 +583,14 @@ describe("이벤트 tap (mext dev): 자식 → 감독 프로세스 → endpoint"
       assert.ok(!JSON.stringify(lines).includes("hello"))
       // ?after 로 이어 받기
       assert.deepEqual((await streamOnce(`${endpoint}?after=2`, dev.token, 1_000)).lines.map((l) => l.seq), [3])
+      // 자식 교체 (파일 변경) 뒤에도 보관분이 남고 seq 가 이어진다
+      writeFileSync(join(dir, "commands/note.ts"), `${readFileSync(join(dir, "commands/note.ts"), "utf8")}\n// touched\n`)
+      await until(() => dev.log().includes("mext dev: reloaded"), 15_000)
+      assert.deepEqual((await streamOnce(endpoint, dev.token, 1_000)).lines.map((l) => l.seq), [1, 2, 3])
+      // 새 자식 = 새 메모리 store: 다시 구독 · 발행하면 seq 가 4 부터 이어진다
+      assert.equal((await readRpc(await rpc(dev.url, "events/subscribe", { name: "note.added", arguments: {}, delivery: { mode: "webhook", url: "https://93.184.216.34/hook", secret: secret() }, cursor: null }, { headers: { "Mcp-Name": "note.added", Authorization: "Bearer dev" } }))).error, undefined)
+      assert.equal((await exec(dev.url, "note", { text: "again" }, { token: "dev" })).isError, undefined)
+      assert.deepEqual((await streamOnce(`${endpoint}?after=3`, dev.token, 3_000)).lines.map((l) => l.seq), [4, 5, 6])
       // createInspector 가 이 프로젝트의 mext dev 에 자동 연결해 같은 레코드를 받는다
       const events = resolveEvents({ url: dev.url }, dir)
       assert.ok(events.available)
@@ -454,9 +600,9 @@ describe("이벤트 tap (mext dev): 자식 → 감독 프로세스 → endpoint"
         inspector.subscribe((event) => {
           if (event.type === "events") seen.push(event.record)
         })
-        await until(() => inspector.eventObservations().length === 3, 5_000)
-        assert.deepEqual(inspector.eventObservations().map((r) => r.type), ["subscription", "fanout", "delivery"])
-        assert.equal(seen.length, 3)
+        await until(() => inspector.eventObservations().length === 6, 5_000)
+        assert.deepEqual(inspector.eventObservations().map((r) => r.type), ["subscription", "fanout", "delivery", "subscription", "fanout", "delivery"])
+        assert.equal(seen.length, 6)
       } finally {
         inspector.close()
       }

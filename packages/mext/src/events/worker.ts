@@ -95,7 +95,7 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
           for (const sub of subs) if (await matches(def, sub, event)) targets.push(sub.id)
         }
         await store.fanout(event.id, targets, now())
-        options.observer?.fanout({ eventId: event.id, name: event.name, candidates, targets: targets.length })
+        options.observer?.fanout({ eventId: event.id, name: event.name, candidates, targetIds: targets })
         // 필터 불일치 = candidates − targets
         span?.setAttribute("mext.fanout.candidates", String(candidates))
         span?.setAttribute("mext.fanout.targets", String(targets.length))
@@ -263,6 +263,8 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
     for (;;) {
       const leases = await store.claim(BATCH, now(), leaseMs)
       if (leases.length === 0) break
+      // store 가 processing 으로 잡은 건 = 더 이상 취소 대상이 아니다 (cancelPending 은 유효 lease 를 건드리지 않는다)
+      for (const lease of leases) options.observer?.started(lease.delivery.id)
       // 구독끼리 병렬, 한 구독 안은 순서대로 (410 · 해제 뒤의 시도는 전송 직전 검사에서 멈춘다)
       const bySubscription = new Map<string, Lease[]>()
       for (const lease of leases) {

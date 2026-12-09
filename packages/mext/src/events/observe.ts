@@ -1,4 +1,4 @@
-import type { StoredSubscription } from "./store.ts"
+import { deliveryId, type StoredSubscription } from "./store.ts"
 
 /**
  * 전달 관측 레코드 (specs/mext.md §11.3 '관측 (dev tap)'). mext dev 의 이벤트 tap 이 감독 프로세스로 넘긴다.
@@ -37,7 +37,8 @@ export type DeliveryObservation = Omit<Extract<EventObservation, { type: "delive
 
 export interface EventObserver {
   subscription(sub: StoredSubscription, change: SubscriptionChange): void
-  fanout(info: { eventId: string; name: string; candidates: number; targets: number }): void
+  /** targetIds = 대상 구독 id. Delivery id 는 결정적이라 (G3) 첫 시도 전 대기 건도 추적한다 (attempt 0) */
+  fanout(info: { eventId: string; name: string; candidates: number; targetIds: readonly string[] }): void
   delivery(info: DeliveryObservation): void
   /** 시도가 시작됐다: 더 이상 '대기 중' 이 아니다 */
   started(deliveryId: string): void
@@ -83,9 +84,23 @@ export function createEventObserver(emit: ((record: EventObservation) => void) |
       })
     },
     fanout(info) {
-      send({ type: "fanout", at: now(), ...info, filtered: info.candidates - info.targets })
+      const targets = info.targetIds.length
+      send({ type: "fanout", at: now(), eventId: info.eventId, name: info.name, candidates: info.candidates, targets, filtered: info.candidates - targets })
+      for (const subscriptionId of info.targetIds) {
+        const id = deliveryId(info.eventId, subscriptionId)
+        let list = waiting.get(subscriptionId)
+        if (!list) waiting.set(subscriptionId, (list = new Map()))
+        // 이미 시도 중이던 건 (같은 fan-out 의 반복) 은 덮지 않는다
+        if (!list.has(id)) list.set(id, { eventId: info.eventId, attempt: 0 })
+        owner.set(id, subscriptionId)
+      }
     },
     delivery(info) {
+      // lease 를 잃은 시도 (settled false) = 상태는 현재 lease 보유자의 것. 추적은 바꾸지 않는다
+      if (!info.settled) {
+        send({ type: "delivery", at: now(), ...info })
+        return
+      }
       if (info.outcome === "pending") {
         let list = waiting.get(info.subscriptionId)
         if (!list) waiting.set(info.subscriptionId, (list = new Map()))
@@ -98,10 +113,10 @@ export function createEventObserver(emit: ((record: EventObservation) => void) |
       }
       send({ type: "delivery", at: now(), ...info })
     },
-    started(deliveryId) {
-      const sub = owner.get(deliveryId)
-      if (sub !== undefined) forget(sub, deliveryId)
-      owner.delete(deliveryId)
+    started(id) {
+      const sub = owner.get(id)
+      if (sub !== undefined) forget(sub, id)
+      owner.delete(id)
     },
     cancelled(subscriptionId, reason, except) {
       const list = waiting.get(subscriptionId)
