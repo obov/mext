@@ -3,6 +3,7 @@ import { createStore } from "./data.ts"
 import { DEMO_TOKENS } from "./demo-tokens.ts"
 import { todoEvents } from "./events.ts"
 import { logFile, ndjson } from "./log.ts"
+import { oauthSettings, verifyToken } from "./oauth-token.ts"
 
 const todos = createStore()
 
@@ -24,6 +25,9 @@ const appId = process.env.TODO_APP_ID
 
 // MCP Events (specs/mext.md §11.3, README L7). TODO_EVENTS=1 일 때만 events/* 를 연다
 const mcpEvents = todoEvents(process.env)
+
+// OAuth 실측 (README L7): TODO_OAUTH_ISSUER · TODO_OAUTH_SECRET 이면 oauth-dev.ts 가 발급한 토큰을 받는다 (주체 = sub, 사용자별 목록 · 구독)
+const oauth = oauthSettings(process.env)
 
 export default defineConfig({
   app: () => ({ todos }),
@@ -103,10 +107,19 @@ export default defineConfig({
     allowedOrigins: ["loopback", ...list("TODO_ALLOWED_ORIGINS")],
   },
 
+  ...(oauth !== undefined
+    ? { oauth: { authorizationServers: [oauth.issuer], scopesSupported: ["todos:write"], resource: process.env.TODO_OAUTH_RESOURCE ?? `${oauth.issuer}/mcp` } }
+    : {}),
+
   auth({ authorization }) {
     // 시험 전용 (README L4): TODO_DEMO_ANON=1 = 토큰 없는 요청도 host 주체 (쓰기 가능). 공개 주소에 켜면 누구나 목록을 바꾼다
     if (authorization === undefined) return process.env.TODO_DEMO_ANON === "1" ? PRINCIPALS[DEMO_TOKENS.host]! : ANONYMOUS
-    const principal = PRINCIPALS[authorization.replace(/^Bearer\s+/i, "")]
+    const token = authorization.replace(/^Bearer\s+/i, "")
+    const claims = oauth === undefined ? undefined : verifyToken(token, oauth)
+    if (claims !== undefined) return { id: claims.sub, kind: "token", scopes: claims.scope.split(" ").filter(Boolean) }
+    // OAuth 실측 중에는 저장소에 공개된 데모 토큰을 받지 않는다 (공개 주소)
+    if (oauth !== undefined) throw unauthenticated("invalid_token")
+    const principal = PRINCIPALS[token]
     if (principal === undefined) throw unauthenticated("invalid_token")
     return principal
   },

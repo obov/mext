@@ -14,6 +14,7 @@ commands/todos/import.ts       T6 파일 가져오기. file entrypoint (.txt · 
 skills/                        todo-triage · todo-setup (onboardingSkill, 설치 뒤 Setup)
 commands/todos/_views/         화면 (HTML · TS · CSS). ext-apps App, tool-result 로 목록 수신, host context (테마 · 변수 · 표시 방식) 추종
 events.ts                      MCP Events 정의 · 설정 (todoCreated · todoEvents(env), TODO_EVENTS=1 일 때만. README L7)
+oauth-dev.ts · oauth-token.ts  실측 전용 OAuth 인가 서버 (alice · bob) · 토큰 검증 (TODO_OAUTH_* 일 때만. README L7 'OAuth 실측')
 data.ts                        메모리 저장소. 주체 (principal.id) 별 목록, 처음 보는 주체 = 예시 2개. listFor = 목록 + 그 주체의 설정 (ctx.settings())
 mext.config.ts                 데모 토큰 auth · allowedHosts · allowedOrigins · 승인 방식 · 감사 sink (NDJSON) ·
                                설정 (mcp.extensions["com.openai"].settings: hideCompleted · order, state = memoryState())
@@ -403,3 +404,21 @@ TODO_EVENTS=1 TODO_EVENT_CALLBACK_HOSTS=<호스트> TODO_ALLOWED_HOSTS=<터널 �
 
 > 경고: 공개 주소로 띄울 때는 위 L4 의 조건을 그대로 지킨다. 데모 토큰은 공개 주소용이 아니고, `TODO_DEMO_ANON=1` 은 주소를 아는 누구나
 > 구독할 수 있게 한다. 데이터는 이 예제의 메모리 목록뿐이며 다른 서비스 비밀값 · 데이터에 연결하지 않는다. 실험이 끝나면 터널 · 서버를 닫는다.
+
+#### OAuth 실측 (사용자 2명 · 토큰 갱신 · 권한 철회)
+
+주체가 둘인 구독을 보려면 `oauth-dev.ts` (실측 전용 인가 서버, 사용자 alice · bob + 접속 암호) 를 같은 공개 호스트에 붙인다. `TODO_OAUTH_ISSUER` ·
+`TODO_OAUTH_SECRET` 이 있으면 `mext.config.ts` 가 OAuth 메타데이터 (PRM) 를 내고 그 서버가 발급한 토큰만 받는다 (주체 = `sub`). 이때 데모 토큰은
+거절한다.
+
+```text
+인가 서버           node oauth-dev.ts (4100). 공개 호스트의 /.well-known/oauth-authorization-server · openid-configuration · /authorize · /token ·
+                    /register 를 4100 으로, 나머지를 프록시 (3311) 로 보낸다 (터널 ingress path 규칙)
+서버                TODO_OAUTH_ISSUER=https://<공개 호스트> TODO_OAUTH_SECRET=<32자 이상, 두 프로세스 같은 값> (+ 위 TODO_EVENTS 설정)
+접속 암호           TODO_OAUTH_PASSPHRASE=<12자 이상> (인가 서버만). 로그인 화면에서 사용자를 고르고 암호를 넣는다
+토큰                access 300초 (TODO_OAUTH_TOKEN_TTL) · refresh 회전. 기록 = 발급 · 갱신 · 거부 사건만 (토큰 · 암호 없음)
+권한 철회           curl -X POST 'http://127.0.0.1:4101/revoke?user=bob' (loopback 관리 포트, 터널에 연결하지 않는다) · /restore · /state
+ChatGPT             사용자마다 커넥터 하나 (같은 URL, 인증 = OAuth) → 로그인 화면에서 alice · bob 각각 승인 → Work 에서 구독 요청
+```
+
+비밀값 (`TODO_OAUTH_SECRET` · 암호) 은 저장소 밖 파일 (권한 600) 에 두고 실측 뒤 지운다. 결과는 specs/mext.md §11.3 'ChatGPT 실측 (T9 OAuth …)'.
