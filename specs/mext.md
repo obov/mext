@@ -1906,6 +1906,7 @@ export default defineCommand({
 
 ```text
 선언            server/discover capabilities.extensions["io.modelcontextprotocol/tasks"] = state.store + task 명령어 존재
+                2025 initialize 응답 = 선언 없음 (2025 요청은 task 를 만들지 않는다. 2026-07-28 요청만, 위 생성 조건)
                 handler.js = 요청에 waitUntil 이 있을 때만 (§10)
 생성 조건        task 명령어 + 선언 조건 + 요청 clientCapabilities.extensions["io.modelcontextprotocol/tasks"]
                 하나라도 없으면 동기 실행 (지금과 같음)
