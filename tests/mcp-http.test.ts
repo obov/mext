@@ -23,6 +23,7 @@ import {
   type Principal,
   type Registry,
 } from "@obov/mext"
+import type { AbortReason } from "@obov/mext"
 import { originAllowed } from "../packages/mext/src/mcp/http.ts"
 import { state as waitState } from "./fixtures/mcp/commands/jobs/wait.ts"
 
@@ -367,6 +368,82 @@ describe("MCP Streamable HTTP", () => {
     controller.abort()
     await reader.cancel().catch(() => {})
     await waitFor(() => waitState.aborted === before.aborted + 1)
+    const reason = waitState.reasons.at(-1) as AbortReason
+    assert.ok(reason instanceof Error && reason.name === "AbortError", String(reason))
+    assert.equal(reason.kind, "disconnected")
+  })
+
+  test("응답을 다 보낸 뒤 연결이 닫혀도 ctx.signal 은 abort 되지 않는다 (JSON · SSE)", async () => {
+    for (const progressToken of [undefined, "p2"]) {
+      const finishedBefore = waitState.finished.length
+      const res = await fetch(server.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": VERSION,
+          "Mcp-Method": "tools/call",
+          "Mcp-Name": "execute",
+          "Mcp-Param-Command": "jobs.wait",
+          Authorization: "Bearer admin",
+          Connection: "close",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "tools/call",
+          params: {
+            name: "execute",
+            arguments: { command: "jobs.wait", args: { ms: 10 } },
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": VERSION,
+              "io.modelcontextprotocol/clientCapabilities": {},
+              ...(progressToken ? { progressToken } : {}),
+            },
+          },
+        }),
+      })
+      assert.match(await res.text(), /"waited":true/)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const signal = waitState.finished[finishedBefore] as AbortSignal
+      assert.ok(signal, "핸들러가 끝났다")
+      assert.equal(signal.aborted, false, `응답 완료 뒤 abort 없음 (${progressToken ? "SSE" : "JSON"})`)
+    }
+  })
+
+  test("서버 종료 (close) = 진행 중 요청의 ctx.signal.reason.kind shutdown", async () => {
+    const own = await startMcpHttpServer({ registry, server: { port: 0 } })
+    const before = waitState.reasons.length
+    const startedBefore = waitState.started
+    const controller = new AbortController()
+    const pending = fetch(own.url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": VERSION,
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "execute",
+        "Mcp-Param-Command": "jobs.wait",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "execute",
+          arguments: { command: "jobs.wait", args: { ms: 10_000 } },
+          _meta: { "io.modelcontextprotocol/protocolVersion": VERSION, "io.modelcontextprotocol/clientCapabilities": {}, progressToken: "p3" },
+        },
+      }),
+    }).catch(() => undefined)
+    await waitFor(() => waitState.started === startedBefore + 1)
+    await own.close()
+    controller.abort()
+    await pending
+    await waitFor(() => waitState.reasons.length > before)
+    assert.equal((waitState.reasons.at(-1) as AbortReason).kind, "shutdown")
   })
 })
 

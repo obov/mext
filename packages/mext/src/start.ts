@@ -1,3 +1,4 @@
+import { AbortReason } from "./errors.ts"
 import { applyPolicies, isPolicy } from "./policy.ts"
 import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -558,7 +559,7 @@ function dirUrl(dir: string | URL): URL {
 
 function processSignal(): { signal: AbortSignal; dispose(): void } {
   const controller = new AbortController()
-  const abort = (): void => controller.abort()
+  const abort = (): void => controller.abort(new AbortReason("shutdown"))
   process.once("SIGINT", abort)
   process.once("SIGTERM", abort)
   return {

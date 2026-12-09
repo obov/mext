@@ -36,6 +36,7 @@ import { installSubscriptions, resourceUpdatedFn } from "./subscriptions.ts"
 import type { MextState } from "../state.ts"
 import { assertReadArguments, createSettingsRuntime, settingsReadResult, settingsToolProblems, settingsTools, type SettingsRuntime } from "../settings.ts"
 import type { Icon } from "../icons.ts"
+import { commandSignal } from "./abort.ts"
 import { createMcpEvents, type McpEvents, type McpEventsRuntime } from "./events.ts"
 import { createTaskRuntime, declaresTasks, hasTaskCommands, installTaskHandlers, type TaskRuntime, type TaskTiming } from "./tasks.ts"
 
@@ -431,6 +432,8 @@ async function runTool(
   settings: SettingsRuntime | undefined,
 ): Promise<CallToolResult | InputRequiredResult> {
   const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
+  // ctx.signal (§4): reason 을 AbortReason 으로 맞추고, 핸들러가 끝난 뒤 (응답을 쓰는 중 · 쓴 뒤) 의 연결 정리 abort 는 전하지 않는다
+  const cmd = commandSignal(ctx.mcpReq.signal, ctx.http?.req?.signal)
   try {
     const app = await getApp()
     const round = inputRound(ctx)
@@ -450,7 +453,7 @@ async function runTool(
       principal,
       background,
       ...(client ? { client } : {}),
-      signal: ctx.mcpReq.signal,
+      signal: cmd.signal,
       ...(progress ? { progress: progress.report } : {}),
       app,
       tools,
@@ -475,6 +478,7 @@ async function runTool(
     if (task?.failure !== undefined) throw new Error(STORE_ERROR_SENTINEL)
     return result as CallToolResult | InputRequiredResult
   } finally {
+    cmd.dispose()
     progress?.stop()
   }
 }

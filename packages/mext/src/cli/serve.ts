@@ -1,4 +1,5 @@
 import { resolve } from "node:path"
+import { AbortReason } from "../errors.ts"
 import {
   httpServerOptions,
   isPluginOnlyProject,
@@ -60,7 +61,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
   if (args.stdio) return sourceStdio(io, SERVE_PROG)
 
   const controller = new AbortController()
-  const stop = (): void => controller.abort()
+  const stop = (): void => controller.abort(new AbortReason("shutdown"))
   if (io.signal?.aborted) stop()
   io.signal?.addEventListener("abort", stop, { once: true })
   process.once("SIGTERM", stop)

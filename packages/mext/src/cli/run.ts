@@ -1,7 +1,7 @@
 import { auditHidden, startAudit } from "../audit.ts"
 import { createApp, loadCliErrorFormatter, loadConfig, mcpServerExtensions, resolveCommandsDir, resolveLocalPrincipal, startApp, type MextConfig } from "../config.ts"
 import { surfaceOf } from "../caller.ts"
-import { MextError } from "../errors.ts"
+import { AbortReason, isAbortReason, MextError } from "../errors.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
 import { deprecationWarning } from "../http/definition.ts"
 import { isSegment } from "../ids.ts"
@@ -176,7 +176,7 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
     const app = await createApp({ ...(started.app ? { app: started.app } : {}) })
 
     const controller = new AbortController()
-    const onAbort = (): void => controller.abort(io.signal?.reason)
+    const onAbort = (): void => controller.abort(isAbortReason(io.signal?.reason) ? io.signal?.reason : new AbortReason("cancelled", "Interrupted."))
     if (io.signal?.aborted) onAbort()
     io.signal?.addEventListener("abort", onAbort, { once: true })
     try {

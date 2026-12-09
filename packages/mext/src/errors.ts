@@ -227,6 +227,32 @@ export const RESERVED_ERROR_CODES: readonly string[] = [
 
 const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/
 
+/** ctx.signal abort 원인 (specs/mext.md §4 ctx.signal) */
+export type AbortKind = "cancelled" | "shutdown" | "disconnected"
+
+/**
+ * abort 된 ctx.signal.reason. Error 이고 name = "AbortError" (DOMException 판별 · throwIfAborted 호환).
+ * cancelled = 요청자 취소, shutdown = 서버 종료, disconnected = 응답 연결 끊김
+ */
+export class AbortReason extends Error {
+  readonly kind: AbortKind
+  constructor(kind: AbortKind, message?: string) {
+    super(message ?? DEFAULT_ABORT_MESSAGE[kind])
+    this.name = "AbortError"
+    this.kind = kind
+  }
+}
+
+const DEFAULT_ABORT_MESSAGE: Record<AbortKind, string> = {
+  cancelled: "Cancelled by the requester.",
+  shutdown: "Server shutting down.",
+  disconnected: "Client disconnected.",
+}
+
+export function isAbortReason(value: unknown): value is AbortReason {
+  return value instanceof AbortReason
+}
+
 /**
  * 핸들러 정의 오류 (§4). 응답 본문 = { code, message, ...details } (MCP structuredContent.error · CLI --json).
  * code = 대문자 스네이크, mext 예약 code 불가 (TypeError). onCommandError 에 보고하지 않는다 (의도된 오류)

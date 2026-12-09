@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net"
 import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
 import { auditHidden } from "../audit.ts"
 import type { MextApp } from "../command.ts"
-import { isMextError, unauthenticated, type MextError } from "../errors.ts"
+import { AbortReason, isMextError, unauthenticated, type MextError } from "../errors.ts"
 import { defaultSurface, reportedClient, surfaceOf, type BuiltinSurface, type ReportedClient } from "../caller.ts"
 import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
@@ -394,7 +394,7 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
     const controller = new AbortController()
     inflight.add(controller)
     res.on("close", () => {
-      if (!res.writableFinished) controller.abort()
+      if (!res.writableFinished) controller.abort(new AbortReason("disconnected"))
       inflight.delete(controller)
     })
     const hasBody = req.method !== "GET" && req.method !== "HEAD"
@@ -425,7 +425,7 @@ export function createMcpHttpHandler(options: McpHttpOptions): McpHttpListener {
     await core.closeSubscriptions()
     // 완료 result 를 쓴 응답의 end (sendResponse) 가 연결 정리 전에 실행되도록
     await new Promise<void>((resolve) => setImmediate(resolve))
-    for (const c of inflight) c.abort()
+    for (const c of inflight) c.abort(new AbortReason("shutdown"))
     inflight.clear()
     await core.close()
   }

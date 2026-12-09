@@ -206,6 +206,7 @@ ctx.signal       AbortSignal. MCP · CLI 원격 = SSE 응답 스트림 종료 (C
                    cancelled     요청자가 취소: notifications/cancelled · tasks/cancel · CLI 로컬 SIGINT
                    shutdown      서버가 내려간다: SIGTERM · SIGINT 종료 · close() · stdin EOF 상한 초과
                    disconnected  응답 연결이 끊김: MCP · HTTP API 의 응답 스트림 종료 (CLI 원격 SIGINT 도 서버에는 이것. task 는 tasks/cancel 이라 cancelled)
+                 핸들러가 끝나 응답을 쓴 뒤의 연결 정리는 signal 을 abort 하지 않는다 (MCP HTTP · stdio)
                  핸들러는 ctx.signal.reason 이 AbortReason 인지 보고 kind 를 읽는다. 실행 · 감사 판정 (INTERRUPTED · 이벤트 버림) 은 kind 와 무관하게 signal.aborted 기준
 ctx.progress()   진행률 보고. CLI = stderr 표시, MCP = notifications/progress
 ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (MRTR). CLI 는 이를 대화형 프롬프트로 받아 재시도

@@ -12,7 +12,14 @@ export default defineCommand({
     if (mode === "auth") throw unauthenticated("invalid_token")
     if (mode === "wait") {
       await new Promise((_, reject) => {
-        ctx.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+        ctx.signal.addEventListener(
+          "abort",
+          () => {
+            ;(globalThis as Record<string, unknown>).__mextCliAbortReason = ctx.signal.reason
+            reject(new Error("aborted"))
+          },
+          { once: true },
+        )
       })
     }
     if (mode === "ask") {

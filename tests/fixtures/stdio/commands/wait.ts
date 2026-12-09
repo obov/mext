@@ -11,7 +11,7 @@ export default defineCommand({
       const timer = setTimeout(resolve, ms)
       ctx.signal.addEventListener("abort", () => {
         clearTimeout(timer)
-        process.stderr.write("wait:aborted\n")
+        process.stderr.write(`wait:aborted:${(ctx.signal.reason as { kind?: string }).kind}\n`)
         resolve()
       })
     })
