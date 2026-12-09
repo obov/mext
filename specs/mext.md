@@ -308,11 +308,15 @@ auth: (req, { app }) => Principal | Promise<Principal>
 //       불투명 토큰 · 철회 목록 조회용: auth: async (req, { app }) => { const db = (await app())!.db; … }
 //       app · onStart 미설정 = undefined 로 resolve. 생성 실패 = app() reject = auth 예외와 같음 (500 + onerror, 다음 요청에서 재시도).
 //       auth 가 app() 를 부르지 않으면 영향 없음. api.auth · route export auth · 루트 메타 경로도 같은 두 번째 인자를 받는다
-// req = { authorization, headers, surface, client }
+// req = { authorization, headers, surface, client, protocolVersion?, clientCapabilities? }
 //   authorization   Authorization 헤더 원문
 //   headers         요청 헤더 (Web Headers). 세션 쿠키 · 프록시가 붙인 헤더
 //   surface         어댑터 기본 표면 ("mcp")
 //   client          ReportedClient | undefined. 자가 신고 값. 주체 · 행위자 판정에 쓰지 않는다
+//   protocolVersion      string | undefined. POST /mcp 만 (그 밖의 경로 = 필드 없음). 자가 신고 값: 기록 · 진단용, 주체 · 권한 · 표면 판정에 쓰지 않는다
+//                        2026-07-28 = 요청 _meta "io.modelcontextprotocol/protocolVersion". 2025 = initialize 의 params.protocolVersion, 그 밖의 요청 = MCP-Protocol-Version 헤더
+//   clientCapabilities   Record<string, unknown> | undefined. POST /mcp 만. 자가 신고 값 (위와 같은 취급).
+//                        2026-07-28 = 요청 _meta "io.modelcontextprotocol/clientCapabilities". 2025 = initialize 의 params.capabilities, 그 밖의 요청 = 없음 (stateless)
 localPrincipal: Principal | ((req: { surface: "cli" | "stdio" }) => Principal | Promise<Principal>)
 ```
 

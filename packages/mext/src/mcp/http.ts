@@ -1,7 +1,7 @@
 import { createApprovals, type Approvals } from "../approval.ts"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
-import { CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, type McpHttpHandler } from "@modelcontextprotocol/server"
+import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, createMcpHandler, InMemoryServerEventBus, isLegacyRequest, PROTOCOL_VERSION_META_KEY, type McpHttpHandler } from "@modelcontextprotocol/server"
 import { auditHidden } from "../audit.ts"
 import type { MextApp } from "../command.ts"
 import { AbortReason, isMextError, unauthenticated, type MextError } from "../errors.ts"
@@ -37,6 +37,16 @@ export interface McpAuthRequest {
   surface: BuiltinSurface
   /** 요청 _meta 의 clientInfo (2026-07-28). 자가 신고 값: 주체 · 행위자 · 표면 판정에 쓰지 않는다 */
   client: ReportedClient | undefined
+  /**
+   * 요청이 선언한 프로토콜 판 (POST /mcp 만, 그 밖의 경로 = 필드 없음). 자가 신고 값: 기록 · 진단용, 주체 · 권한 · 표면 판정에 쓰지 않는다.
+   * 2026-07-28 = 요청 _meta, 2025 = initialize 의 params.protocolVersion · 그 밖의 요청 = MCP-Protocol-Version 헤더
+   */
+  protocolVersion?: string
+  /**
+   * 요청이 선언한 클라이언트 기능 (POST /mcp 만). 자가 신고 값 (protocolVersion 과 같은 취급).
+   * 2026-07-28 = 요청 _meta, 2025 = initialize 의 params.capabilities · 그 밖의 요청 = 없음
+   */
+  clientCapabilities?: Record<string, unknown>
   /** routes/ 요청 (export auth, §12.4) 만. method = 요청 메서드 (HEAD = GET), path = route 파일 패턴 ("/items/[id]"). POST /mcp = 없음 */
   route?: { method: RouteMethod; path: string }
 }
@@ -295,6 +305,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
             headers: new Headers(request.headers),
             surface: defaultSurface("http"),
             client: reportedClientOf(parsed),
+            ...negotiationOf(parsed, request.headers),
           },
           authContext,
         )
@@ -852,6 +863,24 @@ function reportedClientOf(body: unknown): ReportedClient | undefined {
   const meta = (body as { params?: { _meta?: unknown } }).params?._meta
   if (meta === null || typeof meta !== "object") return undefined
   return reportedClient((meta as Record<string, unknown>)[CLIENT_INFO_META_KEY])
+}
+
+/**
+ * 요청의 협상 정보 (자가 신고 값). 2026-07-28 = params._meta, 2025 = initialize params (protocolVersion · capabilities),
+ * 그 밖의 2025 요청 = MCP-Protocol-Version 헤더 (capabilities 없음). 없음 · 형식 오류 = 필드 없음
+ */
+function negotiationOf(body: unknown, headers: Headers): { protocolVersion?: string; clientCapabilities?: Record<string, unknown> } {
+  const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
+  const message = isObject(body) ? body : undefined
+  const params = isObject(message?.params) ? message.params : undefined
+  const meta = isObject(params?._meta) ? params._meta : undefined
+  const initialize = message?.method === "initialize"
+  const fromMeta = meta?.[PROTOCOL_VERSION_META_KEY]
+  const header = headers.get("mcp-protocol-version")
+  const version = typeof fromMeta === "string" ? fromMeta : initialize && typeof params?.protocolVersion === "string" ? params.protocolVersion : (header ?? undefined)
+  const fromCaps = meta?.[CLIENT_CAPABILITIES_META_KEY]
+  const caps = isObject(fromCaps) ? fromCaps : initialize && isObject(params?.capabilities) ? params.capabilities : undefined
+  return { ...(version ? { protocolVersion: version } : {}), ...(caps ? { clientCapabilities: caps } : {}) }
 }
 
 /** tools/call 의 params._meta (traceparent 등) */

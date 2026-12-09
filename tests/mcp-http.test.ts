@@ -17,6 +17,7 @@ import {
   startMcpHttpServer,
   unauthenticated,
   type McpAuthContext,
+  type McpAuthRequest,
   type McpHttpOptions,
   type MextApp,
   type McpHttpServer,
@@ -1019,5 +1020,67 @@ describe("auth 두 번째 인자 { app } (config.auth)", () => {
         assert.equal(created, 2)
       },
     )
+  })
+})
+
+describe("auth req 의 협상 정보 (protocolVersion · clientCapabilities, 자가 신고 값)", () => {
+  const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
+      body: JSON.stringify(body),
+    })
+  const pick = (req: McpAuthRequest) => ({ protocolVersion: req.protocolVersion, clientCapabilities: req.clientCapabilities, keys: Object.keys(req).sort() })
+
+  test("2026-07-28: 요청 _meta 의 protocolVersion · clientCapabilities", async () => {
+    const seen: ReturnType<typeof pick>[] = []
+    await withServer({ auth: (req) => (seen.push(pick(req)), TOKENS.admin!) }, async ({ url }) => {
+      const res = await rpc(url, "tools/list", {}, { meta: { "io.modelcontextprotocol/clientCapabilities": { elicitation: {}, extensions: { x: {} } } } })
+      assert.equal(res.status, 200)
+      await res.body?.cancel()
+    })
+    assert.equal(seen[0]!.protocolVersion, VERSION)
+    assert.deepEqual(seen[0]!.clientCapabilities, { elicitation: {}, extensions: { x: {} } })
+  })
+
+  test("2025: initialize = params.protocolVersion · params.capabilities, 그 밖의 요청 = MCP-Protocol-Version 헤더 · capabilities 없음", async () => {
+    const seen: ReturnType<typeof pick>[] = []
+    await withServer({ auth: (req) => (seen.push(pick(req)), TOKENS.admin!) }, async ({ url }) => {
+      const init = await post(
+        url,
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: { roots: {} }, clientInfo: { name: "old", version: "1" } } },
+        { "MCP-Protocol-Version": "2025-11-25" },
+      )
+      await init.body?.cancel()
+      const list = await post(url, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, { "MCP-Protocol-Version": "2025-11-25" })
+      await list.body?.cancel()
+      const bare = await post(url, { jsonrpc: "2.0", id: 3, method: "tools/list", params: {} })
+      await bare.body?.cancel()
+    })
+    assert.deepEqual(seen[0]!.protocolVersion, "2025-06-18")
+    assert.deepEqual(seen[0]!.clientCapabilities, { roots: {} })
+    assert.equal(seen[1]!.protocolVersion, "2025-11-25")
+    assert.equal(seen[1]!.clientCapabilities, undefined)
+    assert.ok(!seen[1]!.keys.includes("clientCapabilities"))
+    assert.ok(!seen[2]!.keys.includes("protocolVersion"))
+  })
+
+  test("routes · HTTP API · 메타 경로 = 필드 없음. 판정에 쓰이지 않는다 (1인자 auth 동작 불변)", async () => {
+    const seen: string[][] = []
+    const handler = createMcpFetchHandler({
+      registry,
+      auth: (req) => (seen.push(Object.keys(req)), TOKENS.admin!),
+      api: { versions: { v1: { status: "current" } } },
+      meta: { access: "public", info: { name: "t", builtAt: "2026-01-01T00:00:00Z", environment: "test" } },
+      routes: [{ path: "/me", methods: ["GET"], load: async () => ({ auth: true, GET: () => new Response("ok") }) }],
+    })
+    const headers = { Authorization: "Bearer admin", "MCP-Protocol-Version": VERSION }
+    for (const path of ["/me", "/v1/openapi.json", "/.well-known/mext"]) {
+      const res = await handler.fetch(new Request(`http://127.0.0.1:3100${path}`, { headers }))
+      assert.equal(res.status, 200, path)
+      await res.body?.cancel()
+    }
+    assert.ok(seen.length >= 2, String(seen.length)) // openapi.json 은 기본 공개 = auth 안 부름
+    for (const keys of seen) assert.ok(!keys.includes("protocolVersion") && !keys.includes("clientCapabilities"), keys.join())
   })
 })
