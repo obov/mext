@@ -21,12 +21,14 @@ export interface DevAuditLine {
   event: AuditEvent
 }
 
-export interface DevAuditHub {
-  push(event: AuditEvent): void
-  /** DEV_AUDIT_PATH 요청이면 처리하고 true */
+export interface DevTapHub<T> {
+  push(value: T): void
+  /** 이 hub 의 경로 요청이면 처리하고 true */
   handle(req: IncomingMessage, res: ServerResponse): boolean
   close(): void
 }
+
+export type DevAuditHub = DevTapHub<AuditEvent>
 
 /** 실행마다 새 토큰 (lock 파일의 auditToken) */
 export function newAuditToken(): string {
@@ -34,7 +36,15 @@ export function newAuditToken(): string {
 }
 
 export function createDevAuditHub(token: string): DevAuditHub {
-  const lines: DevAuditLine[] = []
+  return createDevTapHub(token, { path: DEV_AUDIT_PATH, field: "event", limit: DEV_AUDIT_LIMIT })
+}
+
+/**
+ * dev 전용 NDJSON tap hub (감사 tap · 이벤트 tap 공용): 한 줄 = { seq, [field]: 값 }. 보호 = Bearer 토큰 · loopback Origin · GET 만.
+ * 디스크에 쓰지 않는다
+ */
+export function createDevTapHub<T>(token: string, options: { path: string; field: string; limit: number }): DevTapHub<T> {
+  const lines: { seq: number; [field: string]: unknown }[] = []
   const streams = new Set<ServerResponse>()
   let seq = 0
   const expected = Buffer.from(`Bearer ${token}`)
@@ -48,16 +58,16 @@ export function createDevAuditHub(token: string): DevAuditHub {
   keepalive.unref()
 
   return {
-    push(event) {
-      const line: DevAuditLine = { seq: ++seq, event }
+    push(value) {
+      const line = { seq: ++seq, [options.field]: value }
       lines.push(line)
-      if (lines.length > DEV_AUDIT_LIMIT) lines.splice(0, lines.length - DEV_AUDIT_LIMIT)
+      if (lines.length > options.limit) lines.splice(0, lines.length - options.limit)
       const text = `${JSON.stringify(line)}\n`
       for (const res of streams) res.write(text)
     },
     handle(req, res) {
       const url = new URL(req.url ?? "/", "http://localhost")
-      if (url.pathname !== DEV_AUDIT_PATH) return false
+      if (url.pathname !== options.path) return false
       req.resume()
       const deny = (status: number, message: string, headers: Record<string, string> = {}): true => {
         res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers })

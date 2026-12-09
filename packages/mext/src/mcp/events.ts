@@ -5,6 +5,7 @@ import { mcpEventStore, TTL_DEFAULTS, type EventsConfig } from "../events.ts"
 import { createCallback, parseSecret, type Callback, type CallbackFailure, type CallbackRuntime } from "../events/callback.ts"
 import type { EventDef } from "../events/define.ts"
 import { canonicalJson } from "../events/hash.ts"
+import { createEventObserver, type EventObservation } from "../events/observe.ts"
 import { watchAppends } from "../events/notify.ts"
 import { createDeliveryWorker, type DeliveryWorker } from "../events/worker.ts"
 import type { EventStore } from "../events/store.ts"
@@ -37,6 +38,8 @@ export interface McpEventsRuntime extends CallbackRuntime {
   leaseMs?: number
   random?: () => number
   worker?: (worker: DeliveryWorker) => void
+  /** mext dev 이벤트 tap (§10): 구독 · 전달 관측 레코드. 예외는 삼키고 기다리지 않는다 */
+  observe?: (record: EventObservation) => void
 }
 
 export interface McpEvents {
@@ -84,6 +87,7 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
   }
 
   const runtime = options.runtime ?? {}
+  const observer = createEventObserver(runtime.observe, now)
   const worker = createDeliveryWorker({
     store,
     defs: new Map([...descriptors].map(([name, d]) => [name, d.def])),
@@ -95,6 +99,7 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
     now,
     report: (message, cause) => report(message, cause),
     ...(options.instrumentation?.otel ? { otel: options.instrumentation.otel } : {}),
+    ...(observer ? { observer } : {}),
   })
   const unwatch = watchAppends(store, () => worker.notify())
   runtime.worker?.(worker)
@@ -146,7 +151,11 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
     }
     const expiresAt = now() + grantTtl(params.ttlMs, ttl)
     const stored: WebhookDelivery = { mode: "webhook", url: url.href, secret: delivery.secret as string, profile }
-    await store.upsertSubscription({ id, owner, name: def.name, args: args.raw, principal: snapshot(principal), delivery: { ...stored }, createdAt: 0, expiresAt }, now())
+    const upserted = await store.upsertSubscription({ id, owner, name: def.name, args: args.raw, principal: snapshot(principal), delivery: { ...stored }, createdAt: 0, expiresAt }, now())
+    observer?.subscription(
+      { id, owner, name: def.name, args: args.raw, principal: snapshot(principal), delivery: {}, createdAt: upserted.createdAt, expiresAt },
+      upserted.status === "created" ? "created" : "renewed",
+    )
     return { id, refreshBefore: new Date(expiresAt).toISOString(), cursor: null, truncated: false }
   }
 
@@ -156,9 +165,14 @@ export function createMcpEvents(config: EventsConfig, registry: Registry, option
     const url = callbackUrl(params.delivery.url)
     const raw = isObject(params.arguments) ? params.arguments : {}
     const id = subscriptionId(principalKey(principal), url.href, params.name, raw)
+    const before = observer ? await store.getSubscription(id).catch(() => undefined) : undefined
     const removed = await store.removeSubscription(id)
     // 해제가 기록된 뒤 시작하는 시도는 나가지 않는다 (worker 의 전송 직전 재검사) · 대기 Delivery = cancelled
     if (removed) await store.cancelPending(id, "unsubscribed", now())
+    if (removed) {
+      if (before) observer?.subscription(before, "unsubscribed")
+      observer?.cancelled(id, "unsubscribed")
+    }
     // OpenAI = 멱등 {} · SEP = 없는 구독 NotFound
     if (!removed && profile === "sep") throw new ProtocolError(CODE.notFound, "Subscription not found", { kind: "subscription" })
     return {}

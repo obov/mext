@@ -4,6 +4,7 @@ import { CALLBACK_TIMEOUT_MS, MAX_BODY_BYTES, parseSecret, type Callback } from 
 import type { EventDef } from "./define.ts"
 import type { OtelApi, OtelSpan as Span } from "../instrumentation.ts"
 import type { Principal } from "../principal.ts"
+import type { EventObserver } from "./observe.ts"
 import type { EventStore, Lease, Outcome, StoredEvent, StoredSubscription } from "./store.ts"
 
 /**
@@ -43,6 +44,8 @@ export interface WorkerOptions {
   report: (message: string, cause?: unknown) => void
   /** 관측 (§11.3 '관측'): fan-out · 전달 시도마다 span. payload · secret · 서명 없음 */
   otel?: OtelApi
+  /** dev tap (§10 이벤트 tap): span 과 같은 시점의 관측 레코드. 없음 = 관측 안 함 */
+  observer?: EventObserver
 }
 
 /** span 이름 · tracer (instrumentation.ts 와 같은 tracer 이름) */
@@ -92,6 +95,7 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
           for (const sub of subs) if (await matches(def, sub, event)) targets.push(sub.id)
         }
         await store.fanout(event.id, targets, now())
+        options.observer?.fanout({ eventId: event.id, name: event.name, candidates, targetIds: targets })
         // 필터 불일치 = candidates − targets
         span?.setAttribute("mext.fanout.candidates", String(candidates))
         span?.setAttribute("mext.fanout.targets", String(targets.length))
@@ -132,10 +136,23 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
       "mext.delivery.id": delivery.id,
       "mext.delivery.attempt": String(delivery.attempts),
     }
+    options.observer?.started(delivery.id)
     await observe("mext.event.delivery", attributes, async (span) => {
       const seen: { status?: number } = {}
       const outcome = await attempt(lease, seen)
       const settled = await store.settle(lease.token, outcome, now())
+      options.observer?.delivery({
+        eventId: delivery.eventId,
+        subscriptionId: delivery.subscriptionId,
+        deliveryId: delivery.id,
+        attempt: delivery.attempts,
+        outcome: outcome.state,
+        ...("reason" in outcome ? { reason: outcome.reason } : {}),
+        ...(seen.status !== undefined ? { status: seen.status } : {}),
+        ...("error" in outcome && outcome.error !== undefined ? { error: outcome.error } : {}),
+        ...(outcome.state === "pending" ? { nextAt: outcome.nextAt } : {}),
+        settled,
+      })
       // 판정 값 = outcome (delivered · pending · failed · cancelled) + reason. 재시도 예약 = pending + mext.delivery.error
       span?.setAttribute("mext.delivery.outcome", outcome.state)
       if ("reason" in outcome) span?.setAttribute("mext.delivery.reason", outcome.reason)
@@ -218,6 +235,8 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
       // 410 = 구독 삭제 + 대기 Delivery cancelled(gone). 이 시도 = 아래 settle
       await store.removeSubscription(sub.id)
       await store.cancelPending(sub.id, "gone", now())
+      options.observer?.subscription(sub, "gone")
+      options.observer?.cancelled(sub.id, "gone", delivery.id)
       return { state: "cancelled", reason: "gone" }
     }
     if (result.status === 413) return { state: "failed", reason: "too_large", error: described }
@@ -244,6 +263,8 @@ export function createDeliveryWorker(options: WorkerOptions): DeliveryWorker {
     for (;;) {
       const leases = await store.claim(BATCH, now(), leaseMs)
       if (leases.length === 0) break
+      // store 가 processing 으로 잡은 건 = 더 이상 취소 대상이 아니다 (cancelPending 은 유효 lease 를 건드리지 않는다)
+      for (const lease of leases) options.observer?.started(lease.delivery.id)
       // 구독끼리 병렬, 한 구독 안은 순서대로 (410 · 해제 뒤의 시도는 전송 직전 검사에서 멈춘다)
       const bySubscription = new Map<string, Lease[]>()
       for (const lease of leases) {

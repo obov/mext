@@ -30,6 +30,7 @@ import { assertFeatureProject } from "../features.ts"
 import { assertUiProject, uiProjectOptions, withViews } from "../ui.ts"
 import { sourceUiViews } from "../ui-bundle.ts"
 import { createDevAuditHub, newAuditToken, type DevAuditHub } from "./dev-audit.ts"
+import { createDevEventsHub, type DevEventsHub } from "./dev-events.ts"
 import { acquireDevLock, releaseDevLock, updateDevLock, type DevLock } from "./dev-lock.ts"
 import type { DevChildMessage, DevParentMessage } from "./dev-server.ts"
 import { table } from "./help.ts"
@@ -204,7 +205,7 @@ async function supervise(args: DevArgs, io: CliIo): Promise<number> {
   const onExit = (): void => releaseDevLock(cwd)
   process.on("exit", onExit)
 
-  const supervisor = new DevSupervisor(cwd, log, createDevAuditHub(auditToken))
+  const supervisor = new DevSupervisor(cwd, log, createDevAuditHub(auditToken), createDevEventsHub(auditToken))
   try {
     const first = await supervisor.start()
     if (supervisor.pluginOnly) {
@@ -276,13 +277,16 @@ class DevSupervisor {
   private firstConfig: ((server: { host?: string; port?: number } | undefined) => void) | undefined
   /** 감사 tap: 자식이 넘긴 이벤트 보관 · endpoint */
   private readonly audit: DevAuditHub
+  /** 이벤트 tap: 자식이 넘긴 구독 · 전달 관측 레코드 보관 · endpoint (같은 토큰) */
+  private readonly events: DevEventsHub
   /** 첫 자식이 plugin 전용 프로젝트를 보고함 (specs/extensions.md §5.3) */
   pluginOnly = false
 
-  constructor(cwd: string, log: (line: string) => void, audit: DevAuditHub) {
+  constructor(cwd: string, log: (line: string) => void, audit: DevAuditHub, events: DevEventsHub) {
     this.cwd = cwd
     this.log = log
     this.audit = audit
+    this.events = events
     this.commandsDir = resolve(cwd, "commands")
     this.optionalDirs = ["routes", "resources", "prompts", "versions"].map((name) => resolve(cwd, name))
   }
@@ -334,6 +338,7 @@ class DevSupervisor {
       if (message.type === "config") this.onConfig(child, message)
       else if (message.type === "ready") this.onReady(child, message.port, message.commands)
       else if (message.type === "audit") this.audit.push(message.event)
+      else if (message.type === "events") this.events.push(message.record)
       else if (message.type === "watch") this.onWatch(message.files)
       else if (message.type === "error") {
         failed = true
@@ -439,7 +444,7 @@ class DevSupervisor {
 
   private dispatch(req: IncomingMessage, res: ServerResponse): void {
     // 감사 tap endpoint = 감독 프로세스가 직접 응답 (자식으로 중계하지 않는다. 재시작 중에도 응답)
-    if (this.audit.handle(req, res)) return
+    if (this.audit.handle(req, res) || this.events.handle(req, res)) return
     if (this.pending) {
       this.queue.push(() => this.dispatch(req, res))
       return
@@ -601,6 +606,7 @@ class DevSupervisor {
     clearTimeout(this.debounce)
     for (const w of this.watchers.values()) w.close()
     this.audit.close()
+    this.events.close()
     this.watchers.clear()
     const children = [this.current, this.pending, ...this.retired].filter((c): c is ServerChild => c !== undefined)
     const exited = children.map(

@@ -7,16 +7,20 @@ import { Readable } from "node:stream"
 import { ANONYMOUS, loadRegistry, runCli, startMcpHttpServer, unauthenticated, type CliIo, type McpHttpServer, type Principal, type ToolExposure } from "@obov/mext"
 import {
   createInspector,
+  devEventsSource,
+  eventsChannel,
   InspectUsageError,
   loadProfiles,
   loadScenario,
   parseProfiles,
   parseScenario,
   ProfileFileError,
+  resolveEvents,
   resolveTarget,
   runScenario,
   ScenarioFileError,
   type CallRecord,
+  type EventObservation,
   type Inspector,
 } from "@obov/mext/inspect"
 import { state } from "./fixtures/inspect/state.ts"
@@ -668,3 +672,64 @@ describe("mext inspect CLI (§3)", () => {
 
 /** 기록 타입이 export 되는지 (컴파일 확인) */
 export type _Record = CallRecord
+
+describe("이벤트 전달 관측 출처 (specs/inspector.md §6.1)", () => {
+  const fanout = (n: number, extra: Record<string, unknown> = {}): EventObservation => ({ type: "fanout", at: n, eventId: `e${n}`, name: "todo.created", candidates: 1, targets: 1, filtered: 0, ...extra }) as EventObservation
+  const profiles = parseProfiles({ profiles: { dev: { token: { env: "EVENTS_TOKEN" } } } }, "inline")
+
+  test("createInspector({ events }): 최근 500건 보관 · subscribe { type: events } · 비밀 값 [redacted] · close 로 해제", () => {
+    const channel = eventsChannel()
+    const inspector = createInspector({ url: "http://127.0.0.1:1/mcp", profiles, env: { EVENTS_TOKEN: "tok-events-secret-1" }, events: channel, eventsLimit: 3 })
+    const seen: EventObservation[] = []
+    inspector.subscribe((event) => {
+      if (event.type === "events") seen.push(event.record)
+    })
+    assert.equal(inspector.eventsConnected, true)
+    for (let n = 1; n <= 5; n++) channel.push(fanout(n, n === 5 ? { name: "leak tok-events-secret-1" } : {}))
+    assert.equal(seen.length, 5)
+    assert.deepEqual(inspector.eventObservations().map((r) => r.at), [3, 4, 5])
+    assert.equal((inspector.eventObservations().at(-1) as { name: string }).name, "leak [redacted]")
+    inspector.close()
+    channel.push(fanout(6))
+    assert.equal(inspector.eventObservations().length, 3)
+    // 출처 없음 = 연결 안 됨
+    const bare = createInspector({ url: "http://127.0.0.1:1/mcp", profiles, env: {} })
+    assert.deepEqual([bare.eventsConnected, bare.eventObservations()], [false, []])
+  })
+
+  test("devEventsSource: { seq, record } 를 읽고, 끊기면 ?after 로 이어 받는다 (토큰은 Authorization 헤더로만)", async () => {
+    const requests: { url: string; authorization: string | null }[] = []
+    const lines = [[1, 2], [3]]
+    const fetchStub = (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(input)
+      requests.push({ url: url.href, authorization: new Headers(init?.headers).get("authorization") })
+      const batch = lines.shift()
+      if (!batch) return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))
+      return new Response(batch.map((seq) => `${JSON.stringify({ seq, record: fanout(seq) })}\n`).join(""), { status: 200 })
+    }) as typeof fetch
+    const source = devEventsSource({ credentials: { url: "http://127.0.0.1:4000/mcp", token: "tap-secret" }, fetch: fetchStub, retryMs: 5 })
+    const seen: number[] = []
+    const stop = source.subscribe((record) => seen.push(record.at))
+    const end = Date.now() + 3_000
+    while (seen.length < 3 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10))
+    stop()
+    assert.deepEqual(seen, [1, 2, 3])
+    assert.equal(requests[0]!.url, "http://127.0.0.1:4000/__mext/dev/events")
+    assert.equal(requests[1]!.url, "http://127.0.0.1:4000/__mext/dev/events?after=2")
+    assert.ok(requests.every((r) => r.authorization === "Bearer tap-secret" && !r.url.includes("tap-secret")))
+  })
+
+  test("resolveEvents: lock 이 없는 · 다른 대상 · 토큰 없는 이전 형식 = 사용 불가 + 이유, 이 프로젝트의 dev = 연결 가능", () => {
+    const none = mkdtempSync(join(tmpdir(), "mext-events-none-"))
+    const remote = resolveEvents({ url: "https://api.example.com/mcp" }, none)
+    assert.ok(!remote.available && /only streamed from the mext dev server of this project/.test(remote.reason) && /createInspector\(\{ events \}\)/.test(remote.reason))
+    const dev = mkdtempSync(join(tmpdir(), "mext-events-dev-"))
+    mkdirSync(join(dev, ".mext/dev"), { recursive: true })
+    writeFileSync(join(dev, ".mext/dev/lock"), JSON.stringify({ pid: process.pid, url: "http://127.0.0.1:4100/mcp", startedAt: "", auditToken: "t" }))
+    assert.equal(resolveEvents({ url: "http://localhost:4100/mcp" }, dev).available, true)
+    assert.equal(resolveEvents({ url: "http://127.0.0.1:4101/mcp" }, dev).available, false)
+    writeFileSync(join(dev, ".mext/dev/lock"), JSON.stringify({ pid: process.pid, url: "http://127.0.0.1:4100/mcp", startedAt: "" }))
+    const older = resolveEvents({ url: "http://127.0.0.1:4100/mcp" }, dev)
+    assert.ok(!older.available && /older mext/.test(older.reason))
+  })
+})
