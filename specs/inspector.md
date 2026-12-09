@@ -181,7 +181,7 @@ save          { "<변수>": "<값 경로>" }. 성공 값에서 점 구분 경로
 
 ```text
 GET  /                      페이지 (세션 토큰 포함). Cache-Control: no-store
-GET  /api/state             { version, target: { url, source }, server: ServerInfo | { error }, default, profiles: ProfileView[], audit: { available, reason? } }
+GET  /api/state             { version, target: { url, source }, server: ServerInfo | { error }, default, profiles: ProfileView[], audit: { available, reason? }, events: { available, reason? } }
 GET  /api/commands?as=a,b   프로필별 목록 { profile, ok, list | error }[]
 GET  /api/command?id=&as=   { info: CommandInfo, visibleTo: { <프로필>: boolean } }. 어느 프로필에도 없음 = 404 + 오류 본문
 POST /api/call              { id, input, as, confirmed? } → 응답 = NDJSON 스트림 (한 줄 = 이벤트 하나), 마지막 줄 = record
@@ -194,7 +194,9 @@ GET  /api/audit             AuditEvent[] (오래된 것부터, §6). 감사 출�
 GET  /api/scenarios         inspect/scenarios/*.json 목록 { file, name, description?, steps, error? } (형식 오류 = error 에 문제 목록)
 POST /api/scenarios/run     { file, bail? } → NDJSON: { type: "step", step: StepResult } … { type: "result", result: ScenarioResult }
 POST /api/scenarios/append  { file, record } 호출 기록 (ID) 을 시나리오 단계로 덧붙인다 (§3 --save). file = inspect/scenarios 안의 <이름>.json 만
-GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", record } (다른 탭 · 시나리오 실행의 호출 포함) · { type: "audit", event } (§6)
+GET  /api/deliveries        EventObservation[] (오래된 것부터, §6.1). 관측 출처 없음 = []
+GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", record } (다른 탭 · 시나리오 실행의 호출 포함) · { type: "audit", event } (§6) ·
+                            { type: "events", record: EventObservation } (§6.1)
 ```
 
 MCP Apps 화면 명령어가 있는 대상: Apps 패널 (/apps.js · /api/apps/* · sandbox 포트 = 페이지 포트 + 1, --sandbox-port). 사양 = specs/apps.md §10.
@@ -204,7 +206,7 @@ MCP Apps 화면 명령어가 있는 대상: Apps 패널 (/apps.js · /api/apps/*
 ```text
 화면          왼쪽 = 네임스페이스 트리 (검색 · 안전성 표시 · 비교 프로필에서 숨겨진 명령어 표시)
               가운데 = 명령어: 설명 · 안전성 메타데이터 · 입력 폼 · 호출 · 결과
-              오른쪽 (탭) = 호출 기록 · 시나리오 · 감사 이벤트
+              오른쪽 (탭) = 호출 기록 · 시나리오 · 감사 이벤트 · Events (§6.1 이벤트 탭)
 프로필        호출 프로필 하나 + 비교 프로필 (여러 개). 비교 = 같은 입력을 프로필마다 호출해 결과를 나란히 (ok · 오류 code · reason · 값)
               트리 · 메타데이터에 프로필별 보임 여부 (expose). 환경변수가 없는 프로필 = 선택할 수 없고 이유 표시
 안전성        readOnly · destructive · requiresConfirmation · 승인 (required · conditional) · scopes · 별칭 · tool (split) · task · 오류 code
@@ -224,6 +226,24 @@ agent 단계    mext inspect ui --agent <모듈> (§7) 로 열면 시나리오�
               GET /api/state 의 agent = { available, name? }. GET /api/scenarios 의 항목에 agentSteps (agent 단계 수)
               POST /api/scenarios/run 스트림에 { type: "step-start", step, name, as } (단계마다, 그 단계의 step 앞)
 주소          #<명령어 ID> = 그 명령어를 연 상태 (새로 고침 · 링크 공유)
+```
+
+이벤트 탭 (Events): MCP Events 의 구독 상태 · 전달 이력 · 실패 · 재시도를 본다. 데이터 = 관측 레코드 (§6.1) 뿐이고 보기 전용이다
+(재전송 · 구독 해제 버튼 없음, payload · secret · callback URL 은 레코드에 없으므로 표시하지 않는다).
+
+```text
+구독 표       구독 id 별 1행 (레코드를 순서대로 접는다): 이벤트 이름 · 주체 (principal id · kind) · 상태 · createdAt · expiresAt
+              상태 = 활성 (created · renewed) · 해제 (unsubscribed) · 삭제 (410, gone) · 만료 (활성인데 expiresAt < 지금). 만료는 레코드가 없다
+              (mext.md §11.3 '관측' 한계) → 화면이 expiresAt 으로 계산한다
+전달 표       delivery id 별 1행: 이벤트 id · 이름 · 구독 · 최종 outcome · 시도 수 · 마지막 status · reason · 다음 시도 시각. 누르면 시도별 펼침
+              (attempt · outcome · status · error · 시각). 시도 수 = 정산된 (settled) attempt ≥ 1 의 서로 다른 attempt 수. 최종 상태 (outcome · reason · status · 다음 시각) 도 정산된 마지막 레코드 기준이고,
+              settled false (lease 를 잃은 늦은 시도) 는 펼침에만 "superseded (lease lost)" 로 보인다. attempt 0 의 cancelled (첫 시도 전 취소) = 시도 0 · reason 만
+              강조: failed · cancelled = reason (denied · unsubscribed · gone · exhausted …) 표시 (경고 아닌 오류색), pending = 경고색 + 화면 문구 "retry pending (attempt n, next <시각>)"
+fanout        이벤트별 1행: 이름 · candidates · targets · filtered (필터 불일치 = candidates − targets)
+필터          이벤트 이름 (구독 · 전달 · fanout 표) · outcome (delivered · pending · failed · cancelled, 전달 표만)
+갱신          스트림에 (재)연결할 때마다 GET /api/deliveries 로 보관분을 다시 받아 끊긴 사이의 레코드를 메운다 (내용으로 중복 제거, 화면 보관 500건)
+출처 없음     state.events.available = false (원격 대상 · mext start · 토큰 없는 이전 mext dev) = 탭에 "사용 불가" + reason (§6 감사 탭과 같은 방식)
+              state.events.reason 의 기본 문구 = resolveEvents 의 이유. 출처는 연결됐는데 레코드가 없음 = 대기 안내
 ```
 
 ## 6. 감사 이벤트

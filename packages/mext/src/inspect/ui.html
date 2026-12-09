@@ -70,7 +70,7 @@ h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .card > .head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .card > .body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .card details summary { cursor: pointer; color: var(--dim); }
-.ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
+.ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; } .warn { color: var(--warn); font-weight: 600; }
 .note { border-left: 3px solid var(--warn); padding: 4px 10px; background: var(--chip); border-radius: 0 6px 6px 0; }
 .bar { height: 6px; background: var(--chip); border-radius: 3px; overflow: hidden; }
 .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s; }
@@ -200,6 +200,8 @@ const S = {
   tab: "history",
   history: [],
   audit: [],
+  deliveries: [], // 이벤트 관측 레코드 (GET /api/deliveries · { type: "events" })
+  eventsFilter: { name: "", outcome: "" },
   scenarios: [],
   scenarioRuns: {}, // 파일 → { running, steps, result }
   cards: [], // 가운데 결과 카드
@@ -710,13 +712,110 @@ async function addToScenario(record) {
 /* ---------------------------------------------------------------- 오른쪽: 기록 · 시나리오 · 감사 */
 
 const two = (n) => String(n).padStart(2, "0")
+/* @fold:start (tests/inspect-ui.test.ts 가 이 구간을 그대로 실행한다. DOM 을 쓰지 않는다) */
+/** 관측 레코드 (오래된 것부터) → 구독 · 전달 · fanout 표. now = 만료 판정 시각 (ms) */
+function foldEvents(records, now) {
+  const subs = new Map()
+  const dels = new Map()
+  const fans = new Map()
+  const eventName = new Map()
+  for (const r of records) {
+    if (r.type === "subscription") {
+      subs.set(r.id, { id: r.id, name: r.name, principalId: r.principalId, principalKind: r.principalKind, createdAt: r.createdAt, expiresAt: r.expiresAt, change: r.change, at: r.at })
+    } else if (r.type === "fanout") {
+      eventName.set(r.eventId, r.name)
+      fans.set(r.eventId, { eventId: r.eventId, name: r.name, candidates: r.candidates, targets: r.targets, filtered: r.filtered, at: r.at })
+    } else if (r.type === "delivery") {
+      let d = dels.get(r.deliveryId)
+      if (!d) dels.set(r.deliveryId, (d = { deliveryId: r.deliveryId, eventId: r.eventId, subscriptionId: r.subscriptionId, records: [] }))
+      d.records.push(r)
+    }
+  }
+  const subscriptions = [...subs.values()].map((x) => ({
+    ...x,
+    // 만료 = 레코드가 없다 (관측 한계). 활성인데 expiresAt 이 지났으면 화면이 계산한다
+    state: x.change === "unsubscribed" ? "unsubscribed" : x.change === "gone" ? "gone" : x.expiresAt <= now ? "expired" : "active",
+  }))
+  const deliveries = [...dels.values()].map((d) => {
+    // 최종 상태 = lease 를 잃지 않은 (settled) 마지막 시도 (settled false = 늦은 worker 의 기록, 시도 펼침에만 · 시도 수에도 넣지 않는다)
+    const settled = d.records.filter((x) => x.settled !== false)
+    const last = settled.length ? settled[settled.length - 1] : d.records[d.records.length - 1]
+    const withStatus = [...settled].reverse().find((x) => x.status !== undefined)
+    return {
+      deliveryId: d.deliveryId,
+      eventId: d.eventId,
+      subscriptionId: d.subscriptionId,
+      name: eventName.get(d.eventId) || (subs.get(d.subscriptionId) || {}).name || "",
+      outcome: last.outcome,
+      // 시도 수 = attempt ≥ 1 인 서로 다른 시도 (attempt 0 의 cancelled = 첫 시도 전 취소 = 0회)
+      tries: new Set(settled.filter((x) => x.attempt > 0).map((x) => x.attempt)).size,
+      status: withStatus ? withStatus.status : undefined,
+      reason: last.reason,
+      error: last.error,
+      nextAt: last.outcome === "pending" ? last.nextAt : undefined,
+      at: last.at,
+      attempts: d.records,
+    }
+  })
+  return { subscriptions, deliveries, fanouts: [...fans.values()] }
+}
+/** 클라이언트 보관 상한 (Inspector 와 같다) */
+const EVENTS_LIMIT = 500
+/** 기존 레코드 뒤에 새 레코드를 잇는다. 레코드에 id 가 없어 내용으로 중복을 거른다. 상한을 넘으면 오래된 것부터 버린다 */
+function mergeEvents(base, extra) {
+  const seen = new Set(base.map((r) => JSON.stringify(r)))
+  const out = [...base]
+  for (const r of extra) {
+    const key = JSON.stringify(r)
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(r)
+    }
+  }
+  return out.length > EVENTS_LIMIT ? out.slice(out.length - EVENTS_LIMIT) : out
+}
+/** 전달 행의 색 · 문구. fmt = 시각 표시 함수 */
+function describeDelivery(d, fmt) {
+  const cls = d.outcome === "delivered" ? "ok" : d.outcome === "pending" ? "warn" : "bad"
+  const status = d.status !== undefined ? ` · status ${d.status}` : ""
+  const why =
+    d.outcome === "pending"
+      ? `retry pending (attempt ${d.tries}, next ${fmt(d.nextAt)})${status}`
+      : d.outcome === "delivered"
+        ? `status ${d.status}`
+        : `${d.reason || d.outcome}${status}`
+  return { cls, text: `${d.tries} ${d.tries === 1 ? "attempt" : "attempts"} · ${why}` }
+}
+/** 시도 한 줄 (펼침). settled false = 이 시도의 정산은 반영되지 않았다 (lease 를 잃음) */
+function describeAttempt(a, fmt) {
+  const cls = a.outcome === "delivered" ? "ok" : a.outcome === "pending" ? "warn" : "bad"
+  const text =
+    `${a.attempt === 0 ? "before the first attempt" : `attempt ${a.attempt}`} · ${fmt(a.at)}` +
+    (a.status !== undefined ? ` · status ${a.status}` : "") +
+    (a.reason ? ` · ${a.reason}` : "") +
+    (a.error ? ` · ${a.error}` : "") +
+    (a.outcome === "pending" ? ` · next ${fmt(a.nextAt)}` : "") +
+    (a.settled === false ? " · superseded (lease lost)" : "")
+  return { cls, text }
+}
+/** 이벤트 이름 · outcome 필터 (outcome = 전달 표만) */
+function filterEvents(fold, filter) {
+  const byName = (x) => !filter.name || x.name === filter.name
+  return {
+    subscriptions: fold.subscriptions.filter(byName),
+    deliveries: fold.deliveries.filter((d) => byName(d) && (!filter.outcome || d.outcome === filter.outcome)),
+    fanouts: fold.fanouts.filter(byName),
+  }
+}
+/* @fold:end */
+
 const time = (iso) => {
   const d = new Date(iso)
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
 }
 
 function renderSide() {
-  const tabs = [["history", `History (${S.history.length})`], ["scenarios", `Scenarios (${S.scenarios.length})`], ["audit", `Audit (${S.audit.length})`]]
+  const tabs = [["history", `History (${S.history.length})`], ["scenarios", `Scenarios (${S.scenarios.length})`], ["audit", `Audit (${S.audit.length})`], ["events", `Events (${new Set(S.deliveries.filter((r) => r.type === "delivery").map((r) => r.deliveryId)).size})`]]
   if (S.settings && S.settings.capability) tabs.push(["settings", "Settings"])
   $("tabs").replaceChildren(...tabs.map(([id, label]) => h("button", { class: S.tab === id ? "on" : "", id: `tab-${id}`, onclick: () => ((S.tab = id), renderSide()) }, label)))
   const panel = $("panel")
@@ -780,6 +879,8 @@ function renderSide() {
     )
   } else if (S.tab === "settings" && S.settings && S.settings.capability) {
     renderSettings(panel)
+  } else if (S.tab === "events") {
+    renderEventsTab(panel)
   } else {
     const audit = S.state.audit
     if (!audit.available) return panel.replaceChildren(h("div", { class: "note" }, "Audit events are not available for this target. ", audit.reason || ""))
@@ -803,6 +904,68 @@ function renderSide() {
       ),
     )
   }
+}
+
+/* ---------------------------------------------------------------- 이벤트 탭 (MCP Events 구독 · 전달 관측, 보기 전용) */
+
+const clock = (ms) => (typeof ms === "number" ? time(new Date(ms).toISOString()) : "")
+const SUB_STATE = { active: "active", expired: "expired", unsubscribed: "unsubscribed", gone: "deleted (410)" }
+
+function deliveryHead(d) {
+  const { cls, text } = describeDelivery(d, clock)
+  return [h("span", { class: cls }, d.outcome), " ", h("code", {}, d.name), " ", h("small", {}, text)]
+}
+
+function renderEventsTab(panel) {
+  const events = S.state.events
+  if (!events.available) return panel.replaceChildren(h("div", { class: "note" }, "Event delivery records are not available for this target. ", events.reason || ""))
+  if (!S.deliveries.length) return panel.replaceChildren(h("div", { class: "empty" }, "Waiting for event records. Subscriptions, fan-outs and delivery attempts of MCP Events show up here."))
+  const fold = foldEvents(S.deliveries, Date.now())
+  const names = [...new Set([...fold.subscriptions, ...fold.fanouts, ...fold.deliveries].map((x) => x.name).filter(Boolean))].sort()
+  const view = filterEvents(fold, S.eventsFilter)
+  const pick = (key, options) =>
+    h("select", { onchange: (e) => ((S.eventsFilter[key] = e.target.value), renderSide()) }, ["", ...options].map((o) => h("option", { value: o, selected: S.eventsFilter[key] === o }, o || (key === "name" ? "all events" : "all outcomes"))))
+  const none = (text) => h("div", { class: "empty" }, text)
+  panel.replaceChildren(
+    h("div", { class: "row", id: "events-filter" }, pick("name", names), pick("outcome", ["delivered", "pending", "failed", "cancelled"])),
+    h("h3", {}, `Subscriptions (${view.subscriptions.length})`),
+    ...(view.subscriptions.length
+      ? [...view.subscriptions].reverse().map((x) =>
+          h(
+            "div",
+            { class: "item sub" },
+            h("span", { class: x.state === "active" ? "ok" : "bad" }, SUB_STATE[x.state]),
+            " ",
+            h("code", {}, x.name),
+            " ",
+            h("small", {}, `${x.principalKind}:${x.principalId} · ${x.id} · created ${clock(x.createdAt)} · expires ${clock(x.expiresAt)}`),
+          ),
+        )
+      : [none("No subscriptions.")]),
+    h("h3", {}, `Deliveries (${view.deliveries.length})`),
+    ...(view.deliveries.length
+      ? [...view.deliveries].reverse().map((d) =>
+          h(
+            "details",
+            { class: "item delivery" },
+            h("summary", {}, ...deliveryHead(d)),
+            h("small", {}, `event ${d.eventId} → ${d.subscriptionId} · ${d.deliveryId}`),
+            h(
+              "ul",
+              { class: "steps" },
+              d.attempts.map((a) => {
+                const { cls, text } = describeAttempt(a, clock)
+                return h("li", {}, h("span", { class: cls }, a.outcome), ` ${text}`)
+              }),
+            ),
+          ),
+        )
+      : [none("No deliveries.")]),
+    h("h3", {}, `Fan-out (${view.fanouts.length})`),
+    ...(view.fanouts.length
+      ? [...view.fanouts].reverse().map((f) => h("div", { class: "item fanout" }, h("code", {}, f.name), " ", h("small", {}, `${f.eventId} · candidates ${f.candidates} · targets ${f.targets} · filtered ${f.filtered}`)))
+      : [none("No fan-outs.")]),
+  )
 }
 
 /* ---------------------------------------------------------------- Settings 탭 (ChatGPT plugin 상세 화면 모의) */
@@ -983,9 +1146,23 @@ async function listen() {
   for (;;) {
     try {
       const response = await api("/api/events")
+      // (재)연결마다 보관분을 다시 받아 끊긴 사이의 레코드를 메운다. 받는 동안 스트림 레코드는 모아 뒀다 합친다 (내용으로 중복 제거)
+      let loading = true
+      const buffered = []
+      void getJson("/api/deliveries")
+        .then((list) => (S.deliveries = mergeEvents(list, buffered)))
+        .catch(() => (S.deliveries = mergeEvents(S.deliveries, buffered)))
+        .finally(() => {
+          loading = false
+          renderSide()
+        })
       for await (const event of lines(response)) {
         if (event.type === "record") {
           if (!S.history.some((r) => r.id === event.record.id)) S.history.push(event.record)
+          renderSide()
+        } else if (event.type === "events") {
+          if (loading) buffered.push(event.record)
+          else S.deliveries = mergeEvents(S.deliveries, [event.record])
           renderSide()
         } else if (event.type === "audit") {
           S.audit.push(event.event)
@@ -1024,7 +1201,7 @@ async function start() {
   S.state = await getJson("/api/state")
   const usable = S.state.profiles.filter((p) => p.available)
   S.profile = AUTO && S.state.profiles.some((p) => p.name === AUTO.as) ? AUTO.as : (usable.find((p) => p.name === S.state.default) || usable[0] || S.state.profiles[0]).name
-  ;[S.history, S.audit] = await Promise.all([getJson("/api/history"), getJson("/api/audit")])
+  ;[S.history, S.audit, S.deliveries] = await Promise.all([getJson("/api/history"), getJson("/api/audit"), getJson("/api/deliveries")])
   renderSide()
   await loadScenarios()
   S.selected = decodeURIComponent(location.hash.slice(1)) || null
