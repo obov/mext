@@ -255,7 +255,6 @@ Inspector     받은 이벤트를 최근 500건 보관 (auditEvents()) · subscr
 MCP Events 의 구독 · 전달 (mext.md §11.3) 을 inspector 가 받는다. 화면 = 후속 (웹 UI 는 이 절의 통로만 쓴다).
 
 ```text
-미구현        전부 (계획 = git log --grep "spec.inspector.plan" 의 MYA-171)
 관측 출처     EventsSource = { subscribe(listener: (record: EventObservation) => void): () => void }. Inspector 옵션 events (@obov/mext/inspect)
 mext dev      대상이 이 프로젝트의 mext dev = 자동 연결 (감사와 같은 규칙): lock 의 auditToken 으로 GET /__mext/dev/events 를 읽는다
               (끊기면 다시 연결, ?after 로 이어 받는다). resolveEvents(target, cwd) = 연결 가능 여부 + 출처. mext inspect ui · run 이 감사 출처와 함께 잇는다

@@ -21,6 +21,7 @@ import { isAgentClient, type AgentClient, type AgentPluginContext } from "../ins
 import { checkApps } from "../inspect/app.ts"
 import { prepareApps } from "../inspect/apps.ts"
 import { resolveAudit } from "../inspect/audit.ts"
+import { resolveEvents } from "../inspect/events.ts"
 import { startUiServer, UI_DEFAULT_PORT, type UiServer } from "../inspect/ui-server.ts"
 import { isUiDriver, type UiDriver, type UiPluginContext } from "../inspect/ui-driver.ts"
 import { findProfile, INSPECT_DIR, loadProfiles, PROFILES_FILE, ProfileFileError, resolveProfile, type ProfileSet } from "../inspect/profiles.ts"
@@ -183,7 +184,14 @@ async function run(argv: readonly string[], io: CliIo): Promise<number> {
     return mcpConfig(target, profiles, flags, io)
   }
   const audit = sub === "run" ? resolveAudit(target, io.cwd) : undefined
-  const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit?.available ? { audit: audit.source } : {}) })
+  const events = sub === "run" ? resolveEvents(target, io.cwd) : undefined
+  const inspector = createInspector({
+    url: target.url,
+    profiles,
+    env: io.env,
+    ...(audit?.available ? { audit: audit.source } : {}),
+    ...(events?.available ? { events: events.source } : {}),
+  })
   // 이름 확인 (없는 프로필 = 사용법 오류)
   const names = (flags.as ?? [profiles.default]).map((name) => inspector.profile(name).name)
   if (names.length === 0) throw new UsageError("--as requires at least one profile name")
@@ -752,7 +760,14 @@ async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io:
   }
   const audit = resolveAudit(target, io.cwd)
   const agent = flags.agent !== undefined ? await loadAgent(flags.agent, io) : undefined
-  const inspector = createInspector({ url: target.url, profiles, env: io.env, ...(audit.available ? { audit: audit.source } : {}) })
+  const events = resolveEvents(target, io.cwd)
+  const inspector = createInspector({
+    url: target.url,
+    profiles,
+    env: io.env,
+    ...(audit.available ? { audit: audit.source } : {}),
+    ...(events.available ? { events: events.source } : {}),
+  })
   // MCP Apps (specs/apps.md §10): 대상에 화면 명령어가 있을 때만 패널 스크립트 · sandbox 포트
   const apps = await prepareApps({ inspector, cwd: io.cwd })
   let server

@@ -1,5 +1,5 @@
 import type { AuditEvent } from "../audit.ts"
-import { DEV_AUDIT_PATH, type DevAuditLine } from "../cli/dev-audit.ts"
+import { DEV_AUDIT_PATH } from "../cli/dev-audit.ts"
 import { readDevLock } from "../cli/dev-lock.ts"
 
 /**
@@ -50,9 +50,14 @@ export interface DevAuditSourceOptions {
  * 토큰은 Authorization 헤더로만 보낸다 (출력하지 않는다)
  */
 export function devAuditSource(options: DevAuditSourceOptions): AuditSource {
+  return devTapSource<AuditEvent>(options, DEV_AUDIT_PATH, "event")
+}
+
+/** mext dev 의 NDJSON tap (감사 · 이벤트) 을 읽는 출처. 줄 = { seq, [field]: 값 } */
+export function devTapSource<T>(options: DevAuditSourceOptions, path: string, field: string): { subscribe(listener: (value: T) => void): () => void } {
   const doFetch: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init))
   const credentials = (): DevAuditCredentials | undefined => (typeof options.credentials === "function" ? options.credentials() : options.credentials)
-  const listeners = new Set<(event: AuditEvent) => void>()
+  const listeners = new Set<(value: T) => void>()
   let controller: AbortController | undefined
   let last = 0
   let lastToken: string | undefined
@@ -66,7 +71,7 @@ export function devAuditSource(options: DevAuditSourceOptions): AuditSource {
         // 새 mext dev 실행 (토큰이 바뀜) = seq 가 1부터 다시
         if (current.token !== lastToken) last = 0
         lastToken = current.token
-        const url = new URL(DEV_AUDIT_PATH, current.url)
+        const url = new URL(path, current.url)
         if (last > 0) url.searchParams.set("after", String(last))
         const response = await doFetch(url, { headers: { Authorization: `Bearer ${current.token}` }, signal })
         if (!response.ok || !response.body) {
@@ -83,9 +88,9 @@ export function devAuditSource(options: DevAuditSourceOptions): AuditSource {
             const text = buffer.slice(0, i)
             buffer = buffer.slice(i + 1)
             if (text === "") continue
-            const line = JSON.parse(text) as DevAuditLine
+            const line = JSON.parse(text) as { seq?: unknown } & Record<string, unknown>
             if (typeof line.seq === "number") last = line.seq
-            for (const listener of listeners) listener(line.event)
+            for (const listener of listeners) listener(line[field] as T)
           }
         }
       } catch {
@@ -151,7 +156,7 @@ export function resolveAudit(target: { url: string }, cwd: string): AuditAvailab
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
 
-function sameEndpoint(a: string, b: string): boolean {
+export function sameEndpoint(a: string, b: string): boolean {
   try {
     const x = new URL(a)
     const y = new URL(b)

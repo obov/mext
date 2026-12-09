@@ -7,6 +7,8 @@ import { CallError, createClient, type MextClient } from "../client/typed.ts"
 import type { CallOptions, CommandInfo, CommandList, InputAnswer, InputRequestInfo, ProgressUpdate, ServerInfo, TaskStatus } from "../client/types.ts"
 import { compareApps, createAppsClient, UI_EXTENSIONS, type AppsClient, type AppsComparison } from "./app.ts"
 import type { AuditSource } from "./audit.ts"
+import type { EventObservation } from "../events/observe.ts"
+import type { EventsSource } from "./events.ts"
 import {
   describeProfiles,
   findProfile,
@@ -185,10 +187,14 @@ export interface InspectorOptions {
   audit?: AuditSource
   /** 보관할 감사 이벤트 수 (기본 500) */
   auditLimit?: number
+  /** 이벤트 전달 관측 출처 (§6.1). 없음 = 관측 레코드 없음 */
+  events?: EventsSource
+  /** 보관할 관측 레코드 수 (기본 500) */
+  eventsLimit?: number
 }
 
 /** Inspector 가 알리는 일: 호출 기록 추가 · 감사 이벤트 수신 */
-export type InspectorEvent = { type: "record"; record: CallRecord } | { type: "audit"; event: AuditEvent }
+export type InspectorEvent = { type: "record"; record: CallRecord } | { type: "audit"; event: AuditEvent } | { type: "events"; record: EventObservation }
 
 export interface Inspector {
   readonly url: string
@@ -228,6 +234,10 @@ export interface Inspector {
   readonly auditConnected: boolean
   /** 받은 감사 이벤트 (오래된 것부터, 프로필의 비밀 값은 [redacted]) */
   auditEvents(): AuditEvent[]
+  /** 이벤트 전달 관측 출처가 연결돼 있는지 */
+  readonly eventsConnected: boolean
+  /** 받은 이벤트 전달 관측 레코드 (오래된 것부터, 프로필의 비밀 값은 [redacted]) */
+  eventObservations(): EventObservation[]
   /** 값 안의 문자열에서 지금 읽을 수 있는 모든 프로필의 비밀 값을 가린다 (기록 · 이벤트와 같은 규칙) */
   redact<T>(value: T): T
   /** 호출 기록 · 감사 이벤트 구독. 반환 = 해제 */
@@ -292,6 +302,16 @@ export function createInspector(options: InspectorOptions): Inspector {
     audits.push(event)
     if (audits.length > auditLimit) audits.splice(0, audits.length - auditLimit)
     notify({ type: "audit", event })
+  })
+
+  /* 이벤트 전달 관측 (§6.1) */
+  const observations: EventObservation[] = []
+  const eventsLimit = options.eventsLimit ?? 500
+  const unsubscribeEvents = options.events?.subscribe((raw) => {
+    const record = redactValue(raw, allSecrets()) as EventObservation
+    observations.push(record)
+    if (observations.length > eventsLimit) observations.splice(0, observations.length - eventsLimit)
+    notify({ type: "events", record })
   })
 
   const recordingFetch = (async (input, init) => {
@@ -563,12 +583,17 @@ export function createInspector(options: InspectorOptions): Inspector {
     clearHistory: () => void (records.length = 0),
     auditConnected: options.audit !== undefined,
     auditEvents: () => [...audits],
+    eventsConnected: options.events !== undefined,
+    eventObservations: () => [...observations],
     redact: <T>(value: T): T => redactValue(value, allSecrets()) as T,
     subscribe(listener) {
       listeners.add(listener)
       return () => void listeners.delete(listener)
     },
-    close: () => unsubscribeAudit?.(),
+    close: () => {
+      unsubscribeAudit?.()
+      unsubscribeEvents?.()
+    },
   }
 }
 

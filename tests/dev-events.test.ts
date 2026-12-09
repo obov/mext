@@ -14,6 +14,7 @@ import { memoryEventStore } from "@obov/mext/testing"
 import { DEV_EVENTS_LIMIT, DEV_EVENTS_PATH, createDevEventsHub, type DevEventsLine } from "../packages/mext/src/cli/dev-events.ts"
 import type { EventObservation } from "../packages/mext/src/events/observe.ts"
 import type { McpEventsRuntime } from "../packages/mext/src/mcp/events.ts"
+import { createInspector, parseProfiles, resolveEvents } from "@obov/mext/inspect"
 import { exec, readRpc, rpc, withHttp } from "./support/boundary.ts"
 
 // mext dev 의 이벤트 tap (spec §10 이벤트 tap · §11.3 '관측 (dev tap)'): 관측 레코드 · 감독 프로세스 endpoint · 보호 · 격리
@@ -444,6 +445,21 @@ describe("이벤트 tap (mext dev): 자식 → 감독 프로세스 → endpoint"
       assert.ok(!JSON.stringify(lines).includes("hello"))
       // ?after 로 이어 받기
       assert.deepEqual((await streamOnce(`${endpoint}?after=2`, dev.token, 1_000)).lines.map((l) => l.seq), [3])
+      // createInspector 가 이 프로젝트의 mext dev 에 자동 연결해 같은 레코드를 받는다
+      const events = resolveEvents({ url: dev.url }, dir)
+      assert.ok(events.available)
+      const inspector = createInspector({ url: dev.url, profiles: parseProfiles({ profiles: { dev: { token: { env: "DEV_EVENTS_TOKEN" } } } }, "inline"), env: { DEV_EVENTS_TOKEN: "dev" }, events: events.source })
+      try {
+        const seen: EventObservation[] = []
+        inspector.subscribe((event) => {
+          if (event.type === "events") seen.push(event.record)
+        })
+        await until(() => inspector.eventObservations().length === 3, 5_000)
+        assert.deepEqual(inspector.eventObservations().map((r) => r.type), ["subscription", "fanout", "delivery"])
+        assert.equal(seen.length, 3)
+      } finally {
+        inspector.close()
+      }
     } finally {
       await dev.stop()
     }
