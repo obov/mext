@@ -214,6 +214,8 @@ mext build --target claude   .mext/targets/claude/ = .claude-plugin/plugin.json 
              확인: claude --plugin-dir .mext/targets/claude · claude plugin validate .mext/targets/claude/.claude-plugin/plugin.json
 mext test --target claude   산출물 (메모리) · 서버 점검 (Claude 디렉터리 도구 요건: title · readOnlyHint 또는 destructiveHint · 이름 64자, 위반 = warn) ·
              claude plugin validate --json (임시 폴더, 없으면 · --no-claude = skip) · 수동 체크리스트 (Claude Code · Chat · Cowork)
+mext build --target registry   .mext/targets/registry/server.json = 공식 MCP Registry 등록 형식 (plugin 메타데이터만, 새 입력 없음. --target all 에는 들지 않는다)
+mext test --target registry    server.json 을 공식 스키마 규칙으로 검사 (서버 접속 없음). 게시 (mcp-publisher) = 사용자. 사양: specs/extensions.md §5.5 · §6.2
 Claude 디렉터리  com.anthropic icon → .claude-plugin/icon.png (JPEG = icon.jpg). 허용 목록 밖 파일 (스크립트 · 프로그램 · 실행 비트 …) =
              경고 (Verified 조직만 제출 가능, extensions["com.anthropic"].verifiedOrganization: true 로 끔)
 문서화 전 키   extensions["com.anthropic"].manifestExtra: { "x-key": … } = Claude plugin.json 최상위 · com.openai manifestExtra ·

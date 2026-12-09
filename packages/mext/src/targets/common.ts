@@ -13,9 +13,11 @@ import { pluginPathProblem } from "./agent-plugins.ts"
  * 대상별 생성 (manifest 모양 · 검사) = targets/<이름>.ts
  */
 
-export const TARGETS = ["openai", "claude"] as const
+export const TARGETS = ["openai", "claude", "registry"] as const
 export type TargetName = (typeof TARGETS)[number]
-/** --target all = TARGETS 전부 (mext build 만) */
+/** 클라이언트 plugin 묶음 target = --target all 이 만드는 것. registry 는 all 에 들지 않는다 (specs/extensions.md §5.5) */
+export const ALL_TARGETS: readonly TargetName[] = ["openai", "claude"]
+/** --target all = ALL_TARGETS 전부 */
 export const TARGET_ALL = "all"
 /** .mext 기준 산출 폴더 */
 export const TARGETS_DIR = "targets"
