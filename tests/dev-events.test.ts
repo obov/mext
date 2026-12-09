@@ -566,7 +566,7 @@ describe("이벤트 tap (mext dev): 자식 → 감독 프로세스 → endpoint"
     const dir = await devProject(true)
     const stub = join(repo, "tests/support/dev-callback-stub.mjs")
     // 서버 자식에 callback 스텁을 싣는다: node = NODE_OPTIONS --import, bun = BUN_OPTIONS --preload (자식도 같은 런타임)
-    const env = process.versions.bun
+    const env: Record<string, string> = process.versions.bun
       ? { BUN_OPTIONS: `${process.env.BUN_OPTIONS ?? ""} --preload ${stub}`.trim() }
       : { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${stub}`.trim() }
     const dev = await startDev(dir, env)
