@@ -778,6 +778,7 @@ async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io:
       cwd: io.cwd,
       port,
       ...(audit.available ? {} : { auditReason: audit.reason }),
+      ...(events.available ? {} : { eventsReason: events.reason }),
       ...(agent ? { agent } : {}),
       ...(apps ? { apps } : {}),
       ...(sandboxPort !== undefined ? { sandboxPort } : {}),
@@ -803,6 +804,7 @@ async function ui(target: InspectTarget, profiles: ProfileSet, flags: Flags, io:
     `${INSPECT_PROG}: ${server.url}\n` +
       `  target  ${targetLine(target)}\n` +
       `  audit   ${audit.available ? "streaming from mext dev" : "not available for this target"}\n` +
+      `  events  ${events.available ? "streaming from mext dev" : "not available for this target"}\n` +
       (agent ? `  agent   ${agent.name ?? "connected on the first agent step"}\n` : "") +
       appsLine +
       "Press Ctrl-C to stop.\n",

@@ -42,6 +42,8 @@ export interface UiServerOptions {
   port?: number
   /** 감사 이벤트를 받을 수 없는 이유 (Inspector 에 감사 출처가 없을 때 화면에 표시) */
   auditReason?: string
+  /** 이벤트 관측 출처가 없을 때의 이유 (§6.1). 웹 UI 이벤트 탭 "사용 불가" */
+  eventsReason?: string
   /** 시나리오의 agent 단계가 지시할 에이전트 (§7). 없음 = agent 단계 실패 (AGENT_UNAVAILABLE). close 는 만든 쪽이 한다 */
   agent?: AgentClient
   /** Apps 패널 (prepareApps). 없음 = 대상에 화면 명령어 없음 */
@@ -203,6 +205,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         default: inspector.profileSet.default,
         profiles: inspector.profiles(),
         audit: inspector.auditConnected ? { available: true } : { available: false, reason: options.auditReason ?? "No audit source is connected." },
+        events: inspector.eventsConnected ? { available: true } : { available: false, reason: options.eventsReason ?? "No event delivery source is connected." },
         agent: options.agent ? { available: true, ...(options.agent.name !== undefined ? { name: options.agent.name } : {}) } : { available: false },
         apps: !apps
           ? { available: false, reason: "No view commands on this server (no tool in tools/list has _meta.ui)." }
@@ -375,6 +378,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       json(res, 200, { ok: true })
     },
     "GET /api/audit": (_req, res) => json(res, 200, inspector.auditEvents()),
+    "GET /api/deliveries": (_req, res) => json(res, 200, inspector.eventObservations()),
     "GET /api/scenarios": (_req, res) => {
       const names = existsSync(scenariosDir)
         ? readdirSync(scenariosDir)

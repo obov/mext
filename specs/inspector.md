@@ -232,7 +232,6 @@ agent 단계    mext inspect ui --agent <모듈> (§7) 로 열면 시나리오�
 (재전송 · 구독 해제 버튼 없음, payload · secret · callback URL 은 레코드에 없으므로 표시하지 않는다).
 
 ```text
-미구현        이벤트 탭 · GET /api/deliveries · state.events · events 스트림 항목 전부 (계획 = git log --grep "spec.inspector.plan" 의 MYA-173)
 구독 표       구독 id 별 1행 (레코드를 순서대로 접는다): 이벤트 이름 · 주체 (principal id · kind) · 상태 · createdAt · expiresAt
               상태 = 활성 (created · renewed) · 해제 (unsubscribed) · 삭제 (410, gone) · 만료 (활성인데 expiresAt < 지금). 만료는 레코드가 없다
               (mext.md §11.3 '관측' 한계) → 화면이 expiresAt 으로 계산한다
@@ -240,7 +239,7 @@ agent 단계    mext inspect ui --agent <모듈> (§7) 로 열면 시나리오�
               (attempt · outcome · status · error · 시각). 시도 수 = attempt ≥ 1 레코드 수. attempt 0 의 cancelled (첫 시도 전 취소) = 시도 0 · reason 만
               강조: failed · cancelled = reason (denied · unsubscribed · gone · exhausted …) 표시, pending = "재시도 대기 (attempt n, 다음 <시각>)"
 fanout        이벤트별 1행: 이름 · candidates · targets · filtered (필터 불일치 = candidates − targets)
-필터          이벤트 이름 · outcome (delivered · pending · failed · cancelled). 구독 · 전달 · fanout 표에 같이 적용
+필터          이벤트 이름 (구독 · 전달 · fanout 표) · outcome (delivered · pending · failed · cancelled, 전달 표만)
 출처 없음     state.events.available = false (원격 대상 · mext start · 토큰 없는 이전 mext dev) = 탭에 "사용 불가" + reason (§6 감사 탭과 같은 방식)
               state.events.reason 의 기본 문구 = resolveEvents 의 이유. 출처는 연결됐는데 레코드가 없음 = 대기 안내
 ```

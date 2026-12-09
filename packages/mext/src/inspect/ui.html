@@ -200,6 +200,8 @@ const S = {
   tab: "history",
   history: [],
   audit: [],
+  deliveries: [], // 이벤트 관측 레코드 (GET /api/deliveries · { type: "events" })
+  eventsFilter: { name: "", outcome: "" },
   scenarios: [],
   scenarioRuns: {}, // 파일 → { running, steps, result }
   cards: [], // 가운데 결과 카드
@@ -710,13 +712,69 @@ async function addToScenario(record) {
 /* ---------------------------------------------------------------- 오른쪽: 기록 · 시나리오 · 감사 */
 
 const two = (n) => String(n).padStart(2, "0")
+/* @fold:start (tests/inspect-ui.test.ts 가 이 구간을 그대로 실행한다. DOM 을 쓰지 않는다) */
+/** 관측 레코드 (오래된 것부터) → 구독 · 전달 · fanout 표. now = 만료 판정 시각 (ms) */
+function foldEvents(records, now) {
+  const subs = new Map()
+  const dels = new Map()
+  const fans = new Map()
+  const eventName = new Map()
+  for (const r of records) {
+    if (r.type === "subscription") {
+      subs.set(r.id, { id: r.id, name: r.name, principalId: r.principalId, principalKind: r.principalKind, createdAt: r.createdAt, expiresAt: r.expiresAt, change: r.change, at: r.at })
+    } else if (r.type === "fanout") {
+      eventName.set(r.eventId, r.name)
+      fans.set(r.eventId, { eventId: r.eventId, name: r.name, candidates: r.candidates, targets: r.targets, filtered: r.filtered, at: r.at })
+    } else if (r.type === "delivery") {
+      let d = dels.get(r.deliveryId)
+      if (!d) dels.set(r.deliveryId, (d = { deliveryId: r.deliveryId, eventId: r.eventId, subscriptionId: r.subscriptionId, records: [] }))
+      d.records.push(r)
+    }
+  }
+  const subscriptions = [...subs.values()].map((x) => ({
+    ...x,
+    // 만료 = 레코드가 없다 (관측 한계). 활성인데 expiresAt 이 지났으면 화면이 계산한다
+    state: x.change === "unsubscribed" ? "unsubscribed" : x.change === "gone" ? "gone" : x.expiresAt <= now ? "expired" : "active",
+  }))
+  const deliveries = [...dels.values()].map((d) => {
+    const last = d.records[d.records.length - 1]
+    const withStatus = [...d.records].reverse().find((x) => x.status !== undefined)
+    return {
+      deliveryId: d.deliveryId,
+      eventId: d.eventId,
+      subscriptionId: d.subscriptionId,
+      name: eventName.get(d.eventId) || (subs.get(d.subscriptionId) || {}).name || "",
+      outcome: last.outcome,
+      // 시도 수 = attempt ≥ 1 인 서로 다른 시도 (attempt 0 의 cancelled = 첫 시도 전 취소 = 0회)
+      tries: new Set(d.records.filter((x) => x.attempt > 0).map((x) => x.attempt)).size,
+      status: withStatus ? withStatus.status : undefined,
+      reason: last.reason,
+      error: last.error,
+      nextAt: last.outcome === "pending" ? last.nextAt : undefined,
+      at: last.at,
+      attempts: d.records,
+    }
+  })
+  return { subscriptions, deliveries, fanouts: [...fans.values()] }
+}
+/** 이벤트 이름 · outcome 필터 (outcome = 전달 표만) */
+function filterEvents(fold, filter) {
+  const byName = (x) => !filter.name || x.name === filter.name
+  return {
+    subscriptions: fold.subscriptions.filter(byName),
+    deliveries: fold.deliveries.filter((d) => byName(d) && (!filter.outcome || d.outcome === filter.outcome)),
+    fanouts: fold.fanouts.filter(byName),
+  }
+}
+/* @fold:end */
+
 const time = (iso) => {
   const d = new Date(iso)
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
 }
 
 function renderSide() {
-  const tabs = [["history", `History (${S.history.length})`], ["scenarios", `Scenarios (${S.scenarios.length})`], ["audit", `Audit (${S.audit.length})`]]
+  const tabs = [["history", `History (${S.history.length})`], ["scenarios", `Scenarios (${S.scenarios.length})`], ["audit", `Audit (${S.audit.length})`], ["events", `Events (${new Set(S.deliveries.filter((r) => r.type === "delivery").map((r) => r.deliveryId)).size})`]]
   if (S.settings && S.settings.capability) tabs.push(["settings", "Settings"])
   $("tabs").replaceChildren(...tabs.map(([id, label]) => h("button", { class: S.tab === id ? "on" : "", id: `tab-${id}`, onclick: () => ((S.tab = id), renderSide()) }, label)))
   const panel = $("panel")
@@ -780,6 +838,8 @@ function renderSide() {
     )
   } else if (S.tab === "settings" && S.settings && S.settings.capability) {
     renderSettings(panel)
+  } else if (S.tab === "events") {
+    renderEventsTab(panel)
   } else {
     const audit = S.state.audit
     if (!audit.available) return panel.replaceChildren(h("div", { class: "note" }, "Audit events are not available for this target. ", audit.reason || ""))
@@ -803,6 +863,82 @@ function renderSide() {
       ),
     )
   }
+}
+
+/* ---------------------------------------------------------------- 이벤트 탭 (MCP Events 구독 · 전달 관측, 보기 전용) */
+
+const clock = (ms) => (typeof ms === "number" ? time(new Date(ms).toISOString()) : "")
+const SUB_STATE = { active: "active", expired: "expired", unsubscribed: "unsubscribed", gone: "deleted (410)" }
+
+function deliveryHead(d) {
+  const cls = d.outcome === "delivered" ? "ok" : d.outcome === "pending" ? "" : "bad"
+  const why =
+    d.outcome === "pending"
+      ? `retry pending (attempt ${d.tries}, next ${clock(d.nextAt)})${d.status !== undefined ? ` · status ${d.status}` : ""}`
+      : d.outcome === "delivered"
+        ? `status ${d.status}`
+        : `${d.reason || d.outcome}${d.status !== undefined ? ` · status ${d.status}` : ""}`
+  return [h("span", { class: cls }, d.outcome), " ", h("code", {}, d.name), " ", h("small", {}, `${d.tries} ${d.tries === 1 ? "attempt" : "attempts"} · ${why}`)]
+}
+
+function renderEventsTab(panel) {
+  const events = S.state.events
+  if (!events.available) return panel.replaceChildren(h("div", { class: "note" }, "Event delivery records are not available for this target. ", events.reason || ""))
+  if (!S.deliveries.length) return panel.replaceChildren(h("div", { class: "empty" }, "Waiting for event records. Subscriptions, fan-outs and delivery attempts of MCP Events show up here."))
+  const fold = foldEvents(S.deliveries, Date.now())
+  const names = [...new Set([...fold.subscriptions, ...fold.fanouts, ...fold.deliveries].map((x) => x.name).filter(Boolean))].sort()
+  const view = filterEvents(fold, S.eventsFilter)
+  const pick = (key, options) =>
+    h("select", { onchange: (e) => ((S.eventsFilter[key] = e.target.value), renderSide()) }, ["", ...options].map((o) => h("option", { value: o, ...(S.eventsFilter[key] === o ? { selected: "" } : {}) }, o || (key === "name" ? "all events" : "all outcomes"))))
+  const none = (text) => h("div", { class: "empty" }, text)
+  panel.replaceChildren(
+    h("div", { class: "row", id: "events-filter" }, pick("name", names), pick("outcome", ["delivered", "pending", "failed", "cancelled"])),
+    h("h3", {}, `Subscriptions (${view.subscriptions.length})`),
+    ...(view.subscriptions.length
+      ? [...view.subscriptions].reverse().map((x) =>
+          h(
+            "div",
+            { class: "item sub" },
+            h("span", { class: x.state === "active" ? "ok" : "bad" }, SUB_STATE[x.state]),
+            " ",
+            h("code", {}, x.name),
+            " ",
+            h("small", {}, `${x.principalKind}:${x.principalId} · ${x.id} · created ${clock(x.createdAt)} · expires ${clock(x.expiresAt)}`),
+          ),
+        )
+      : [none("No subscriptions.")]),
+    h("h3", {}, `Deliveries (${view.deliveries.length})`),
+    ...(view.deliveries.length
+      ? [...view.deliveries].reverse().map((d) =>
+          h(
+            "details",
+            { class: "item delivery" },
+            h("summary", {}, ...deliveryHead(d)),
+            h("small", {}, `event ${d.eventId} → ${d.subscriptionId} · ${d.deliveryId}`),
+            h(
+              "ul",
+              { class: "steps" },
+              d.attempts.map((a) =>
+                h(
+                  "li",
+                  {},
+                  h("span", { class: a.outcome === "delivered" ? "ok" : a.outcome === "pending" ? "" : "bad" }, a.outcome),
+                  ` ${a.attempt === 0 ? "before the first attempt" : `attempt ${a.attempt}`} · ${clock(a.at)}`,
+                  a.status !== undefined ? ` · status ${a.status}` : "",
+                  a.reason ? ` · ${a.reason}` : "",
+                  a.error ? ` · ${a.error}` : "",
+                  a.outcome === "pending" ? ` · next ${clock(a.nextAt)}` : "",
+                ),
+              ),
+            ),
+          ),
+        )
+      : [none("No deliveries.")]),
+    h("h3", {}, `Fan-out (${view.fanouts.length})`),
+    ...(view.fanouts.length
+      ? [...view.fanouts].reverse().map((f) => h("div", { class: "item fanout" }, h("code", {}, f.name), " ", h("small", {}, `${f.eventId} · candidates ${f.candidates} · targets ${f.targets} · filtered ${f.filtered}`)))
+      : [none("No fan-outs.")]),
+  )
 }
 
 /* ---------------------------------------------------------------- Settings 탭 (ChatGPT plugin 상세 화면 모의) */
@@ -987,6 +1123,9 @@ async function listen() {
         if (event.type === "record") {
           if (!S.history.some((r) => r.id === event.record.id)) S.history.push(event.record)
           renderSide()
+        } else if (event.type === "events") {
+          S.deliveries.push(event.record)
+          renderSide()
         } else if (event.type === "audit") {
           S.audit.push(event.event)
           renderSide()
@@ -1024,7 +1163,7 @@ async function start() {
   S.state = await getJson("/api/state")
   const usable = S.state.profiles.filter((p) => p.available)
   S.profile = AUTO && S.state.profiles.some((p) => p.name === AUTO.as) ? AUTO.as : (usable.find((p) => p.name === S.state.default) || usable[0] || S.state.profiles[0]).name
-  ;[S.history, S.audit] = await Promise.all([getJson("/api/history"), getJson("/api/audit")])
+  ;[S.history, S.audit, S.deliveries] = await Promise.all([getJson("/api/history"), getJson("/api/audit"), getJson("/api/deliveries")])
   renderSide()
   await loadScenarios()
   S.selected = decodeURIComponent(location.hash.slice(1)) || null
