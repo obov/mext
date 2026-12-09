@@ -1601,6 +1601,8 @@ agent 실행        OAuth 커넥터의 Task 는 2xx 전달 뒤에도 실행 기�
 
 미결 (T9): OAuth 커넥터 Task 의 agent 미실행 (ChatGPT 쪽, 재현 · 문의 대상). mext 쪽 격리 · 갱신 · 철회 동작은 확인됨
 
+호스트 · 인증 방식별 판정 (Implemented · Spec Verified · Host Verified) = specs/apps.md §11.1 지원표 (행 5 ~ 9 = MCP Events).
+
 ## 12. 상태 · MCP 확장 기능
 
 기준: MCP 2026-07-28 의 Active 기능 전부. Deprecated (Roots · Sampling · Logging) 는 제외 (§6).
