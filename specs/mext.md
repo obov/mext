@@ -215,6 +215,10 @@ ctx.ask()        확인 · 추가 입력 요청. 서버 = InputRequiredResult (M
 ctx.task         task 로 실행 중일 때만 { taskId } (§12.6, CreateTaskResult 의 taskId 와 같다). 동기 실행 · CLI 로컬 · HTTP API = undefined
 ctx.resourceUpdated(uri)
                  자원 갱신 알림 (§12.5). 구독 없음 · 로컬 CLI 실행 = no-op
+ctx.publicUrl    URL | undefined. 이 서버의 실효 공개 URL (§6 보안 server.publicUrl). 접근마다 새 URL 이고 href 는 "/" 로 끝난다 (https://api.example.com/)
+                 HTTP 요청 (MCP /mcp · HTTP API) = server.publicUrl > 요청 URL origin (PRM resource 와 같은 결정 · 같은 origin)
+                 요청 없음 (MCP stdio · 로컬 CLI) = server.publicUrl 또는 undefined. task 실행 ctx 도 같은 값
+                 앱이 공개 URL 을 환경변수로 따로 조립하지 않도록 쓴다 (승인 페이지 · 콜백 링크 · ctx.ask url)
 ctx.emit(name | 정의, payload)
                  도메인 이벤트 (§11.2). 선언한 이름 (또는 그 정의 객체) · 스키마만. 호출이 성공해야 config.events.sink 로 전달
 ```
@@ -303,11 +307,14 @@ client          MCP clientInfo. 2026-07-28 = 요청 _meta, stdio 2025 = initiali
 
 ```ts
 auth: (req, { app }) => Principal | Promise<Principal>
-// 두 번째 인자 { app } (McpAuthContext) 는 선택. 1인자 auth (req) => … 는 그대로 동작 (onStart 도 앞당겨 실행하지 않는다)
+// 두 번째 인자 { app, publicUrl, resource } (McpAuthContext) 는 선택. 1인자 auth (req) => … 는 그대로 동작 (onStart 도 앞당겨 실행하지 않는다)
 // app   () => Promise<MextApp | undefined>. 호출할 때만 app 을 만든다 (ctx.app 과 같은 인스턴스, 프로세스당 1회).
 //       불투명 토큰 · 철회 목록 조회용: auth: async (req, { app }) => { const db = (await app())!.db; … }
 //       app · onStart 미설정 = undefined 로 resolve. 생성 실패 = app() reject = auth 예외와 같음 (500 + onerror, 다음 요청에서 재시도).
 //       auth 가 app() 를 부르지 않으면 영향 없음. api.auth · route export auth · 루트 메타 경로도 같은 두 번째 인자를 받는다
+// publicUrl  URL. 요청의 실효 공개 URL (server.publicUrl > 요청 URL origin). 접근마다 새 URL, href 는 "/" 로 끝난다. 모든 auth 호출 경로가 같은 규칙
+// resource   string | undefined. 실효 resource = PRM resource 와 같은 값 (oauth.resource > server.publicUrl + /mcp > 요청 URL origin + /mcp). oauth 설정 없음 = undefined
+//       토큰 audience 검사는 앱이 한다 (mext 는 값만 준다): if (claims.aud !== ctx.resource) throw unauthenticated("invalid_token")
 // req = { authorization, headers, surface, client, protocolVersion?, clientCapabilities? }
 //   authorization   Authorization 헤더 원문
 //   headers         요청 헤더 (Web Headers). 세션 쿠키 · 프록시가 붙인 헤더
@@ -469,7 +476,7 @@ state: memoryState(),                         // 필수. store.take 가 있는 s
 approval: {
   surfaces: { mcp: "url", web: "client" },
   url: {
-    page: (id) => `${process.env.APP_URL}/approve/${id}`,   // 필수. 승인 페이지 URL (http(s) 절대 URL)
+    page: (id, { publicUrl }) => `${publicUrl}approve/${id}`,   // 필수. 승인 페이지 URL (http(s) 절대 URL). 1인자 (id) => … 도 된다
     requestTtlMs: 600_000,                    // 선택. 승인 요청 유효 기간. 기본 10분
     grantTtlMs: 300_000,                      // 선택. 승인 후 실행까지 유효 기간. 기본 5분
     allowAgent: false,                        // 선택. true = 행위자 agent 의 호출도 이 방식으로 승인할 수 있다
@@ -498,6 +505,7 @@ export async function POST(request: Request, ctx: RouteContext) {
                 approval.url 키 = page · requestTtlMs · grantTtlMs · allowAgent. 그 외 키 · 형식 오류 = 설정 오류
                 approval.url 만 있고 "url" 표면이 없음 = 허용 (효과 없음)
                 page 반환값이 http(s) 절대 URL 이 아님 = TypeError (EXECUTION_ERROR, ctx.ask url 과 같다)
+                page 두 번째 인자 { publicUrl } = 명령어 ctx.publicUrl 과 같은 값 (URL | undefined: HTTP 요청 = 실효 공개 URL, stdio · 로컬 CLI = server.publicUrl 또는 undefined). 1인자 함수 = 그대로 동작
 묶기 키         digest = sha256(명령어 정식 ID · 검증된 입력의 키 정렬 JSON · principal.kind:principal.id)
                 입력이 한 글자라도 다르거나 다른 주체 = 다른 키 = 새 승인
 흐름            승인 판정 (needsApproval · requiresConfirmation) 이 필요 + 표면 방식 url 일 때
@@ -1890,7 +1898,7 @@ CLI           TTY = message · 전체 URL 출력 → 확인 [Y/n] → 브라우�
 ```ts
 const token = await ctx.app.tokens.get(ctx.principal.id, "github")
 if (!token) {
-  await ctx.ask({ kind: "url", message: "Connect GitHub", url: `${base}/connect/github` })
+  await ctx.ask({ kind: "url", message: "Connect GitHub", url: `${ctx.publicUrl}connect/github` })   // ctx.publicUrl = 실효 공개 URL (끝 "/"). stdio · 로컬 CLI 는 undefined 일 수 있다
   if (!(await ctx.app.tokens.get(ctx.principal.id, "github"))) throw new CommandError("NOT_CONNECTED", "GitHub not connected")
 }
 ```
@@ -1906,7 +1914,7 @@ routes/**/*.ts   파일 경로 = URL 경로. routes/connect/github.ts → /conne
                  kebab-case 밖 이름 (security.txt) = 지원하지 않는다. 처리 = 다른 route 와 같음 (Host · export auth · origin · maxBodyBytes · 설정 routes 기본값)
 export           GET · POST · PUT · PATCH · DELETE 함수 = (request: Request, ctx) => Response | Promise<Response>
                  export 없는 메서드 = 405. HEAD = GET 의 본문 제거
-ctx              params · app · signal · resourceUpdated(uri) · principal (export auth 가 있을 때만, 없으면 undefined)
+ctx              params · app · signal · resourceUpdated(uri) · publicUrl (URL, 실효 공개 URL. 접근마다 새 URL, href 끝 "/". request.url 은 바뀌지 않는다) · principal (export auth 가 있을 때만, 없으면 undefined)
                  approvals (URL 승인 API, §4. approval.url + state 가 있을 때만, 없으면 undefined)
 인증             기본 = mext 가 하지 않음. 브라우저 세션 · 웹훅 서명 · URL 모드 사용자 일치 확인 (MCP 사양 MUST) = 도입 프로젝트
                  route 모듈의 export auth 로 설정 auth (§4) 를 재사용한다 (route 단위 선택)
