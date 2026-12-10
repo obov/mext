@@ -810,6 +810,10 @@ Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 �
                       예외 · reject · true 외 반환 = 403 (예외 = onerror 보고). 목록 규칙을 함께 쓰려면 hostAllowed(host, [...]) (@obov/mext)
                형식 검사 = 문자열 배열 (항목마다 위 형식) 또는 함수. 그 외 = 설정 오류
                권장 = 배포 서버는 공개 호스트 이름, 로컬 개발은 ["loopback"]
+공개 URL        server.publicUrl (선택) = 운영자가 정한 이 서버의 밖 주소. PRM resource · 401 resource_metadata 가 쓴다 (아래 OAuth 절)
+               형식 = 절대 URL 의 origin. https 필수 (http 는 localhost · 127.0.0.1 · [::1] 만), path 는 없음 또는 "/" 만, query · fragment · userinfo 금지. 끝 "/" 는 정규화로 지운다
+               위반 = 설정 오류 TypeError (키 경로 + 이유 + 고치는 법). createMcpHandler 계열 옵션 server.publicUrl 도 같은 검사
+               Host · Origin 판정 (allowedHosts · allowedOrigins) 에는 쓰지 않는다 (자동 파생 · 기본값 변경 없음). 요청 헤더 (X-Forwarded-* · Forwarded) 는 신뢰하지 않는다
 바인딩         기본 127.0.0.1
 본문 상한      POST /mcp 본문 = server.maxBodyBytes (양의 정수, 기본 4_194_304 = 4 MiB). 넘으면 413 + JSON-RPC 오류 (Content-Length · 스트림 모두)
                stdio = 해당 없음 (줄 단위). routes/ = route 의 export maxBodyBytes (§12.4)
@@ -824,7 +828,11 @@ OAuth (HTTP 전용, 선택. mext.config.ts oauth)
 ```text
 authorizationServers   인가 서버 issuer URL 배열 (1개 이상, 필수). 보호 자원 메타데이터 (RFC 9728) 의 authorization_servers
 scopesSupported        scopes_supported (선택)
-resource               토큰 대상 자원 ID (RFC 8707, 선택). 기본 = 요청 origin + /mcp (프록시 · TLS 뒤에서는 지정)
+resource               토큰 대상 자원 ID (RFC 8707, 선택). 우선순위: oauth.resource > server.publicUrl + /mcp > 요청 URL origin + /mcp
+                       실효 공개 URL = server.publicUrl > 요청 URL origin. 프록시 · TLS · Host 재작성 뒤에서는 server.publicUrl 을 지정 (oauth.resource 는 path 까지 바꿀 때)
+                       resource_metadata (401 WWW-Authenticate) = 실효 resource 의 origin + /.well-known/oauth-protected-resource + resource 경로 (파생 규칙 현행 그대로)
+                       요청 URL origin (publicUrl · resource 미지정): Node · Bun · Deno · workerd · Hono = http://{Host 헤더}, Next = 바인드 주소 + X-Forwarded-Proto (런타임별로 달라 프록시 뒤에서는 틀릴 수 있다)
+                       경고 1회 (onerror): oauth.resource origin ≠ server.publicUrl origin (오류 아님)
 응답                   GET /.well-known/oauth-protected-resource · /.well-known/oauth-protected-resource/mcp = 보호 자원 메타데이터. 401 WWW-Authenticate 의 resource_metadata 가 가리킨다
 authorizationServerMetadata
                        앱 인가 서버 (같은 서버의 routes/oauth/* 등) 의 RFC 8414 §2 메타데이터. 정적 객체, snake_case 그대로. 없음 = 응답하지 않음 (지금 동작)
@@ -838,7 +846,7 @@ authorizationServerMetadata
                        응답 경로 (RFC 8414 §3.1): /.well-known/oauth-authorization-server + issuer 경로 (끝 / 제외).
                          issuer https://h · https://h/ = /.well-known/oauth-authorization-server, https://h/tenant = /.well-known/oauth-authorization-server/tenant
                        GET = 설정 객체 JSON, HEAD = 본문 없음, 그 외 405 (Allow: GET, HEAD). 처리 순서 · Host (server.allowedHosts) = 보호 자원 메타와 같다 (§6 보안)
-                       경고 1회 (onerror): oauth.resource 가 있고 origin 이 issuer origin 과 다름. 클라이언트는 issuer origin 에서 메타데이터를 찾는다
+                       경고 1회 (onerror): 비교 대상 (oauth.resource ?? server.publicUrl, 설정값만) 이 있고 origin 이 issuer origin 과 다름. 클라이언트는 issuer origin 에서 메타데이터를 찾는다
 충돌                   설정이 있으면 응답 경로를 만드는 routes/.well-known/ route (동적 [name] 포함) = 빌드 오류 ROUTE_CONFLICT (§12.4). 설정 없음 = 예약하지 않는다
 ```
 
