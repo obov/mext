@@ -699,15 +699,15 @@ P8 (지원 표 확정) = §11.1 로 해소 (2026-12-09). 빈 칸 (미확인) 의
 3 Apps 화면 렌더 (ui 명령어 결과)
   ChatGPT 무인증  H  §11 ChatGPT 실측 (확장 선언 · UI 자원 read · 화면 렌더)
   ChatGPT OAuth   미확인 (S)
-  Claude Code · Codex  H (일반 도구로 동작, 2026-12-10). 두 CLI 모두 clientCapabilities 에 io.modelcontextprotocol/ui 선언 없음 (Claude Code = roots · elicitation,
-                  Codex = elicitation). 명령어는 execute 도구로 노출되어 호출 성공 (화면 렌더 자체는 터미널이라 해당 없음, MYA-143 요청 기록)
+  Claude Code · Codex  해당 없음 (터미널, ui 확장 미선언). ui 명령어 todos.list 가 일반 도구로 동작 확인 (2026-12-10, MYA-143).
+                  clientCapabilities = Claude Code roots · elicitation / Codex elicitation, io.modelcontextprotocol/ui 없음. 화면 렌더는 실측하지 않음
   VS Code         2차 (MCP Apps 문서 지원 목록 · VS Code GitHub Copilot) · 미확인 (S)
 4 Apps 화면발 tools/call · 승인 (needsApproval) · entrypoints (§5.1)
   ChatGPT 무인증 · OAuth  미확인 (S)  §11 ChatGPT 실측 마지막 줄. 2026-12-10 자동 실측 시도 (MYA-143): ChatGPT 에 이 서버를 가리키는 등록 커넥터가 없어
                   (플러그인 목록 확인) 새 커넥터 생성이 필요 → 사용자 승인 필요로 중단
-  Claude Code  needsApproval (todos.clear-done) 부분 H (2026-12-10): 2026-07-28 · elicitation 선언 → InputRequiredResult (ask-0) 수신. `-p` (비대화) 에서는
-                  자동 거절 INPUT_DECLINED (감사 approval.confirmed=false). 대화형 확인 창 = 미확인 (사람 필요). 화면발 호출 · entrypoints = 화면 미지원이라 해당 없음
-  Codex  needsApproval 부분 H (2026-12-10): `codex exec` 는 승인 정책 never 로 클라이언트가 호출을 막음 (서버 도달 전, 요청 기록 없음). 대화형 = 미확인
+  Claude Code     부분 H (needsApproval, 2026-12-10): 서버 ask → InputRequiredResult (ask-0) 전달까지 확인. `claude -p` (비대화) 는 자동 거절 INPUT_DECLINED
+                  (감사 approval.confirmed=false, 요청 기록 logs-measure/requests-claude-code.ndjson). 대화형 확인 창 = 미확인. 화면발 호출 · entrypoints = 해당 없음 (화면 미지원)
+  Codex           미확인 (S). `codex exec` 승인 정책 never 로 클라이언트가 서버 도달 전 차단 (요청 기록 없음). 대화형 = 미확인
   VS Code         2차: 화면 호출의 params._meta 를 버린다는 보고 (§8 승인 표시 미전달 가능) · 미확인
 5 Events 발견 · 구독 · callback 검증 · 전달 (2xx)
   ChatGPT 무인증  H  mext.md §11.3 T1-C · T9 단일 주체
