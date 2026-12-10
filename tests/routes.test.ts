@@ -13,6 +13,7 @@ import {
   createRegistry,
   loadRoutes,
   MextBuildError,
+  unauthenticated,
   startMcpHttpServer,
   walkRoutes,
   type BuildManifest,
@@ -79,9 +80,24 @@ export const POST = () => "not a response"
 `,
   "routes/_lib.ts": "export const helper = 1\n",
   "routes/connect/github.test.ts": "export const GET = 1\n",
+  // routes/ 루트 바로 아래 .well-known 만 route (/.well-known/*). 그 외 `.` 접두 폴더 · 하위 .well-known · `_` 접두 = private
+  "routes/.well-known/oauth-authorization-server.ts": `${loaded("as")}export const GET = () => Response.json({ issuer: "https://auth.example.com" }, { headers: { "x-route": "as" } })\n`,
+  "routes/.well-known/openid/[name].ts": `${loaded("openid")}export const GET = (request, ctx) => Response.json({ name: ctx.params.name })\n`,
+  "routes/.well-known/_lib.ts": "export const helper = 1\n",
+  "routes/.well-known/.hidden/x.ts": "export const GET = () => new Response('x')\n",
+  "routes/.hidden/x.ts": "export const GET = () => new Response('x')\n",
+  "routes/api/.well-known/x.ts": "export const GET = () => new Response('x')\n",
 }
 
-const ROUTE_PATHS = ["/", "/boom", "/connect/github", "/items/[id]", "/items/new"]
+const ROUTE_PATHS = [
+  "/",
+  "/.well-known/oauth-authorization-server",
+  "/.well-known/openid/[name]",
+  "/boom",
+  "/connect/github",
+  "/items/[id]",
+  "/items/new",
+]
 
 /* ---------------------------------------------------------------- 요청 · 비교 */
 
@@ -115,6 +131,13 @@ const SCENARIOS: [string, RequestInit?][] = [
   ["/items/usr_1"],
   ["/items/a%20b"],
   ["/items/new"],
+  ["/.well-known/oauth-authorization-server"],
+  ["/.well-known/oauth-authorization-server", { method: "POST" }],
+  ["/.well-known/openid/configuration"],
+  ["/.well-known/hidden"],
+  ["/.well-known/.hidden/x"],
+  ["/.hidden/x"],
+  ["/api/.well-known/x"],
   ["/items/usr_1", { method: "DELETE" }],
   ["/items"],
   ["/items/a/b"],
@@ -139,6 +162,72 @@ describe("routes/ 스캔", () => {
     assert.deepEqual(routes.map((r) => r.path).sort(), ROUTE_PATHS)
     assert.equal(routes.find((r) => r.path === "/items/[id]")?.file, "items/[id].ts")
     assert.deepEqual(walkRoutes(join(dir, "missing")), { routes: [], issues: [] })
+    assert.equal(routes.find((r) => r.path === "/.well-known/oauth-authorization-server")?.file, ".well-known/oauth-authorization-server.ts")
+  })
+
+  test(".well-known 만 예외: 루트 바로 아래 폴더 한 곳. 다른 `.` 접두 폴더 · 파일 · 하위 .well-known · `_` 접두 = 무시", () => {
+    const dir = writeProject("well-known-scan", {
+      "routes/.well-known/index.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/security-txt.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/acme/[tenant]/index.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/.hidden/a.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/_private/a.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/a.test.ts": "export const GET = 1\n",
+      "routes/.well-known/Bad.ts": "export const GET = () => new Response('x')\n",
+      "routes/.hidden/a.ts": "export const GET = () => new Response('x')\n",
+      "routes/.hidden-file.ts": "export const GET = () => new Response('x')\n",
+      "routes/api/.well-known/a.ts": "export const GET = () => new Response('x')\n",
+      "routes/_x/.well-known/a.ts": "export const GET = () => new Response('x')\n",
+      "routes/well-known/a.ts": "export const GET = () => new Response('x')\n",
+    })
+    const { routes, issues } = walkRoutes(join(dir, "routes"))
+    assert.deepEqual(routes.map((r) => r.path).sort(), ["/.well-known", "/.well-known/acme/[tenant]", "/.well-known/security-txt", "/well-known/a"])
+    assert.deepEqual(issues.map((i) => `${i.code} ${i.file}`), ["INVALID_SEGMENT .well-known/Bad.ts"])
+    // 파일 .well-known (폴더 아님) = 무시
+    const file = writeProject("well-known-file", { "routes/.well-known": "export const GET = () => new Response('x')\n" })
+    assert.deepEqual(walkRoutes(join(file, "routes")), { routes: [], issues: [] })
+  })
+
+  test("예약 경로 충돌: oauth-protected-resource* · mext · 동적 [name] = ROUTE_CONFLICT (대상 · 해결 안내). 비슷한 이름 · 다른 위치 = 통과", () => {
+    const dir = writeProject("well-known-conflict", {
+      "routes/.well-known/oauth-protected-resource.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/oauth-protected-resource/mcp.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/oauth-protected-resource/index.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/oauth-protected-resource-x.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/mext.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/mext/index.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/[name].ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/[a]/[b].ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/oauth-protected-resource/[x].ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/mext-info.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/openid/[name].ts": "export const GET = () => new Response('x')\n",
+      "routes/[tenant]/mext.ts": "export const GET = () => new Response('x')\n",
+      "routes/api/mext.ts": "export const GET = () => new Response('x')\n",
+      "routes/mext.ts": "export const GET = () => new Response('x')\n",
+    })
+    const { routes, issues } = walkRoutes(join(dir, "routes"))
+    assert.deepEqual(
+      issues.map((i) => `${i.code} ${i.file}`).sort(),
+      [
+        "ROUTE_CONFLICT .well-known/[a]/[b].ts",
+        "ROUTE_CONFLICT .well-known/[name].ts",
+        "ROUTE_CONFLICT .well-known/mext.ts",
+        "ROUTE_CONFLICT .well-known/mext/index.ts",
+        "ROUTE_CONFLICT .well-known/oauth-protected-resource-x.ts",
+        "ROUTE_CONFLICT .well-known/oauth-protected-resource.ts",
+        "ROUTE_CONFLICT .well-known/oauth-protected-resource/[x].ts",
+        "ROUTE_CONFLICT .well-known/oauth-protected-resource/index.ts",
+        "ROUTE_CONFLICT .well-known/oauth-protected-resource/mcp.ts",
+      ].sort(),
+    )
+    assert.deepEqual(
+      routes.map((r) => r.path).sort(),
+      ["/.well-known/mext-info", "/.well-known/openid/[name]", "/[tenant]/mext", "/api/mext", "/mext"],
+    )
+    const message = (file: string): string => issues.find((i) => i.file === file)!.message
+    assert.match(message(".well-known/mext.ts"), /^route \/\.well-known\/mext conflicts with \/\.well-known\/mext \(the root metadata \(meta\), answered by mext before routes\/\)\. Rename or move the route$/)
+    assert.match(message(".well-known/oauth-protected-resource/mcp.ts"), /conflicts with \/\.well-known\/oauth-protected-resource\*/)
+    assert.match(message(".well-known/[name].ts"), /\[name\] also matches this reserved path\. Use literal file names under routes\/\.well-known\//)
   })
 
   test("/mcp 충돌 · well-known · 같은 경로 · 세그먼트 · export 없음 = 빌드 오류 (한 번에)", async () => {
@@ -154,6 +243,9 @@ describe("routes/ 스캔", () => {
       "routes/a/[x]/[x].ts": "export const GET = () => new Response('x')\n",
       "routes/empty.ts": "export const helper = 1\n",
       "routes/wrong.ts": "export const POST = 'nope'\n",
+      "routes/.well-known/oauth-protected-resource.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/mext.ts": "export const GET = () => new Response('x')\n",
+      "routes/.well-known/[name].ts": "export const GET = () => new Response('x')\n",
     })
     const error = await buildProject({ cwd: dir, outDir: join(dir, ".mext") }).then(
       () => assert.fail("build succeeded"),
@@ -168,6 +260,9 @@ describe("routes/ 스캔", () => {
       "INVALID_ROUTE wrong.ts",
       "INVALID_SEGMENT Bad.ts",
       "INVALID_SEGMENT a/[x]/[x].ts",
+      "ROUTE_CONFLICT .well-known/[name].ts",
+      "ROUTE_CONFLICT .well-known/mext.ts",
+      "ROUTE_CONFLICT .well-known/oauth-protected-resource.ts",
       "ROUTE_CONFLICT mcp.ts",
     ])
     assert.match(error.message, /ROUTE_CONFLICT mcp\.ts: route \/mcp conflicts with the MCP endpoint/)
@@ -276,6 +371,55 @@ describe("route 처리 (createMcpFetchHandler + loadRoutes)", () => {
     assert.equal((await exchange(handler, "/items")).status, 404)
     assert.equal((await exchange(handler, "/items/a/b")).status, 404)
     assert.equal((await exchange(handler, "/mcp")).status, 405)
+  })
+})
+
+describe("routes/.well-known (§12.4) 처리 순서 · Host · export", () => {
+  const files = {
+    "routes/.well-known/oauth-authorization-server.ts": `export const GET = () => Response.json({ issuer: "https://auth.example.com" })\n`,
+    "routes/.well-known/guarded.ts": `export const auth = true
+export const origin = true
+export const GET = (request, ctx) => Response.json({ id: ctx.principal.id })
+`,
+  }
+  let handler: McpFetchHandler
+  before(async () => {
+    const dir = writeProject("well-known-http", files)
+    handler = createMcpFetchHandler({
+      registry: createRegistry({ commands: [] }),
+      routes: await loadRoutes(join(dir, "routes")),
+      oauth: { authorizationServers: ["https://auth.example.com"] },
+      auth: async ({ authorization }) => {
+        if (authorization === "Bearer good") return { id: "user_1", kind: "token", scopes: [], actor: { kind: "human" } }
+        throw unauthenticated("invalid_token")
+      },
+      server: { allowedHosts: ["mext.test"], allowedOrigins: ["https://app.example.com"] },
+      meta: { access: "public", info: { name: "studio", builtAt: "2026-11-12T08:00:00Z", environment: "production" } },
+    })
+  })
+  after(() => handler.close())
+
+  test("GET /.well-known/<name> = route 응답. mext 소유 경로 (보호 자원 메타 · /.well-known/mext) 가 먼저, 그 외 well-known 은 404", async () => {
+    const as = await send(handler, "/.well-known/oauth-authorization-server")
+    assert.deepEqual([as.status, await as.json()], [200, { issuer: "https://auth.example.com" }])
+    assert.equal((await send(handler, "/.well-known/oauth-authorization-server", { method: "POST" })).status, 405)
+    const resource = await send(handler, "/.well-known/oauth-protected-resource/mcp")
+    assert.equal(resource.status, 200)
+    assert.deepEqual(((await resource.json()) as { authorization_servers: string[] }).authorization_servers, ["https://auth.example.com"])
+    const meta = await send(handler, "/.well-known/mext")
+    assert.equal(meta.status, 200)
+    assert.equal(((await meta.json()) as { name?: string }).name, "studio")
+    assert.equal((await send(handler, "/.well-known/nope")).status, 404)
+  })
+
+  test("Host 검사 = 다른 route 와 같다 (allowedHosts 밖 = 403), export auth · origin 적용", async () => {
+    const outside = await send(handler, "http://evil.test/.well-known/oauth-authorization-server")
+    assert.equal(outside.status, 403)
+    assert.equal(((await outside.json()) as { error: { reason: string } }).error.reason, "host")
+    assert.equal((await send(handler, "/.well-known/guarded")).status, 401)
+    assert.equal((await send(handler, "/.well-known/guarded", { headers: { Authorization: "Bearer good", Origin: "https://evil.example" } })).status, 403)
+    const ok = await send(handler, "/.well-known/guarded", { headers: { Authorization: "Bearer good" } })
+    assert.deepEqual([ok.status, await ok.json()], [200, { id: "user_1" }])
   })
 })
 
@@ -706,6 +850,8 @@ describe("mext build → handler.js · mext start (server.js)", () => {
   test("manifest.routes = 경로 · 파일 · 메서드 · 모듈 (경로 순, [name] → _name_)", () => {
     assert.deepEqual(manifest.routes, [
       { path: "/", file: "index.ts", methods: ["GET"], module: "routes/index.js", ...NONE },
+      { path: "/.well-known/oauth-authorization-server", file: ".well-known/oauth-authorization-server.ts", methods: ["GET"], module: "routes/.well-known/oauth-authorization-server.js", ...NONE },
+      { path: "/.well-known/openid/[name]", file: ".well-known/openid/[name].ts", methods: ["GET"], module: "routes/.well-known/openid/_name_.js", ...NONE },
       { path: "/boom", file: "boom.ts", methods: ["GET", "POST"], module: "routes/boom.js", ...NONE },
       { path: "/connect/github", file: "connect/github.ts", methods: ["GET", "POST"], module: "routes/connect/github.js", ...NONE },
       { path: "/items/[id]", file: "items/[id].ts", methods: ["GET", "DELETE"], module: "routes/items/_id_.js", ...NONE },

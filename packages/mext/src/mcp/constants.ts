@@ -1,5 +1,21 @@
 /** MCP 엔드포인트 경로 (POST 만) */
 export const MCP_PATH = "/mcp"
+/** 루트 메타 경로 (specs/http.md §9). meta 설정 여부와 무관하게 mext 가 예약한다 */
+export const META_PATH = "/.well-known/mext"
+/** RFC 9728 보호 자원 메타데이터 well-known 경로. 접두 전체 (/mcp 삽입형 포함) 를 예약한다 */
+export const PROTECTED_RESOURCE_PREFIX = "/.well-known/oauth-protected-resource"
+
+/**
+ * routes/ 가 쓸 수 없는 경로 (§12.4 충돌). mext 가 직접 응답하므로 route 가 있어도 닿지 않는다 → 빌드 오류 ROUTE_CONFLICT.
+ * 새 mext 소유 경로 (예: 인가 서버 메타데이터) = 여기에 한 줄 더한다.
+ * exact = 정확히 이 경로 · prefix = 이 경로로 시작하는 모든 경로. 동적 세그먼트 ([name]) 는 exact 와 세그먼트 단위로 비교한다
+ */
+export const RESERVED_ROUTE_PATHS: readonly { path: string; prefix: boolean; label: string }[] = [
+  { path: MCP_PATH, prefix: false, label: "the MCP endpoint" },
+  { path: PROTECTED_RESOURCE_PREFIX, prefix: true, label: "the protected resource metadata (oauth)" },
+  { path: `${PROTECTED_RESOURCE_PREFIX}${MCP_PATH}`, prefix: false, label: "the protected resource metadata (oauth)" },
+  { path: META_PATH, prefix: false, label: "the root metadata (meta)" },
+]
 export const DEFAULT_HOST = "127.0.0.1"
 export const DEFAULT_PORT = 3100
 /** 요청 본문 상한 기본값 (SDK 기본과 같음, 4 MiB). server.maxBodyBytes 로 바꾼다 */

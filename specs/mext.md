@@ -800,7 +800,7 @@ Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts
                적용 = /mcp · routes/ (export origin) · HTTP API (specs/http.md §4.3) 같은 판정
 Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 때 403 (DNS rebinding 방어: 같은 출처 GET 은 Origin 이 없어 Origin 검사를 지난다)
                미지정 = 검사 없음 (기본. 기존 배포의 실제 호스트 이름 요청이 그대로 통과)
-               범위 = 이 서버의 모든 HTTP 요청: /mcp · routes/ (export 무관) · /.well-known/oauth-protected-resource* · 없는 경로. 맨 먼저 판정
+               범위 = 이 서버의 모든 HTTP 요청: /mcp · routes/ (export 무관, routes/.well-known/ 의 /.well-known/* 포함) · /.well-known/oauth-protected-resource* · /.well-known/mext · 없는 경로. 맨 먼저 판정
                항목 = 호스트 이름 (api.example.com = 모든 포트) · 호스트:포트 (api.example.com:8443 = 그 포트만) ·
                       "loopback" (localhost · 127.0.0.1 · [::1], 포트 무관, allowedOrigins 와 같은 키워드) · "*" = 전체
                비교 = 대소문자 무시 · 끝 "." 무시. Host = Host 헤더 (없으면 요청 URL 의 host). 형식 오류 = 403
@@ -1860,6 +1860,10 @@ Routes = MCP 엔드포인트 밖 HTTP 경로. URL 모드의 연결 페이지 · 
 ```text
 routes/**/*.ts   파일 경로 = URL 경로. routes/connect/github.ts → /connect/github. index.ts = 폴더 경로
                  [name] 세그먼트 = 동적 (ctx.params.name). 그 외 = §3 의 private · 제외 · kebab-case
+.well-known      routes/ 루트 바로 아래 `.well-known` 폴더 (이름 정확히 이것) 하나만 `.` 접두 private 규칙에서 빠진다. 파일 경로 = URL 경로 그대로
+                 routes/.well-known/oauth-authorization-server.ts → /.well-known/oauth-authorization-server (인가 서버 메타데이터 · openid-configuration 등)
+                 그 안쪽 = 위와 같은 규칙 (kebab-case · [name] · index.ts · 제외 접미사 · `_` 접두 private). 하위 폴더의 `.` 접두 (routes/api/.well-known/) · 그 외 `.` 접두 = 계속 private
+                 kebab-case 밖 이름 (security.txt) = 지원하지 않는다. 처리 = 다른 route 와 같음 (Host · export auth · origin · maxBodyBytes · 설정 routes 기본값)
 export           GET · POST · PUT · PATCH · DELETE 함수 = (request: Request, ctx) => Response | Promise<Response>
                  export 없는 메서드 = 405. HEAD = GET 의 본문 제거
 ctx              params · app · signal · resourceUpdated(uri) · principal (export auth 가 있을 때만, 없으면 undefined)
@@ -1886,7 +1890,11 @@ export 검사      auth = true · false · "optional", origin = boolean, maxBody
                  위 인증 · Origin · 본문 상한의 "기본" = 이 설정이 없을 때
 표시             mext build: 출력 Route 표에 Auth · Origin · Body 열, manifest routes[] 에 적용 값 auth (true · "optional" · false) · origin (boolean) ·
                  maxBodyBytes (바이트 수 · false. true = server.maxBodyBytes 값). 참고용 (실행은 모듈 export + 설정으로 판정, manifestHash 무관)
-충돌             MCP 엔드포인트 경로 · /.well-known/oauth-protected-resource* · 같은 경로 = 빌드 오류
+충돌             mext 예약 경로 = 빌드 오류 ROUTE_CONFLICT (mext dev = 로드 오류). 메시지에 충돌 대상과 해결 안내
+                 예약: MCP 엔드포인트 /mcp · /.well-known/oauth-protected-resource* (/mcp 삽입형 포함. oauth 설정 여부와 무관) · /.well-known/mext (meta 설정 여부와 무관)
+                 동적 route (routes/.well-known/[name].ts) 가 예약 경로를 덮으면 같은 오류. 그 외 같은 경로 (index.ts · [이름만 다른 세그먼트]) = DUPLICATE_ROUTE
+                 요청 처리 순서 = mext 소유 경로 (보호 자원 메타 · /.well-known/mext) 먼저, 그다음 routes. 예약 목록 = 코드 한 곳 (mcp/constants.ts RESERVED_ROUTE_PATHS)
+호환성           routes/well-known/ (점 없음) = 기존 그대로 /well-known/… (일반 폴더). routes/.well-known/ 은 이제 route 가 된다 (이전에는 무시됐다)
 적용             HTTP (dev · start · server.js · handler.js). stdio · CLI 없음
 폴더 설정         routesDir. 기본 "routes"
 예외             = 500 + stderr. onCommandError 미보고
