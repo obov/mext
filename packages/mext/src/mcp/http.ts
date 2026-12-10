@@ -10,6 +10,7 @@ import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod, type RouteOptions } from "../route.ts"
+import { authorizationServerMetadataPath } from "../oauth-metadata.ts"
 import { DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, MCP_PATH, PROTECTED_RESOURCE_PREFIX } from "./constants.ts"
 import { allowedByFunction, hostAllowed, LOOPBACK_ENTRY, LOOPBACK_HOSTNAMES, type AllowedHosts, type AllowedOrigins } from "./host.ts"
 import type { Instrumentation } from "../instrumentation.ts"
@@ -167,6 +168,24 @@ export interface OAuthResourceOptions {
   scopesSupported?: string[]
   /** 토큰 대상 자원 ID (RFC 8707). 기본 = 요청 Host 기준 http://<host>/mcp (프록시 · TLS 뒤에서는 지정) */
   resource?: string
+  /**
+   * 앱 인가 서버의 RFC 8414 메타데이터 (정적 객체, snake_case). 있으면 mext 가 /.well-known/oauth-authorization-server[/issuer 경로] 로 그대로 응답한다.
+   * 없음 = 응답하지 않음 (routes/.well-known/ route 나 외부 인가 서버를 쓴다). 형식 검사 = 설정 로드 때 (oauth-metadata.ts)
+   */
+  authorizationServerMetadata?: OAuthAuthorizationServerMetadata
+}
+
+/** RFC 8414 §2 인가 서버 메타데이터. 필수 필드 외 RFC 8414 · 확장 필드는 그대로 통과 */
+export interface OAuthAuthorizationServerMetadata {
+  issuer: string
+  authorization_endpoint: string
+  token_endpoint: string
+  response_types_supported: string[]
+  /** S256 포함 필수 (MCP 클라이언트가 PKCE S256 을 요구) */
+  code_challenge_methods_supported: string[]
+  jwks_uri?: string
+  registration_endpoint?: string
+  [field: string]: unknown
 }
 
 /** RFC 9728 well-known 경로 */
@@ -251,6 +270,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
 
   const allowedHosts = options.server?.allowedHosts
+  const authServerMetadata = authorizationServerMetadataRoute(options.oauth, report)
   const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes, originOk, authContext)
   const meta = options.meta === undefined ? undefined : metaHandler(options, options.meta, report, authContext)
 
@@ -269,6 +289,12 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
       if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" })
       return jsonResponse(200, protectedResourceMetadata(oauth, url))
+    }
+    if (authServerMetadata && url.pathname === authServerMetadata.path) {
+      const head = request.method === "HEAD"
+      if (request.method !== "GET" && !head) return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" })
+      const body = JSON.stringify(authServerMetadata.document)
+      return new Response(head ? null : body, { status: 200, headers: { "Content-Type": "application/json" } })
     }
     if (meta) {
       const answered = await meta(request, url)
@@ -813,6 +839,28 @@ function bearerChallenge(error: MextError<"UNAUTHENTICATED">, resourceMetadata: 
 /** MCP 엔드포인트 경로를 삽입한 well-known 경로 (/.well-known/oauth-protected-resource/mcp) */
 function protectedResourceMetadataPath(): string {
   return `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_PATH}`
+}
+
+/** oauth.authorizationServerMetadata 의 응답 경로 · 본문 (없음 = undefined). resource origin 이 issuer origin 과 다르면 경고 1회 */
+function authorizationServerMetadataRoute(
+  oauth: OAuthResourceOptions | undefined,
+  report: (error: unknown) => void,
+): { path: string; document: OAuthAuthorizationServerMetadata } | undefined {
+  const document = oauth?.authorizationServerMetadata
+  if (!oauth || !document) return undefined
+  const path = authorizationServerMetadataPath(document.issuer)
+  if (oauth.resource !== undefined) {
+    const issuerOrigin = new URL(document.issuer).origin
+    const resourceOrigin = new URL(oauth.resource).origin
+    if (issuerOrigin !== resourceOrigin) {
+      report(
+        new Error(
+          `oauth.authorizationServerMetadata.issuer origin ${issuerOrigin} differs from oauth.resource origin ${resourceOrigin}. Clients look up the metadata at the issuer origin (${issuerOrigin}${path}), so make that origin reach this server (reverse proxy) or serve it there`,
+        ),
+      )
+    }
+  }
+  return { path, document }
 }
 
 function resourceOf(oauth: OAuthResourceOptions, url: URL): string {

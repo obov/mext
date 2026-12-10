@@ -5,12 +5,22 @@ export const META_PATH = "/.well-known/mext"
 /** RFC 9728 보호 자원 메타데이터 well-known 경로. 접두 전체 (/mcp 삽입형 포함) 를 예약한다 */
 export const PROTECTED_RESOURCE_PREFIX = "/.well-known/oauth-protected-resource"
 
+/** RFC 8414 인가 서버 메타데이터 well-known 경로. oauth.authorizationServerMetadata 가 있을 때만 mext 가 응답한다 (예약은 설정에 따라, oauth-metadata.ts) */
+export const OAUTH_AUTHORIZATION_SERVER_PREFIX = "/.well-known/oauth-authorization-server"
+
 /**
  * routes/ 가 쓸 수 없는 경로 (§12.4 충돌). mext 가 직접 응답하므로 route 가 있어도 닿지 않는다 → 빌드 오류 ROUTE_CONFLICT.
  * 새 mext 소유 경로 (예: 인가 서버 메타데이터) = 여기에 한 줄 더한다.
  * exact = 정확히 이 경로 · prefix = 이 경로로 시작하는 모든 경로. 동적 세그먼트 ([name]) 는 exact 와 세그먼트 단위로 비교한다
  */
-export const RESERVED_ROUTE_PATHS: readonly { path: string; prefix: boolean; label: string }[] = [
+export interface ReservedRoutePath {
+  path: string
+  prefix: boolean
+  label: string
+  /** 해결 안내 (기본 "Rename or move the route") */
+  hint?: string
+}
+export const RESERVED_ROUTE_PATHS: readonly ReservedRoutePath[] = [
   { path: MCP_PATH, prefix: false, label: "the MCP endpoint" },
   { path: PROTECTED_RESOURCE_PREFIX, prefix: true, label: "the protected resource metadata (oauth)" },
   { path: `${PROTECTED_RESOURCE_PREFIX}${MCP_PATH}`, prefix: false, label: "the protected resource metadata (oauth)" },

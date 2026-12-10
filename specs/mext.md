@@ -800,7 +800,7 @@ Origin         존재하고 허용 목록 밖이면 403. 목록 = mext.config.ts
                적용 = /mcp · routes/ (export origin) · HTTP API (specs/http.md §4.3) 같은 판정
 Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 때 403 (DNS rebinding 방어: 같은 출처 GET 은 Origin 이 없어 Origin 검사를 지난다)
                미지정 = 검사 없음 (기본. 기존 배포의 실제 호스트 이름 요청이 그대로 통과)
-               범위 = 이 서버의 모든 HTTP 요청: /mcp · routes/ (export 무관, routes/.well-known/ 의 /.well-known/* 포함) · /.well-known/oauth-protected-resource* · /.well-known/mext · 없는 경로. 맨 먼저 판정
+               범위 = 이 서버의 모든 HTTP 요청: /mcp · routes/ (export 무관, routes/.well-known/ 의 /.well-known/* 포함) · /.well-known/oauth-protected-resource* · /.well-known/oauth-authorization-server* (설정 있을 때) · /.well-known/mext · 없는 경로. 맨 먼저 판정
                항목 = 호스트 이름 (api.example.com = 모든 포트) · 호스트:포트 (api.example.com:8443 = 그 포트만) ·
                       "loopback" (localhost · 127.0.0.1 · [::1], 포트 무관, allowedOrigins 와 같은 키워드) · "*" = 전체
                비교 = 대소문자 무시 · 끝 "." 무시. Host = Host 헤더 (없으면 요청 URL 의 host). 형식 오류 = 403
@@ -817,6 +817,38 @@ Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 �
 노출           expose 로 숨긴 표면의 호출 = 없는 명령어 (§4 표면별 노출). 목록 표시에 의존하지 않는다
 확인           승인이 필요한 호출 (needsApproval · requiresConfirmation, §4 승인) 은 ask 방식 표면 = InputRequiredResult (elicitation) 응답 후
                재시도에서만 실행, client 방식 표면 = 요청 _meta 의 확인 표시 + human 행위자일 때만 실행
+```
+
+OAuth (HTTP 전용, 선택. mext.config.ts oauth)
+
+```text
+authorizationServers   인가 서버 issuer URL 배열 (1개 이상, 필수). 보호 자원 메타데이터 (RFC 9728) 의 authorization_servers
+scopesSupported        scopes_supported (선택)
+resource               토큰 대상 자원 ID (RFC 8707, 선택). 기본 = 요청 origin + /mcp (프록시 · TLS 뒤에서는 지정)
+응답                   GET /.well-known/oauth-protected-resource · /.well-known/oauth-protected-resource/mcp = 보호 자원 메타데이터. 401 WWW-Authenticate 의 resource_metadata 가 가리킨다
+authorizationServerMetadata
+                       앱 인가 서버 (같은 서버의 routes/oauth/* 등) 의 RFC 8414 §2 메타데이터. 정적 객체, snake_case 그대로. 없음 = 응답하지 않음 (지금 동작)
+                       필수: issuer · authorization_endpoint · token_endpoint · response_types_supported (비어 있지 않은 배열) · code_challenge_methods_supported (S256 포함)
+                       선택: jwks_uri · registration_endpoint. 그 외 RFC 8414 필드 · 확장 필드 = 검사 없이 그대로 응답
+                       검사 (설정 오류 TypeError, 메시지 = 키 경로 + 이유 + 고치는 법. mext dev · build · serve · start 설정 로드 때):
+                         issuer 없음 · 절대 URL 아님 · query/fragment 있음 · oauth.authorizationServers 에 없음 (끝 / 무시)
+                         authorization_endpoint · token_endpoint 없음 · 엔드포인트 · jwks_uri · registration_endpoint 가 절대 URL 아님
+                         response_types_supported 없음 · 빈 배열 · code_challenge_methods_supported 에 S256 없음 (없음 포함. MCP 클라이언트가 PKCE S256 을 요구)
+                         URL = https 필수. http 는 loopback 호스트 (localhost · 127.0.0.1 · [::1]) 만
+                       응답 경로 (RFC 8414 §3.1): /.well-known/oauth-authorization-server + issuer 경로 (끝 / 제외).
+                         issuer https://h · https://h/ = /.well-known/oauth-authorization-server, https://h/tenant = /.well-known/oauth-authorization-server/tenant
+                       GET = 설정 객체 JSON, HEAD = 본문 없음, 그 외 405 (Allow: GET, HEAD). 처리 순서 · Host (server.allowedHosts) = 보호 자원 메타와 같다 (§6 보안)
+                       경고 1회 (onerror): oauth.resource 가 있고 origin 이 issuer origin 과 다름. 클라이언트는 issuer origin 에서 메타데이터를 찾는다
+충돌                   설정이 있으면 응답 경로를 만드는 routes/.well-known/ route (동적 [name] 포함) = 빌드 오류 ROUTE_CONFLICT (§12.4). 설정 없음 = 예약하지 않는다
+```
+
+인가 서버 메타데이터 (/.well-known/oauth-authorization-server) 를 내는 방법. 하나만 쓴다
+
+```text
+선택지               쓸 때                                         쓰는 법
+외부 인가 서버        Auth0 · Keycloak 등 별도 서버                  authorizationServers 만. mext 는 응답하지 않는다 (인가 서버가 자기 메타데이터를 낸다)
+설정 (정적)          앱 인가 서버, 값이 고정                        oauth.authorizationServerMetadata. mext 가 검증 + 응답 (route 파일 없음)
+route (동적 · 자유)   값이 요청마다 다름 · 검증 없이 직접 제어          routes/.well-known/oauth-authorization-server.ts (§12.4). 설정과 함께 쓰면 ROUTE_CONFLICT
 ```
 
 stdio
@@ -1892,6 +1924,8 @@ export 검사      auth = true · false · "optional", origin = boolean, maxBody
                  maxBodyBytes (바이트 수 · false. true = server.maxBodyBytes 값). 참고용 (실행은 모듈 export + 설정으로 판정, manifestHash 무관)
 충돌             mext 예약 경로 = 빌드 오류 ROUTE_CONFLICT (mext dev = 로드 오류). 메시지에 충돌 대상과 해결 안내
                  예약: MCP 엔드포인트 /mcp · /.well-known/oauth-protected-resource* (/mcp 삽입형 포함. oauth 설정 여부와 무관) · /.well-known/mext (meta 설정 여부와 무관)
+                 + oauth.authorizationServerMetadata 가 있을 때만 그 응답 경로 (/.well-known/oauth-authorization-server + issuer 경로, §6 OAuth). 설정 없음 = route 가 그대로 응답
+                 설정 + 같은 경로 route = 오류 (메시지: 설정 또는 route 중 하나만). 검사 = mext build · dev · serve 의 route 로드 (start = 빌드 결과)
                  동적 route (routes/.well-known/[name].ts) 가 예약 경로를 덮으면 같은 오류. 그 외 같은 경로 (index.ts · [이름만 다른 세그먼트]) = DUPLICATE_ROUTE
                  요청 처리 순서 = mext 소유 경로 (보호 자원 메타 · /.well-known/mext) 먼저, 그다음 routes. 예약 목록 = 코드 한 곳 (mcp/constants.ts RESERVED_ROUTE_PATHS)
 호환성           routes/well-known/ (점 없음) = 기존 그대로 /well-known/… (일반 폴더). routes/.well-known/ 은 이제 route 가 된다 (이전에는 무시됐다)
