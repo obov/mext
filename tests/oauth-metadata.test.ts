@@ -1,3 +1,4 @@
+import { z } from "zod"
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { buildProject, createMcpFetchHandler, createMcpHttpHandler, createRegistry, unauthenticated, loadConfig, loadRoutes, MextBuildError, walkRoutes } from "@obov/mext"
+import { buildProject, createMcpFetchHandler, createMcpHttpHandler, createRegistry, defineCommand, type McpHttpOptions, unauthenticated, loadConfig, loadRoutes, MextBuildError, walkRoutes } from "@obov/mext"
 import { authorizationServerMetadataPath, configReservedPaths } from "../packages/mext/src/oauth-metadata.ts"
 
 // oauth.authorizationServerMetadata (specs/mext.md §6 oauth): 검증 · 응답 경로 · route 충돌
@@ -302,19 +303,98 @@ describe("server.publicUrl · OAuth resource 결정", () => {
     const onerror = (e: Error) => void warnings.push(e.message)
     const withMeta = { ...oauth, authorizationServerMetadata: META }
     const get = (h: Fetcher) => h.fetch(new Request("http://mext.test/.well-known/oauth-authorization-server"))
-    const viaPublic = createMcpFetchHandler({ registry, onerror, oauth: withMeta, server: { publicUrl: "https://api.example.com" } })
-    await get(viaPublic)
-    assert.equal(warnings.length, 1)
-    assert.match(warnings[0]!, /issuer origin https:\/\/auth\.example\.com differs from server\.publicUrl origin https:\/\/api\.example\.com/)
-    warnings.length = 0
-    // resource 가 있으면 resource 가 비교 대상 (publicUrl 이 issuer 와 같아도 resource 와 다르면 경고)
-    const viaResource = createMcpFetchHandler({ registry, onerror, oauth: { ...withMeta, resource: `${ISSUER}/mcp` }, server: { publicUrl: ISSUER } })
-    await get(viaResource)
-    assert.deepEqual(warnings.filter((w) => /differs from oauth\.resource/.test(w)), [])
+    const issuerWarnings = (source: string) => warnings.filter((w) => new RegExp(`issuer origin ${ISSUER.replace(/[.]/g, "\\.")} differs from ${source.replace(/[.]/g, "\\.")} origin`).test(w))
+    const run = async (opts: Partial<McpHttpOptions>) => {
+      warnings.length = 0
+      const h = createMcpFetchHandler({ registry, onerror, oauth: withMeta, ...opts })
+      await get(h)
+      await h.close()
+    }
+    // resource 없음 + publicUrl ≠ issuer = server.publicUrl 기준 1회
+    await run({ server: { publicUrl: PUBLIC } })
+    assert.equal(issuerWarnings("server.publicUrl").length, 1)
+    assert.equal(issuerWarnings("oauth.resource").length, 0)
+    // resource ≠ issuer, publicUrl = issuer origin = oauth.resource 기준 1회, publicUrl 기준 0회
+    await run({ oauth: { ...withMeta, resource: "https://app.example.com/mcp" }, server: { publicUrl: ISSUER } })
+    assert.equal(issuerWarnings("oauth.resource").length, 1)
+    assert.equal(issuerWarnings("server.publicUrl").length, 0)
+    // resource = issuer origin, publicUrl ≠ issuer = issuer 경고 없음 (resource 가 비교 대상)
+    await run({ oauth: { ...withMeta, resource: `${ISSUER}/mcp` }, server: { publicUrl: PUBLIC } })
+    assert.equal(issuerWarnings("oauth.resource").length + issuerWarnings("server.publicUrl").length, 0)
     // 둘 다 없음 = 비교 없음 (요청 URL 은 보지 않는다)
-    const none = createMcpFetchHandler({ registry, onerror, oauth: withMeta })
-    await get(none)
+    await run({})
+    assert.deepEqual(warnings, [])
+  })
+
+  test("잘못된 oauth.resource + publicUrl = 처리기 생성은 던지지 않고 경고 비교만 건너뜀 (요청 시점 처리는 기존대로)", async () => {
+    const warnings: string[] = []
+    const h = createMcpFetchHandler({ registry, onerror: (e) => void warnings.push(e.message), oauth: { ...oauth, resource: "not a url" }, server: { publicUrl: PUBLIC } })
     assert.equal(warnings.length, 0)
-    for (const h of [viaPublic, viaResource, none]) await h.close()
+    await h.close()
+    const withMeta = createMcpFetchHandler({ registry, onerror: (e) => void warnings.push(e.message), oauth: { ...oauth, authorizationServerMetadata: META, resource: "not a url" }, server: { publicUrl: PUBLIC } })
+    assert.equal(warnings.length, 0)
+    await withMeta.close()
+  })
+
+  test("401 resource_metadata: oauth.resource (path 포함) + publicUrl 은 resource 우선, resource 없음 = publicUrl. routes · HTTP API · meta · /mcp 모두 반영", async () => {
+    const pingRegistry = createRegistry({ commands: [{ id: "ping", command: defineCommand({ description: "Ping", input: z.object({}), readOnly: true, execute: () => ({ pong: true }) }) }] })
+    const make = (resource: string | undefined) =>
+      createMcpFetchHandler({
+        registry: pingRegistry,
+        oauth: { ...oauth, ...(resource ? { resource } : {}) },
+        auth: () => {
+          throw unauthenticated("missing_token")
+        },
+        server: { publicUrl: PUBLIC },
+        api: { versions: { v1: { status: "current" } } },
+        meta: { access: "auth", info: { name: "t", builtAt: "2026-01-01T00:00:00Z", environment: "test" } },
+        routes: [{ path: "/guarded", methods: ["GET"], load: async () => ({ auth: true, GET: () => new Response("ok") }) }],
+      })
+    const paths = ["/mcp", "/guarded", "/v1/actions/ping", "/.well-known/mext"]
+    const header = async (h: Fetcher, path: string) => {
+      const res = await h.fetch(new Request(`http://internal.test:3100${path}`, { method: path === "/mcp" || path.startsWith("/v1/") ? "POST" : "GET", headers: { "mext-request": "1", "Content-Type": "application/json", Accept: "application/json, text/event-stream", Host: "evil.example", "X-Forwarded-Host": "evil.example" }, ...(path === "/mcp" || path.startsWith("/v1/") ? { body: "{}" } : {}) }))
+      assert.equal(res.status, 401, `${path} ${await res.clone().text()}`)
+      await res.body?.cancel()
+      return res.headers.get("www-authenticate") ?? ""
+    }
+    const withPath = make("https://other.example.com/api/mcp")
+    const plain = make(undefined)
+    for (const path of paths) {
+      assert.match(await header(withPath, path), /resource_metadata="https:\/\/other\.example\.com\/\.well-known\/oauth-protected-resource\/api\/mcp"/, path)
+      assert.match(await header(plain, path), /resource_metadata="https:\/\/api\.example\.com\/\.well-known\/oauth-protected-resource\/mcp"/, path)
+    }
+    await withPath.close()
+    await plain.close()
+  })
+
+  test("Node 어댑터 401 WWW-Authenticate = fetch 처리기와 같다", async () => {
+    const options = {
+      registry,
+      oauth,
+      auth: () => {
+        throw unauthenticated("missing_token")
+      },
+      server: { publicUrl: PUBLIC },
+    }
+    const fetchHandler = createMcpFetchHandler(options)
+    const listener = createMcpHttpHandler(options)
+    const server = createServer(listener)
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    try {
+      const port = (server.address() as AddressInfo).port
+      const init = { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "X-Forwarded-Proto": "http" }, body: "{}" }
+      const viaNode = await fetch(`http://127.0.0.1:${port}/mcp`, init)
+      const viaFetch = await fetchHandler.fetch(new Request("http://x.test/mcp", init))
+      assert.equal(viaNode.status, 401)
+      assert.equal(viaFetch.status, 401)
+      assert.equal(viaNode.headers.get("www-authenticate"), viaFetch.headers.get("www-authenticate"))
+      assert.match(viaNode.headers.get("www-authenticate") ?? "", new RegExp(`resource_metadata="${PUBLIC}/\\.well-known/oauth-protected-resource/mcp"`))
+      await viaNode.body?.cancel()
+      await viaFetch.body?.cancel()
+    } finally {
+      await listener.close()
+      await fetchHandler.close()
+      await new Promise((resolve) => server.close(resolve))
+    }
   })
 })

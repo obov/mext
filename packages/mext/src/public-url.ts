@@ -4,8 +4,9 @@
  * ctx.publicUrl 접근자 등 후속 기능도 같은 함수를 쓴다
  */
 
+import { LOOPBACK_HOSTS } from "./oauth-metadata.ts"
+
 const KEY = "server.publicUrl"
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
 
 /** MCP 엔드포인트 경로 (resource 기본값의 path) */
 const MCP_RESOURCE_PATH = "/mcp"

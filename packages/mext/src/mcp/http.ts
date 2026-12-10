@@ -855,17 +855,30 @@ function protectedResourceMetadataPath(): string {
   return `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_PATH}`
 }
 
-/** 경고 비교 대상 = 설정값만 (oauth.resource ?? server.publicUrl). 둘 다 없으면 비교 없음 */
+/** origin 파싱. 실패 = undefined (경고 비교만 건너뛴다. oauth.resource 의 형식 오류는 요청 시점에 기존대로 처리) */
+function originOf(value: string): string | undefined {
+  try {
+    return new URL(value).origin
+  } catch {
+    return undefined
+  }
+}
+
+/** 경고 비교 대상 = 설정값만 (oauth.resource ?? server.publicUrl). 둘 다 없음 · oauth.resource 파싱 실패 = 비교 없음 */
 function configuredResource(oauth: OAuthResourceOptions, publicUrl: string | undefined): { source: string; origin: string } | undefined {
-  if (oauth.resource !== undefined) return { source: "oauth.resource", origin: new URL(oauth.resource).origin }
+  if (oauth.resource !== undefined) {
+    const origin = originOf(oauth.resource)
+    return origin === undefined ? undefined : { source: "oauth.resource", origin }
+  }
   if (publicUrl !== undefined) return { source: "server.publicUrl", origin: new URL(publicUrl).origin }
   return undefined
 }
 
-/** oauth.resource origin 이 server.publicUrl origin 과 다르면 경고 1회 (오류 아님) */
+/** oauth.resource origin 이 server.publicUrl origin 과 다르면 경고 1회 (오류 아님). oauth.resource 파싱 실패 = 건너뜀 */
 function warnResourceOrigin(oauth: OAuthResourceOptions | undefined, publicUrl: string | undefined, report: (error: unknown) => void): void {
   if (!oauth || oauth.resource === undefined || publicUrl === undefined) return
-  const resourceOrigin = new URL(oauth.resource).origin
+  const resourceOrigin = originOf(oauth.resource)
+  if (resourceOrigin === undefined) return
   const publicOrigin = new URL(publicUrl).origin
   if (resourceOrigin !== publicOrigin) {
     report(

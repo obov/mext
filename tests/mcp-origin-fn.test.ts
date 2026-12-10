@@ -186,3 +186,42 @@ test("mext.config.ts 형식: allowedOrigins · allowedHosts = 문자열 배열 �
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+describe("server.publicUrl 은 함수형 allowedOrigins · allowedHosts 판정에 영향 없음", () => {
+  const forged = { "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "https", Forwarded: "host=evil.example;proto=https" }
+
+  test("함수에 넘어가는 값 · 결과가 publicUrl 유무와 같고 위조 헤더에도 불변", async () => {
+    const outcomes: unknown[] = []
+    for (const publicUrl of [undefined, "https://api.example.com", "https://evil.example"]) {
+      const origins: string[] = []
+      const hosts: string[] = []
+      const results: number[] = []
+      const h = createMcpFetchHandler({
+        registry,
+        routes,
+        server: {
+          ...(publicUrl ? { publicUrl } : {}),
+          allowedOrigins: (o) => (origins.push(o), o === "https://app.example.com"),
+          allowedHosts: (host) => (hosts.push(host), host === "127.0.0.1:3100"),
+        },
+      })
+      try {
+        for (const extra of [{}, forged]) {
+          results.push((await h.fetch(mcp({ origin: "https://app.example.com", ...extra }))).status)
+          results.push((await h.fetch(mcp({ origin: "https://api.example.com", ...extra }))).status)
+          results.push((await h.fetch(new Request(`${BASE}/open`, { headers: extra }))).status)
+          results.push((await h.fetch(new Request("http://evil.example/open", { headers: { ...extra, host: "evil.example" } }))).status)
+        }
+      } finally {
+        await h.close()
+      }
+      outcomes.push({ origins, hosts, results })
+    }
+    assert.deepEqual(outcomes[1], outcomes[0])
+    assert.deepEqual(outcomes[2], outcomes[0])
+    const { origins, hosts, results } = outcomes[0] as { origins: string[]; hosts: string[]; results: number[] }
+    assert.ok(origins.every((o) => o.startsWith("https://")) && !origins.includes("https://evil.example"))
+    assert.ok(hosts.every((x) => x === "127.0.0.1:3100" || x === "evil.example"))
+    assert.ok(results.includes(200) && results.includes(403))
+  })
+})

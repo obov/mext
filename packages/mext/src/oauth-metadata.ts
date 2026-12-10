@@ -9,7 +9,8 @@ import { OAUTH_AUTHORIZATION_SERVER_PREFIX } from "./mcp/constants.ts"
 
 const KEY = "oauth.authorizationServerMetadata"
 const URL_FIELDS = ["authorization_endpoint", "token_endpoint", "jwks_uri", "registration_endpoint"] as const
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
+/** http 를 허용하는 loopback 호스트 (oauth · server.publicUrl 공통 규칙, 한 곳 정의) */
+export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"])
 
 /** 절대 URL 이면 undefined, 아니면 이유. https 필수, http = loopback 호스트만 */
 function urlProblem(value: unknown): string | undefined {

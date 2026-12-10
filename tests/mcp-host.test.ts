@@ -36,9 +36,9 @@ const LIST = JSON.stringify({
 })
 
 /** node:http 로 Host 헤더를 직접 지정한 요청 (fetch 는 Host 를 바꿀 수 없다) */
-function send(server: McpHttpServer, path: string, host: string, method = "GET", body?: string): Promise<{ status: number; body: string }> {
+function send(server: McpHttpServer, path: string, host: string, method = "GET", body?: string, extra: Record<string, string> = {}): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const headers: Record<string, string> = { Host: host }
+    const headers: Record<string, string> = { Host: host, ...extra }
     if (body !== undefined) {
       headers["Content-Type"] = "application/json"
       headers.Accept = "application/json, text/event-stream"
@@ -162,12 +162,16 @@ describe("server.allowedHosts", () => {
 })
 
 describe("server.publicUrl 은 Host · Origin 판정에 쓰지 않는다", () => {
-  test("publicUrl 유무와 무관하게 allowedHosts 판정 동일, 위조 X-Forwarded-Host 주입에도 불변", async () => {
+  test("publicUrl 유무와 무관하게 allowedHosts 판정 동일, 위조 X-Forwarded-Host · Proto · Forwarded 주입에도 불변", async () => {
+    const forgedAsAllowed = { "X-Forwarded-Host": "api.example.com", "X-Forwarded-Proto": "https", Forwarded: "host=api.example.com;proto=https" }
+    const forgedAsEvil = { "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "http", Forwarded: "host=evil.example;proto=http" }
     for (const publicUrl of [undefined, "https://evil.example", "https://api.example.com"]) {
       await withServer({ allowedHosts: ["api.example.com"], ...(publicUrl ? { publicUrl } : {}) }, async (s) => {
         assert.equal((await send(s, "/mcp", "api.example.com", "POST", LIST)).status, 200)
+        assert.equal((await send(s, "/mcp", "api.example.com", "POST", LIST, forgedAsEvil)).status, 200)
         assert.equal((await send(s, "/mcp", "evil.example", "POST", LIST)).status, 403)
-        assert.equal((await send(s, "/hooks/open", "evil.example")).status, 403)
+        assert.equal((await send(s, "/mcp", "evil.example", "POST", LIST, forgedAsAllowed)).status, 403)
+        assert.equal((await send(s, "/hooks/open", "evil.example", "GET", undefined, forgedAsAllowed)).status, 403)
       })
     }
   })
