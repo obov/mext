@@ -9,6 +9,12 @@
 ### 추가
 
 ```text
+routes/.well-known/  routes/ 루트 바로 아래 .well-known 폴더 = /.well-known/* route (인가 서버 메타데이터 · openid-configuration 등을 같은 서버에서). 다른 `.` 접두 폴더 · 하위 .well-known = 그대로 무시.
+             mext 예약 경로 (/mcp · /.well-known/oauth-protected-resource* · /.well-known/mext) 와 겹치는 route (동적 [name] 포함) = 빌드 오류 ROUTE_CONFLICT (+ 해결 안내).
+             기존 routes/well-known/ (점 없음) = 그대로. 사양: specs/mext.md §12.4
+```
+
+```text
 mext build --target registry   .mext/targets/registry/server.json = 공식 MCP Registry 등록 형식 (스키마 2025-12-11), plugin 메타데이터만으로 (새 입력 없음).
              이름 = io.github.<owner>/<plugin.name> (plugin.repository 가 GitHub) 또는 <거꾸로 homepage 도메인>/<plugin.name>. remotes = plugin.mcp.url
              필수 메타데이터 (namespace 근거 · description 100자 이하 · version · mcp.url) 가 없으면 INVALID_PLUGIN. --target all 에는 들지 않는다

@@ -10,7 +10,7 @@ import { exposedRegistry } from "../expose.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { RegisteredCommand, Registry } from "../registry.ts"
 import { createRouteDispatcher, onceApp, type RouteEntry, type RouteGuard, type RouteMethod, type RouteOptions } from "../route.ts"
-import { DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, MCP_PATH } from "./constants.ts"
+import { DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, MCP_PATH, PROTECTED_RESOURCE_PREFIX } from "./constants.ts"
 import { allowedByFunction, hostAllowed, LOOPBACK_ENTRY, LOOPBACK_HOSTNAMES, type AllowedHosts, type AllowedOrigins } from "./host.ts"
 import type { Instrumentation } from "../instrumentation.ts"
 import type { ToolExposure } from "./dispatch.ts"
@@ -170,7 +170,7 @@ export interface OAuthResourceOptions {
 }
 
 /** RFC 9728 well-known 경로 */
-export const PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
+export const PROTECTED_RESOURCE_METADATA_PATH = PROTECTED_RESOURCE_PREFIX
 
 export type McpHttpListener = ((req: IncomingMessage, res: ServerResponse) => void) & {
   /** subscriptions/listen 스트림을 완료 result 후 닫고 → 진행 중인 요청 abort · SDK handler 정리 */

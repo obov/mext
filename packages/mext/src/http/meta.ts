@@ -2,6 +2,7 @@ import { surfaceOf } from "../caller.ts"
 import { isMextError, unauthenticated, type MextError } from "../errors.ts"
 import { exposedRegistry } from "../expose.ts"
 import type { McpAuthContext, McpAuthRequest } from "../mcp/http.ts"
+import { META_PATH } from "../mcp/constants.ts"
 import { registryManifestHash } from "../mcp/server.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
 import type { Registry } from "../registry.ts"
@@ -15,7 +16,7 @@ import { manifestApi, type ResolvedApi } from "./config.ts"
 
 const NO_APP: McpAuthContext = { app: async () => undefined }
 
-export const META_PATH = "/.well-known/mext"
+export { META_PATH }
 export const HEALTH_PATH = "/health"
 
 /** 서버 · 배포 식별 값 (요청과 무관) */

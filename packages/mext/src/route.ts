@@ -6,7 +6,7 @@ import type { MextApp } from "./command.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import { assertResourceUri } from "./invoke.ts"
-import { MAX_BODY_BYTES, MCP_PATH } from "./mcp/constants.ts"
+import { MAX_BODY_BYTES, MCP_PATH, RESERVED_ROUTE_PATHS } from "./mcp/constants.ts"
 import type { Principal } from "./principal.ts"
 
 /**
@@ -142,16 +142,16 @@ export interface RouteEntry {
   load: () => Promise<RouteModule>
 }
 
-/** RFC 9728 well-known 경로 (mcp/http.ts PROTECTED_RESOURCE_METADATA_PATH 와 같음) */
-const PROTECTED_RESOURCE_PREFIX = "/.well-known/oauth-protected-resource"
+/** routes/ 루트 바로 아래의 이 폴더 하나만 `.` 접두 private 규칙에서 빠진다 (/.well-known/*) */
+const WELL_KNOWN_DIR = ".well-known"
 const EXCLUDED_SUFFIXES = [".test.ts", ".spec.ts", ".d.ts"]
 /** [name]: ctx.params 의 키 = JS 식별자 */
 const DYNAMIC_SEGMENT = /^\[([A-Za-z_][A-Za-z0-9_]*)\]$/
 
 /**
  * routes/ 파일 트리 해석 (import 없음). 폴더 없음 = route 없음.
- * index.ts = 폴더 경로 · [name] = 동적 · `_` `.` 접두 = private · *.test.ts *.spec.ts *.d.ts 제외 · 그 외 kebab-case.
- * 충돌 (MCP 엔드포인트 · /.well-known/oauth-protected-resource* · 같은 경로) = issue
+ * index.ts = 폴더 경로 · [name] = 동적 · `_` `.` 접두 = private (예외: routes/.well-known/ 루트 폴더 = /.well-known/*) · *.test.ts *.spec.ts *.d.ts 제외 · 그 외 kebab-case.
+ * 충돌 (mext 예약 경로 RESERVED_ROUTE_PATHS · 같은 경로) = issue
  */
 export function walkRoutes(dir: string): { routes: ScannedRoute[]; issues: BuildIssue[] } {
   const root = resolve(dir)
@@ -163,10 +163,11 @@ export function walkRoutes(dir: string): { routes: ScannedRoute[]; issues: Build
     const entries = readdirSync(abs, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))
     for (const entry of entries) {
       const name = entry.name
-      if (name.startsWith("_") || name.startsWith(".")) continue
+      if (name.startsWith("_")) continue
+      if (name.startsWith(".") && !(segments.length === 0 && name === WELL_KNOWN_DIR && isDirEntry(abs, entry))) continue
       const rel = [...segments, name].join("/")
       if (isDirEntry(abs, entry)) {
-        if (!isRouteSegment(name)) {
+        if (name !== WELL_KNOWN_DIR && !isRouteSegment(name)) {
           issues.push({ code: "INVALID_SEGMENT", message: `directory "${name}" is not kebab-case or [name]`, file: rel })
           continue
         }
@@ -197,12 +198,9 @@ export function walkRoutes(dir: string): { routes: ScannedRoute[]; issues: Build
   const seen = new Map<string, ScannedRoute>()
   for (const route of routes) {
     const where = { file: route.file, id: route.path }
-    if (route.path === MCP_PATH) {
-      issues.push({ code: "ROUTE_CONFLICT", message: `route ${route.path} conflicts with the MCP endpoint`, ...where })
-      continue
-    }
-    if (route.path.startsWith(PROTECTED_RESOURCE_PREFIX)) {
-      issues.push({ code: "ROUTE_CONFLICT", message: `route ${route.path} conflicts with ${PROTECTED_RESOURCE_PREFIX}*`, ...where })
+    const reserved = reservedConflict(route.path)
+    if (reserved !== undefined) {
+      issues.push({ code: "ROUTE_CONFLICT", message: reserved, ...where })
       continue
     }
     // 동적 세그먼트 이름만 다른 경로 (/items/[id] · /items/[slug]) = 같은 경로
@@ -216,6 +214,32 @@ export function walkRoutes(dir: string): { routes: ScannedRoute[]; issues: Build
     accepted.push(route)
   }
   return { routes: accepted, issues }
+}
+
+/**
+ * route 경로 (패턴) 가 mext 예약 경로 (RESERVED_ROUTE_PATHS) 와 겹치면 오류 문장, 아니면 undefined.
+ * 정확 일치 · 접두 일치 + 동적 세그먼트: [name] 은 그 자리의 어떤 값과도 겹친다 (첫 세그먼트 = 리터럴이어야 한다.
+ * /.well-known/[name] = 겹침, routes/[tenant]/mext.ts = 겹침 아님). /mcp 는 정확히 /mcp 만
+ */
+function reservedConflict(path: string): string | undefined {
+  const parts = path.split("/").slice(1)
+  const isDynamic = (segment: string | undefined): boolean => segment !== undefined && DYNAMIC_SEGMENT.test(segment)
+  for (const reserved of RESERVED_ROUTE_PATHS) {
+    const target = reserved.path.split("/").slice(1)
+    const same = (i: number): boolean => parts[i] === target[i] || (i > 0 && isDynamic(parts[i]))
+    const hit =
+      path === reserved.path ||
+      (reserved.prefix && path.startsWith(reserved.path)) ||
+      (target.length > 1 && parts[0] === target[0] && (reserved.prefix ? parts.length >= target.length : parts.length === target.length) && target.every((_, i) => same(i)))
+    if (!hit) continue
+    if (reserved.path === MCP_PATH) return `route ${path} conflicts with the MCP endpoint`
+    const shown = reserved.prefix ? `${reserved.path}*` : reserved.path
+    const advice = parts.some((p) => isDynamic(p))
+      ? "[name] also matches this reserved path. Use literal file names under routes/.well-known/ instead"
+      : "Rename or move the route"
+    return `route ${path} conflicts with ${shown} (${reserved.label}, answered by mext before routes/). ${advice}`
+  }
+  return undefined
 }
 
 /** walkRoutes + 모듈 import · export 검사의 수집형 (mext build 일괄 검증용). 던지지 않는다 */
@@ -322,7 +346,7 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
   }
 
   const match = (pathname: string): { route: RouteEntry; params: Record<string, string> } | undefined => {
-    if (pathname === MCP_PATH || pathname.startsWith(PROTECTED_RESOURCE_PREFIX)) return undefined
+    if (RESERVED_ROUTE_PATHS.some((r) => (r.prefix ? pathname.startsWith(r.path) : pathname === r.path))) return undefined
     const trimmed = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname
     const parts = trimmed === "/" ? [] : trimmed.slice(1).split("/")
     candidates: for (const { route, segments } of compiled) {
