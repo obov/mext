@@ -160,3 +160,28 @@ describe("server.allowedHosts", () => {
     }
   })
 })
+
+describe("server.publicUrl 은 Host · Origin 판정에 쓰지 않는다", () => {
+  test("publicUrl 유무와 무관하게 allowedHosts 판정 동일, 위조 X-Forwarded-Host 주입에도 불변", async () => {
+    for (const publicUrl of [undefined, "https://evil.example", "https://api.example.com"]) {
+      await withServer({ allowedHosts: ["api.example.com"], ...(publicUrl ? { publicUrl } : {}) }, async (s) => {
+        assert.equal((await send(s, "/mcp", "api.example.com", "POST", LIST)).status, 200)
+        assert.equal((await send(s, "/mcp", "evil.example", "POST", LIST)).status, 403)
+        assert.equal((await send(s, "/hooks/open", "evil.example")).status, 403)
+      })
+    }
+  })
+
+  test("allowedHosts 미지정 = publicUrl 이 있어도 검사 없음 (Host 자동 파생 없음)", async () => {
+    await withServer({ publicUrl: "https://api.example.com" }, async (s) => {
+      assert.equal((await send(s, "/mcp", "evil.example", "POST", LIST)).status, 200)
+    })
+  })
+
+  test("allowedOrigins 판정도 publicUrl 과 무관 (publicUrl origin 이 목록 밖이면 거부)", async () => {
+    const h = createMcpFetchHandler({ registry, server: { publicUrl: "https://api.example.com" } })
+    const res = await h.fetch(new Request("http://x.test/mcp", { method: "POST", headers: { Origin: "https://api.example.com", "Content-Type": "application/json" }, body: "{}" }))
+    assert.equal(res.status, 403)
+    await h.close()
+  })
+})

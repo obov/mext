@@ -3,7 +3,9 @@ import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { buildProject, createMcpFetchHandler, createRegistry, loadConfig, loadRoutes, MextBuildError, walkRoutes } from "@obov/mext"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
+import { buildProject, createMcpFetchHandler, createMcpHttpHandler, createRegistry, unauthenticated, loadConfig, loadRoutes, MextBuildError, walkRoutes } from "@obov/mext"
 import { authorizationServerMetadataPath, configReservedPaths } from "../packages/mext/src/oauth-metadata.ts"
 
 // oauth.authorizationServerMetadata (specs/mext.md §6 oauth): 검증 · 응답 경로 · route 충돌
@@ -201,5 +203,118 @@ export default defineCommand({ description: "Ping", input: z.object({}), readOnl
     const res = await handler.fetch(new Request("http://mext.test/.well-known/oauth-authorization-server"))
     assert.deepEqual(await res.json(), { from: "route" })
     await handler.close()
+  })
+})
+
+describe("server.publicUrl · OAuth resource 결정", () => {
+  const registry = createRegistry({ commands: [] })
+  const oauth = { authorizationServers: [ISSUER] }
+  const PUBLIC = "https://api.example.com"
+  type Fetcher = { fetch(r: Request): Promise<Response> }
+  const prm = async (h: Fetcher, url: string, headers: Record<string, string> = {}) => (await (await h.fetch(new Request(url, { headers }))).json()) as { resource: string }
+  const challenge = async (h: Fetcher, url: string, headers: Record<string, string> = {}) => {
+    const res = await h.fetch(new Request(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers }, body: "{}" }))
+    return res.headers.get("www-authenticate")
+  }
+
+  test("우선순위: oauth.resource > publicUrl + /mcp > 요청 URL origin + /mcp", async () => {
+    const wk = "/.well-known/oauth-protected-resource/mcp"
+    const none = createMcpFetchHandler({ registry, oauth })
+    assert.equal((await prm(none, `http://internal.test:3100${wk}`)).resource, "http://internal.test:3100/mcp")
+    const pub = createMcpFetchHandler({ registry, oauth, server: { publicUrl: `${PUBLIC}/` } })
+    assert.equal((await prm(pub, `http://internal.test:3100${wk}`)).resource, `${PUBLIC}/mcp`)
+    const both = createMcpFetchHandler({ registry, oauth: { ...oauth, resource: "https://other.example.com/api/mcp" }, server: { publicUrl: PUBLIC } })
+    assert.equal((await prm(both, `http://internal.test${wk}`)).resource, "https://other.example.com/api/mcp")
+    for (const h of [none, pub, both]) await h.close()
+  })
+
+  test("publicUrl 설정 시 임의 Host · 위조 X-Forwarded-* · Forwarded 에도 PRM resource · resource_metadata 불변", async () => {
+    const h = createMcpFetchHandler({
+      registry,
+      oauth,
+      auth: () => {
+        throw unauthenticated("missing_token")
+      },
+      server: { publicUrl: PUBLIC },
+    })
+    const forged = { Host: "evil.example", "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "http", "X-Forwarded-Port": "81", Forwarded: "host=evil.example;proto=http" }
+    for (const [url, headers] of [
+      ["http://internal.test:3100", {}],
+      ["http://evil.example", forged],
+      ["http://[::1]:9", forged],
+    ] as const) {
+      assert.equal((await prm(h, `${url}/.well-known/oauth-protected-resource/mcp`, headers)).resource, `${PUBLIC}/mcp`)
+      assert.match((await challenge(h, `${url}/mcp`, headers)) ?? "", new RegExp(`resource_metadata="${PUBLIC}/\\.well-known/oauth-protected-resource/mcp"`))
+    }
+    await h.close()
+  })
+
+  test("Next 형 요청 (request.url host ≠ Host 헤더 · XFP 위조) 도 publicUrl 설정 시 같은 출력, 미설정 = 요청 URL 그대로", async () => {
+    const wk = "/.well-known/oauth-protected-resource"
+    const pub = createMcpFetchHandler({ registry, oauth, server: { publicUrl: PUBLIC } })
+    const plain = createMcpFetchHandler({ registry, oauth })
+    const req = (h: Fetcher) => prm(h, `http://localhost:3000${wk}`, { Host: "api.example.com", "X-Forwarded-Proto": "https" })
+    assert.equal((await req(pub)).resource, `${PUBLIC}/mcp`)
+    assert.equal((await req(plain)).resource, "http://localhost:3000/mcp")
+    await pub.close()
+    await plain.close()
+  })
+
+  test("Node 어댑터 ↔ fetch 처리기 출력 동일 (같은 설정 · 요청)", async () => {
+    const options = { registry, oauth, server: { publicUrl: PUBLIC } }
+    const fetchHandler = createMcpFetchHandler(options)
+    const listener = createMcpHttpHandler(options)
+    const server = createServer(listener)
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    try {
+      const port = (server.address() as AddressInfo).port
+      const viaNode = await (await fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource/mcp`, { headers: { "X-Forwarded-Proto": "http" } })).json()
+      const viaFetch = await (await fetchHandler.fetch(new Request("http://x.test/.well-known/oauth-protected-resource/mcp"))).json()
+      assert.deepEqual(viaNode, viaFetch)
+      assert.equal((viaNode as { resource: string }).resource, `${PUBLIC}/mcp`)
+    } finally {
+      await listener.close()
+      await fetchHandler.close()
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+
+  test("publicUrl 형식 위반 = 처리기 생성 때 TypeError", () => {
+    assert.throws(() => createMcpFetchHandler({ registry, server: { publicUrl: "http://api.example.com" } }), { name: "TypeError", message: /server\.publicUrl .* must use https/ })
+  })
+
+  test("경고: oauth.resource origin ≠ publicUrl origin = 1회, 같음 · 한쪽만 = 없음", async () => {
+    const warnings: string[] = []
+    const onerror = (e: Error) => void warnings.push(e.message)
+    const make = (resource: string | undefined, publicUrl: string | undefined) =>
+      createMcpFetchHandler({ registry, onerror, oauth: { ...oauth, ...(resource ? { resource } : {}) }, ...(publicUrl ? { server: { publicUrl } } : {}) })
+    const mismatch = make("https://app.example.com/mcp", PUBLIC)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0]!, /oauth\.resource origin https:\/\/app\.example\.com differs from server\.publicUrl origin https:\/\/api\.example\.com/)
+    await mismatch.close()
+    warnings.length = 0
+    for (const h of [make(`${PUBLIC}/api/mcp`, PUBLIC), make(`${PUBLIC}/mcp`, undefined), make(undefined, PUBLIC), make(undefined, undefined)]) await h.close()
+    assert.deepEqual(warnings, [])
+  })
+
+  test("issuer 경고 비교 대상 = oauth.resource ?? server.publicUrl (설정값만, 둘 다 없음 = 비교 없음)", async () => {
+    const warnings: string[] = []
+    const onerror = (e: Error) => void warnings.push(e.message)
+    const withMeta = { ...oauth, authorizationServerMetadata: META }
+    const get = (h: Fetcher) => h.fetch(new Request("http://mext.test/.well-known/oauth-authorization-server"))
+    const viaPublic = createMcpFetchHandler({ registry, onerror, oauth: withMeta, server: { publicUrl: "https://api.example.com" } })
+    await get(viaPublic)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0]!, /issuer origin https:\/\/auth\.example\.com differs from server\.publicUrl origin https:\/\/api\.example\.com/)
+    warnings.length = 0
+    // resource 가 있으면 resource 가 비교 대상 (publicUrl 이 issuer 와 같아도 resource 와 다르면 경고)
+    const viaResource = createMcpFetchHandler({ registry, onerror, oauth: { ...withMeta, resource: `${ISSUER}/mcp` }, server: { publicUrl: ISSUER } })
+    await get(viaResource)
+    assert.deepEqual(warnings.filter((w) => /differs from oauth\.resource/.test(w)), [])
+    // 둘 다 없음 = 비교 없음 (요청 URL 은 보지 않는다)
+    const none = createMcpFetchHandler({ registry, onerror, oauth: withMeta })
+    await get(none)
+    assert.equal(warnings.length, 0)
+    for (const h of [viaPublic, viaResource, none]) await h.close()
   })
 })
