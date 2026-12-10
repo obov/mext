@@ -17,6 +17,7 @@ import { iconsProblem, inlineIcons, type Icon } from "./icons.ts"
 import type { TypesConfig } from "./typegen.ts"
 import type { Transport } from "./instrumentation.ts"
 import { allowedHostProblem, type AllowedHosts, type AllowedOrigins } from "./mcp/host.ts"
+import { authorizationServerMetadataProblem } from "./oauth-metadata.ts"
 import type { McpAuthContext, McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
 import { routeOptionsProblem, type RouteOptions } from "./route.ts"
@@ -545,10 +546,12 @@ function validateConfig(value: unknown): MextConfig {
     if (problem !== undefined) fail(`server.allowedHosts: ${problem} (use a host name, host:port, "loopback" or "*")`)
   }
   if (c.oauth !== undefined) {
-    const o = c.oauth as { authorizationServers?: unknown } | null
+    const o = c.oauth as { authorizationServers?: unknown; authorizationServerMetadata?: unknown } | null
     if (typeof o !== "object" || o === null || !Array.isArray(o.authorizationServers) || o.authorizationServers.length === 0) {
       fail("oauth.authorizationServers must be a non-empty array of URLs")
     }
+    const metadataProblem = authorizationServerMetadataProblem({ ...(o as object), authorizationServers: (o as { authorizationServers: string[] }).authorizationServers })
+    if (metadataProblem !== undefined) fail(metadataProblem)
   }
   const lp = c.localPrincipal
   if (lp !== undefined && typeof lp !== "function" && !isPrincipal(lp)) {

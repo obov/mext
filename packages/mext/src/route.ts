@@ -6,7 +6,7 @@ import type { MextApp } from "./command.ts"
 import { MextBuildError, type BuildIssue } from "./errors.ts"
 import { isSegment } from "./ids.ts"
 import { assertResourceUri } from "./invoke.ts"
-import { MAX_BODY_BYTES, MCP_PATH, RESERVED_ROUTE_PATHS } from "./mcp/constants.ts"
+import { MAX_BODY_BYTES, MCP_PATH, RESERVED_ROUTE_PATHS, type ReservedRoutePath } from "./mcp/constants.ts"
 import type { Principal } from "./principal.ts"
 
 /**
@@ -153,7 +153,7 @@ const DYNAMIC_SEGMENT = /^\[([A-Za-z_][A-Za-z0-9_]*)\]$/
  * index.ts = 폴더 경로 · [name] = 동적 · `_` `.` 접두 = private (예외: routes/.well-known/ 루트 폴더 = /.well-known/*) · *.test.ts *.spec.ts *.d.ts 제외 · 그 외 kebab-case.
  * 충돌 (mext 예약 경로 RESERVED_ROUTE_PATHS · 같은 경로) = issue
  */
-export function walkRoutes(dir: string): { routes: ScannedRoute[]; issues: BuildIssue[] } {
+export function walkRoutes(dir: string, extraReserved: readonly ReservedRoutePath[] = []): { routes: ScannedRoute[]; issues: BuildIssue[] } {
   const root = resolve(dir)
   const routes: ScannedRoute[] = []
   const issues: BuildIssue[] = []
@@ -198,7 +198,7 @@ export function walkRoutes(dir: string): { routes: ScannedRoute[]; issues: Build
   const seen = new Map<string, ScannedRoute>()
   for (const route of routes) {
     const where = { file: route.file, id: route.path }
-    const reserved = reservedConflict(route.path)
+    const reserved = reservedConflict(route.path, extraReserved)
     if (reserved !== undefined) {
       issues.push({ code: "ROUTE_CONFLICT", message: reserved, ...where })
       continue
@@ -221,10 +221,10 @@ export function walkRoutes(dir: string): { routes: ScannedRoute[]; issues: Build
  * 정확 일치 · 접두 일치 + 동적 세그먼트: [name] 은 그 자리의 어떤 값과도 겹친다 (첫 세그먼트 = 리터럴이어야 한다.
  * /.well-known/[name] = 겹침, routes/[tenant]/mext.ts = 겹침 아님). /mcp 는 정확히 /mcp 만
  */
-function reservedConflict(path: string): string | undefined {
+function reservedConflict(path: string, extra: readonly ReservedRoutePath[]): string | undefined {
   const parts = path.split("/").slice(1)
   const isDynamic = (segment: string | undefined): boolean => segment !== undefined && DYNAMIC_SEGMENT.test(segment)
-  for (const reserved of RESERVED_ROUTE_PATHS) {
+  for (const reserved of [...RESERVED_ROUTE_PATHS, ...extra]) {
     const target = reserved.path.split("/").slice(1)
     const same = (i: number): boolean => parts[i] === target[i] || (i > 0 && isDynamic(parts[i]))
     const hit =
@@ -235,8 +235,8 @@ function reservedConflict(path: string): string | undefined {
     if (reserved.path === MCP_PATH) return `route ${path} conflicts with the MCP endpoint`
     const shown = reserved.prefix ? `${reserved.path}*` : reserved.path
     const advice = parts.some((p) => isDynamic(p))
-      ? "[name] also matches this reserved path. Use literal file names under routes/.well-known/ instead"
-      : "Rename or move the route"
+      ? `[name] also matches this reserved path. ${reserved.hint ?? "Use literal file names under routes/.well-known/ instead"}`
+      : (reserved.hint ?? "Rename or move the route")
     return `route ${path} conflicts with ${shown} (${reserved.label}, answered by mext before routes/). ${advice}`
   }
   return undefined
@@ -245,9 +245,10 @@ function reservedConflict(path: string): string | undefined {
 /** walkRoutes + 모듈 import · export 검사의 수집형 (mext build 일괄 검증용). 던지지 않는다 */
 export async function collectRoutes(
   dir: string,
+  extraReserved: readonly ReservedRoutePath[] = [],
 ): Promise<{ dir: string; routes: (ScannedRoute & { methods: RouteMethod[]; module: RouteModule })[]; issues: BuildIssue[] }> {
   const root = resolve(dir)
-  const walked = walkRoutes(root)
+  const walked = walkRoutes(root, extraReserved)
   const issues = [...walked.issues]
   const routes: (ScannedRoute & { methods: RouteMethod[]; module: RouteModule })[] = []
   for (const route of walked.routes) {
@@ -280,8 +281,8 @@ export async function collectRoutes(
 }
 
 /** 개발 모드 런타임 스캔: routes/ → RouteEntry[] (eager). 규칙 위반 = MextBuildError */
-export async function loadRoutes(dir: string): Promise<RouteEntry[]> {
-  const { routes, issues } = await collectRoutes(dir)
+export async function loadRoutes(dir: string, extraReserved: readonly ReservedRoutePath[] = []): Promise<RouteEntry[]> {
+  const { routes, issues } = await collectRoutes(dir, extraReserved)
   if (issues.length > 0) throw new MextBuildError(issues)
   return routes.map((r) => ({ path: r.path, file: r.file, methods: r.methods, load: () => Promise.resolve(r.module) }))
 }

@@ -27,6 +27,7 @@ import { openApiTitle } from "../http/openapi.ts"
 import { sourceMeta } from "../http/release.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import { loadVersionFiles } from "../http/version.ts"
+import { configReservedPaths } from "../oauth-metadata.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { parseStartArgs } from "../start.ts"
@@ -77,7 +78,7 @@ export async function serveCommand(argv: readonly string[], io: CliIo): Promise<
       withResources(await loadRegistry(resolveCommandsDir(io.cwd, config), config), await loadResourceSet(resolveResourcesDir(io.cwd, config))),
       await loadPromptSet(resolvePromptsDir(io.cwd, config)),
     )
-    const routes = await loadRoutes(resolveRoutesDir(io.cwd, config))
+    const routes = await loadRoutes(resolveRoutesDir(io.cwd, config), configReservedPaths(config.oauth))
     // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
     const versionFiles = await loadVersionFiles(resolve(io.cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
     assertHttpPaths(registry, config.api, routes, versionFiles)

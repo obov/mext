@@ -17,6 +17,7 @@ import { collectPrompts, collectPromptSet, describePrompt } from "./prompt.ts"
 import { collectRegistry } from "./registry.ts"
 import { collectResources, collectResourceSet, describeResource, resourceEntries } from "./resource.ts"
 import { MAX_BODY_BYTES } from "./mcp/constants.ts"
+import { configReservedPaths } from "./oauth-metadata.ts"
 import { collectRoutes, resolveRouteOptions } from "./route.ts"
 import { collectCommands, withPolicies } from "./scan.ts"
 import { FEEDBACK_MODULE, feedbackViewCapture, isFeedbackEntry, withFeedback } from "./feedback.ts"
@@ -173,7 +174,7 @@ export async function buildProject(options: BuildOptions = {}): Promise<BuildRes
   const scanned = { ...collected, commands: withPolicies(builtin.commands, collected.policies), namespaces: [...collected.namespaces, ...builtin.namespaces], issues: [...collected.issues, ...builtin.issues] }
   const { registry, issues: registryIssues } = collectRegistry({ ...scanned, root: commandsDir, ...(config.features ? { features: config.features } : {}) })
   const routesDir = resolveRoutesDir(cwd, config)
-  const routes = await collectRoutes(routesDir)
+  const routes = await collectRoutes(routesDir, configReservedPaths(config.oauth))
   const resourcesDir = resolveResourcesDir(cwd, config)
   const scannedResources = await collectResources(resourcesDir)
   const { resources, issues: resourceIssues } = collectResourceSet(scannedResources.inputs, basename(resourcesDir))

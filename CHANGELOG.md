@@ -9,6 +9,12 @@
 ### 추가
 
 ```text
+oauth.authorizationServerMetadata  앱 인가 서버의 RFC 8414 메타데이터를 설정 한 곳에 선언 (정적 객체, snake_case). mext 가 형식을 검증 (issuer · 엔드포인트 URL · response_types_supported ·
+             code_challenge_methods_supported S256 · https / loopback http) 하고 /.well-known/oauth-authorization-server[/issuer 경로] 로 GET · HEAD 응답 (기존 보호 자원 메타와 같은 순서 · Host 검사).
+             설정 + 같은 경로 route (routes/.well-known/, 동적 포함) = 빌드 오류 ROUTE_CONFLICT. 설정 없음 = 지금 동작 그대로. 사양: specs/mext.md §6 OAuth · §12.4
+```
+
+```text
 routes/.well-known/  routes/ 루트 바로 아래 .well-known 폴더 = /.well-known/* route (인가 서버 메타데이터 · openid-configuration 등을 같은 서버에서). 다른 `.` 접두 폴더 · 하위 .well-known = 그대로 무시.
              mext 예약 경로 (/mcp · /.well-known/oauth-protected-resource* · /.well-known/mext) 와 겹치는 route (동적 [name] 포함) = 빌드 오류 ROUTE_CONFLICT (+ 해결 안내).
              기존 routes/well-known/ (점 없음) = 그대로. 사양: specs/mext.md §12.4

@@ -19,6 +19,7 @@ import { openApiTitle } from "../http/openapi.ts"
 import { sourceMeta } from "../http/release.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import { loadVersionFiles } from "../http/version.ts"
+import { configReservedPaths } from "../oauth-metadata.ts"
 import { loadRoutes } from "../route.ts"
 import { loadRegistry } from "../scan.ts"
 import { generateTypeFiles, projectTypeSources, resolveTypesPath, type TypesConfig } from "../typegen.ts"
@@ -94,7 +95,7 @@ async function main(): Promise<void> {
     withResources(await loadRegistry(commandsDir, devFeedback(config, cwd)), await loadResourceSet(resourcesDir)),
     await loadPromptSet(promptsDir),
   )
-  const routes = await loadRoutes(routesDir)
+  const routes = await loadRoutes(routesDir, configReservedPaths(config.oauth))
   // HTTP API 검사 (specs/http.md §3.1 · §6.2). 빌드 오류와 같은 issue = 로드 오류
   const versionFiles = await loadVersionFiles(resolve(cwd, resolveApi(config.api)?.versionsDir ?? "versions"), registry, resolveApi(config.api))
   assertHttpPaths(registry, config.api, routes, versionFiles)
