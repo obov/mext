@@ -1,4 +1,5 @@
 import * as z from "zod"
+import { publicUrlFromOrigin } from "./public-url.ts"
 import {
   approvalDigest,
   approvalModeOf,
@@ -39,6 +40,11 @@ export type AskHandlerRequest =
 
 export interface InvokeOptions {
   principal: Principal
+  /**
+   * ctx.publicUrl 의 origin (정규화된 문자열, "https://api.example.com"). 어댑터가 정한다: HTTP 요청 = 실효 공개 URL,
+   * stdio · 로컬 CLI = server.publicUrl (없으면 생략). 승인 페이지 (approval.url.page 두 번째 인자) 도 같은 값
+   */
+  publicUrl?: string
   /** 기본 = abort 되지 않는 signal */
   signal?: AbortSignal
   /** 기본 = 무시 */
@@ -261,6 +267,8 @@ async function invokeCommand(
         ...createContext(entry, { ...options, signal: detached.signal, ask: detached.ask, progress: detached.progress }, events),
         ...(detached.taskId !== undefined ? { task: { taskId: detached.taskId } } : {}),
       }
+      // 전개 (spread) 가 getter 를 값으로 굳히므로 ctx.publicUrl 은 접근마다 새 URL 이도록 다시 정의한다
+      definePublicUrl(taskCtx, options.publicUrl)
       recordInvocation(taskCtx, { registry, view, ...(traceId !== undefined ? { traceId } : {}) })
       trail?.task(detached.taskId)
       // 감사 = 분리 실행의 실제 종료 시점, task 결과 기록 (settle) 전
@@ -488,6 +496,8 @@ async function approveByUrl(
       digest,
       command: entry.id,
       principal: options.principal,
+      // approval.url.page 두 번째 인자 { publicUrl } = ctx.publicUrl 과 같은 값
+      publicUrl: options.publicUrl !== undefined ? publicUrlFromOrigin(options.publicUrl) : undefined,
       ...displayInput(command, input, options),
     })
     trail?.approval({ required: true, method: "url", confirmed: false, approvalId: id })
@@ -619,7 +629,7 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions, 
     if (parsed.success) return parsed.data
     throw invalidArgument(entry.id, response, parsed.error.issues, requestedSchema, [])
   }
-  return {
+  const ctx: CommandContext = {
     principal: options.principal,
     caller: callerOf(options.principal, options.transport ?? "local", options.client, options.surface),
     signal: options.signal ?? new AbortController().signal,
@@ -630,6 +640,14 @@ export function createContext(entry: RegisteredCommand, options: InvokeOptions, 
     settings: options.settings ?? noSettings,
     emit: (target: string | EventDef, payload: unknown) => emitter.emit(target, payload),
   }
+  definePublicUrl(ctx, options.publicUrl)
+  return ctx
+}
+
+/** ctx.publicUrl = 접근마다 새 URL (href 끝 "/"). 값이 없으면 속성을 만들지 않는다 */
+function definePublicUrl(ctx: CommandContext, origin: string | undefined): void {
+  if (origin === undefined) return
+  Object.defineProperty(ctx, "publicUrl", { get: () => publicUrlFromOrigin(origin), enumerable: true, configurable: true })
 }
 
 /** settings 선언 · 저장소가 없는 실행 */

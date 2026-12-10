@@ -1,5 +1,5 @@
 import { auditHidden, startAudit } from "../audit.ts"
-import { createApp, loadCliErrorFormatter, loadConfig, mcpServerExtensions, resolveCommandsDir, resolveLocalPrincipal, startApp, type MextConfig } from "../config.ts"
+import { createApp, loadCliErrorFormatter, loadConfig, localPublicUrl, mcpServerExtensions, resolveCommandsDir, resolveLocalPrincipal, startApp, type MextConfig } from "../config.ts"
 import { surfaceOf } from "../caller.ts"
 import { AbortReason, isAbortReason, MextError } from "../errors.ts"
 import { exposedRegistry, hasExposure } from "../expose.ts"
@@ -187,6 +187,7 @@ export async function runLocalCommand(argv: readonly string[], partialIo: Partia
         ask: askHandler(io, lines, yes, json, controller.signal),
         app,
         ...localSettings(config, principal),
+        ...localPublicUrl(config),
         ...(instrumentation ? { instrumentation } : {}),
         transport: "local",
         ...(config.audit ? { audit: config.audit } : {}),

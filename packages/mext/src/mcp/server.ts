@@ -99,6 +99,11 @@ export interface McpCoreOptions {
   /** 승인의 표면별 확인 방식 (config.approval, §4 승인) */
   approval?: ApprovalConfig
   /**
+   * ctx.publicUrl 의 기본값 (정규화된 server.publicUrl origin). 요청 없음 (stdio) = 이 값 또는 undefined.
+   * HTTP 요청은 transport 가 authInfo 로 넘긴 요청별 실효 값이 우선
+   */
+  publicUrl?: string
+  /**
    * _meta["dev.mext/manifestHash"] 값. 기본 = registry 명령어로 계산 (mext dev = 스캔 결과).
    * mext start = manifest.json 의 manifestHash (같은 함수로 계산한 값)
    */
@@ -194,6 +199,7 @@ function createFactory(options: McpCoreOptions, mcpEvents: McpEvents | undefined
     // 이 주체에게 보이는 task 명령어가 있을 때만 (숨긴 task 명령어는 선언 · 응답 형식에 드러나지 않는다)
     const viewTasks = view.tasks ? tasks : undefined
     const waitUntil = waitUntilFromAuthInfo(requestContext.authInfo)
+    const publicUrl = publicUrlFromAuthInfo(requestContext.authInfo) ?? options.publicUrl
     // 숨긴 명령어 호출 시도의 감사 전달 (§11.1): 응답은 기다리지 않는다. handler.js = waitUntil 로 실행 유지
     const background = (work: Promise<void>): void => waitUntil?.(work)
     // 생성 가능 = runtime + (process 실행 또는 요청의 waitUntil)
@@ -263,7 +269,7 @@ function createFactory(options: McpCoreOptions, mcpEvents: McpEvents | undefined
         async (args, ctx) => {
           // 자가 신고 clientInfo: 2026-07-28 = 요청 _meta, 2025 stdio = initialize (HTTP 2025 = 요청별 인스턴스라 없음)
           const client = reportedClient(requestEnvelope(ctx)?.[CLIENT_INFO_META_KEY]) ?? reportedClient(server.server.getClientVersion())
-          return withMeta(await runTool(options, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation, background, settings), meta)
+          return withMeta(await runTool(options, tools, tool, args, ctx, principal, client, getApp, signer, resourceUpdated, taskCreation, background, settings, publicUrl), meta)
         },
       )
     }
@@ -431,6 +437,7 @@ async function runTool(
     | undefined,
   background: (work: Promise<void>) => void,
   settings: SettingsRuntime | undefined,
+  publicUrl: string | undefined,
 ): Promise<CallToolResult | InputRequiredResult> {
   const progress = progressReporter(ctx, options.progressInterval ?? PROGRESS_INTERVAL_MS)
   // ctx.signal (§4): reason 을 AbortReason 으로 맞추고, 핸들러가 끝난 뒤 (응답을 쓰는 중 · 쓴 뒤) 의 연결 정리 abort 는 전하지 않는다
@@ -461,6 +468,7 @@ async function runTool(
       input: { ...round, signer },
       resourceUpdated,
       ...(settings ? { settings: () => settings.read(principal) } : {}),
+      ...(publicUrl !== undefined ? { publicUrl } : {}),
       ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
       // 요청의 trace context = span 의 부모 (instrumentation) · 감사 이벤트의 traceId (§11.1: span 이 없어도 남긴다)
       ...(carrier ? { traceContext: carrier } : {}),
@@ -576,15 +584,23 @@ function increase(value: number): number {
 
 const PRINCIPAL_KEY = "mext.principal"
 const WAIT_UNTIL_KEY = "mext.waitUntil"
+const PUBLIC_URL_KEY = "mext.publicUrl"
 
 /**
  * HTTP transport: 검증된 principal → SDK authInfo (토큰 원문은 담지 않는다).
  * waitUntil = handler.js 요청의 응답 후 실행 유지 수단 (tasks, §10) 을 같은 경로로 factory 에 전달
  */
-export function principalAuthInfo(principal: Principal, waitUntil?: (promise: Promise<unknown>) => void): AuthInfo {
+export function principalAuthInfo(principal: Principal, waitUntil?: (promise: Promise<unknown>) => void, publicUrl?: string): AuthInfo {
   const extra: Record<string, unknown> = { [PRINCIPAL_KEY]: principal }
   if (waitUntil) extra[WAIT_UNTIL_KEY] = waitUntil
+  // 요청의 실효 공개 origin (server.publicUrl > 요청 URL origin) → 명령어 ctx.publicUrl
+  if (publicUrl !== undefined) extra[PUBLIC_URL_KEY] = publicUrl
   return { token: "", clientId: principal.id, scopes: [...principal.scopes], extra }
+}
+
+function publicUrlFromAuthInfo(authInfo: AuthInfo | undefined): string | undefined {
+  const value = authInfo?.extra?.[PUBLIC_URL_KEY]
+  return typeof value === "string" ? value : undefined
 }
 
 function waitUntilFromAuthInfo(authInfo: AuthInfo | undefined): ((promise: Promise<unknown>) => void) | undefined {
