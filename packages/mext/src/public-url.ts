@@ -4,6 +4,8 @@
  * ctx.publicUrl 접근자 등 후속 기능도 같은 함수를 쓴다
  */
 
+import type { MextApp } from "./command.ts"
+import type { McpAuthContext } from "./mcp/http.ts"
 import { LOOPBACK_HOSTS } from "./oauth-metadata.ts"
 
 const KEY = "server.publicUrl"
@@ -52,4 +54,28 @@ export function effectivePublicUrl(publicUrl: string | undefined, requestUrl: UR
 /** 실효 resource = oauth.resource > server.publicUrl + /mcp > 요청 URL origin + /mcp */
 export function effectiveResource(resource: string | undefined, publicUrl: string | undefined, requestUrl: URL): string {
   return resource ?? `${effectivePublicUrl(publicUrl, requestUrl)}${MCP_RESOURCE_PATH}`
+}
+
+/** 공개 origin 문자열 → URL (href 끝 "/"). 접근마다 새 객체 */
+export function publicUrlFromOrigin(origin: string): URL {
+  return new URL(`${origin}/`)
+}
+
+/** 요청의 실효 공개 URL (URL 객체, href 끝 "/"). route · auth · 명령어 ctx.publicUrl 이 같은 결정을 쓴다 */
+export function effectivePublicUrlObject(publicUrl: string | undefined, requestUrl: URL): URL {
+  return publicUrlFromOrigin(effectivePublicUrl(publicUrl, requestUrl))
+}
+
+/**
+ * auth 의 두 번째 인자 (McpAuthContext). publicUrl = 접근마다 새 URL (실효 공개 URL), resource = 실효 resource (oauth 없음 = 생략).
+ * resource 는 호출자가 effectiveResource 로 계산해 넘긴다 (PRM resource 와 같은 값)
+ */
+export function authContextOf(app: () => Promise<MextApp | undefined>, publicUrl: string | undefined, requestUrl: URL, resource?: string): McpAuthContext {
+  return {
+    app,
+    get publicUrl() {
+      return effectivePublicUrlObject(publicUrl, requestUrl)
+    },
+    ...(resource !== undefined ? { resource } : {}),
+  }
 }

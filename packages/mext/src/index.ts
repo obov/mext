@@ -94,7 +94,7 @@ export { ANY_SURFACE, callerOf, defaultSurface, isExposedOn, surfaceOf } from ".
 export type { BuiltinSurface, Caller, Exposure, ReportedClient, Surface } from "./caller.ts"
 export { exposedRegistry, hasExposure } from "./expose.ts"
 export { approvalModeOf, isApprovalMark } from "./approval.ts"
-export type { ApprovalConfig, ApprovalGrantResult, ApprovalMode, ApprovalSignal, ApprovalUrlConfig, Approvals, PendingApproval } from "./approval.ts"
+export type { ApprovalConfig, ApprovalGrantResult, ApprovalMode, ApprovalPageContext, ApprovalSignal, ApprovalUrlConfig, Approvals, PendingApproval } from "./approval.ts"
 export { auditHidden, startAudit } from "./audit.ts"
 export type { AuditConfig, AuditContext, AuditEvent, AuditOutcome, AuditTarget, AuditTrail } from "./audit.ts"
 export { webhookSink } from "./events.ts"

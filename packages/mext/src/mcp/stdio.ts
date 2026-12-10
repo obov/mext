@@ -30,6 +30,8 @@ export interface McpStdioOptions {
   extensions?: McpCoreOptions["extensions"]
   /** serverInfo.icons (인라인 값) */
   icons?: McpCoreOptions["icons"]
+  /** ctx.publicUrl (정규화된 server.publicUrl origin). 없음 = undefined (요청이 없어 실효 값을 정할 수 없다) */
+  publicUrl?: string
   /**
    * 연결 하나에 1회 (2025 = notifications/initialized 후, 2026-07-28 = 연결 직후).
    * conn.notify = 요청과 무관한 서버 발신 알림. 반환 함수 = 연결 종료 시 cleanup. 예외 = onerror
@@ -117,6 +119,7 @@ export function serveMcpStdio(options: McpStdioOptions): McpStdioServer {
     ...(options.events ? { events: options.events } : {}),
     ...(options.eventsRuntime ? { eventsRuntime: options.eventsRuntime } : {}),
     ...(options.approval ? { approval: options.approval } : {}),
+    ...(options.publicUrl !== undefined ? { publicUrl: options.publicUrl } : {}),
     transport: "stdio",
   })
   const onConnect = options.onConnect

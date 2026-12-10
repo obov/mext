@@ -13,10 +13,19 @@ import { STATE_KEY_PREFIX, type MextState, type MextStore } from "./state.ts"
  */
 export type ApprovalMode = "ask" | "client" | "url"
 
+/** approval.url.page 의 두 번째 인자 */
+export interface ApprovalPageContext {
+  /** 실효 공개 URL (href 끝 "/"). 요청 없음 + server.publicUrl 없음 = undefined */
+  publicUrl: URL | undefined
+}
+
 /** approval.url (URL 승인, 실험적) */
 export interface ApprovalUrlConfig {
-  /** 승인 요청 id → 승인 페이지 URL (http(s) 절대 URL). 보통 routes/ 의 페이지 */
-  page: (id: string) => string
+  /**
+   * 승인 요청 id → 승인 페이지 URL (http(s) 절대 URL). 보통 routes/ 의 페이지.
+   * 두 번째 인자 { publicUrl } = 명령어 ctx.publicUrl 과 같은 값 (HTTP 요청 = 실효 공개 URL, stdio · 로컬 CLI = server.publicUrl 또는 undefined). 1인자 함수도 된다
+   */
+  page: (id: string, ctx: ApprovalPageContext) => string
   /** 승인 요청 유효 기간. 기본 10분 */
   requestTtlMs?: number
   /** 승인 후 실행까지 유효 기간. 기본 5분 */
@@ -217,7 +226,7 @@ export function createApprovals(config: ApprovalConfig | undefined, state: MextS
 export async function openApprovalRequest(
   store: MextStore,
   config: ApprovalUrlConfig,
-  request: { digest: string; command: string; principal: Principal; input?: { value: unknown } },
+  request: { digest: string; command: string; principal: Principal; publicUrl?: URL | undefined; input?: { value: unknown } },
 ): Promise<{ id: string; url: string }> {
   const ttlMs = config.requestTtlMs ?? APPROVAL_REQUEST_TTL_MS
   const existing = await store.get(KEYS.pending(request.digest))
@@ -237,7 +246,7 @@ export async function openApprovalRequest(
     await store.set(KEYS.request(id), JSON.stringify(record), { ttlMs })
     await store.set(KEYS.pending(request.digest), id, { ttlMs })
   }
-  return { id, url: config.page(id) }
+  return { id, url: config.page(id, { publicUrl: request.publicUrl }) }
 }
 
 /** grant 원자적 소비. 없음 · 만료 = undefined */

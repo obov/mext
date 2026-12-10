@@ -1,4 +1,5 @@
 import type { Approvals } from "./approval.ts"
+import { effectivePublicUrlObject } from "./public-url.ts"
 import { readdirSync, statSync, type Dirent } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -27,6 +28,11 @@ export interface RouteContext {
   signal: AbortSignal
   /** 자원 갱신 알림 (§12.5). 명령어 ctx.resourceUpdated 와 같음 (state 없음 = no-op) */
   resourceUpdated(uri: string): Promise<void>
+  /**
+   * 이 서버의 실효 공개 URL (server.publicUrl > 요청 URL origin, PRM resource 와 같은 결정). 접근마다 새 URL, href 는 "/" 로 끝난다.
+   * request.url 은 바뀌지 않는다
+   */
+  readonly publicUrl: URL
   /** 설정 auth 가 만든 주체. 모듈이 export auth (true · "optional") 를 둔 route 만, 그 외 undefined */
   principal?: Principal
   /** URL 승인 API (§4, 실험적). approval.url + state 가 있을 때만, 그 외 undefined */
@@ -309,6 +315,8 @@ export interface RouteDispatchOptions {
   resourceUpdated?: (uri: string) => Promise<void>
   /** ctx.approvals (URL 승인). 기본 = 없음 */
   approvals?: Approvals
+  /** ctx.publicUrl 의 server.publicUrl (정규화된 origin). 없음 = 요청 URL origin */
+  publicUrl?: string
   /** export origin · auth 판정 (HTTP 어댑터). 없으면 그 export 를 둔 route = 500 (구성 오류) */
   guard?: RouteGuard
   /** export maxBodyBytes = true 의 상한 (server.maxBodyBytes). 기본 MAX_BODY_BYTES */
@@ -424,6 +432,9 @@ export function createRouteDispatcher(options: RouteDispatchOptions): (request: 
         app: await options.app(),
         signal: request.signal,
         resourceUpdated,
+        get publicUrl() {
+          return effectivePublicUrlObject(options.publicUrl, url)
+        },
         ...(principal !== undefined ? { principal } : {}),
         ...(options.approvals ? { approvals: options.approvals } : {}),
       }

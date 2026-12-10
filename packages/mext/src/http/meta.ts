@@ -1,6 +1,7 @@
 import { surfaceOf } from "../caller.ts"
 import { isMextError, unauthenticated, type MextError } from "../errors.ts"
 import { exposedRegistry } from "../expose.ts"
+import { authContextOf } from "../public-url.ts"
 import type { McpAuthContext, McpAuthRequest } from "../mcp/http.ts"
 import { META_PATH } from "../mcp/constants.ts"
 import { registryManifestHash } from "../mcp/server.ts"
@@ -14,7 +15,7 @@ import { manifestApi, type ResolvedApi } from "./config.ts"
  * releaseId · builtAt 등 값은 시작 시 정해서 넘긴다 (http/release.ts · manifest.release)
  */
 
-const NO_APP: McpAuthContext = { app: async () => undefined }
+const noApp = (url: URL): McpAuthContext => authContextOf(async () => undefined, undefined, url)
 
 export { META_PATH }
 export const HEALTH_PATH = "/health"
@@ -73,8 +74,8 @@ interface MetaHandlerOptions {
   api?: ResolvedApi
   /** api.auth > 최상위 auth */
   auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
-  /** auth 의 두 번째 인자. 없음 = app() 가 undefined */
-  authContext?: McpAuthContext
+  /** auth 의 두 번째 인자 (요청 URL 마다). 없음 = app() 가 undefined · publicUrl = 요청 URL origin */
+  authContext?: (url: URL) => McpAuthContext
   challenge: (error: MextError<"UNAUTHENTICATED">, url: URL) => string
   report: (error: unknown) => void
   /** 사용자 route 가 있는 경로 (routes/index.ts = "/", routes/health.ts = "/health"). 메타가 양보한다 */
@@ -136,7 +137,7 @@ export function createMetaHandler(options: MetaHandlerOptions): (request: Reques
           surface: "http",
           client: undefined,
         },
-        options.authContext ?? NO_APP,
+        (options.authContext ?? noApp)(url),
       )
       assertCallerFields(principal, "auth")
       return principal

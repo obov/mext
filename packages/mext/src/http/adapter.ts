@@ -9,6 +9,7 @@ import { AbortReason, errorExtras, isCommandError, isMextError, MextError, unaut
 import { exposedRegistry } from "../expose.ts"
 import { reportCommandError, type Instrumentation } from "../instrumentation.ts"
 import { invoke, type InvokeOptions, type InvokeResult } from "../invoke.ts"
+import { authContextOf, effectivePublicUrl } from "../public-url.ts"
 import type { McpAuthContext, McpAuthRequest } from "../mcp/http.ts"
 import { createAskSession, createRequestStateSigner, hasPending, type AskSession, type RequestStateBinding } from "../mcp/mrtr.ts"
 import { ANONYMOUS, assertCallerFields, type Principal } from "../principal.ts"
@@ -26,7 +27,8 @@ import { actionPath, type HttpPathEntry, type HttpPathTable } from "./paths.ts"
  * Host 검사 · OAuth well-known 은 앞 단계 (mcp/http.ts) 가 먼저 한다. 이전 버전 = 변환 파일 체인 (§7, convert.ts) · 상태 헤더 · retired 410 (§6)
  */
 
-const NO_APP: McpAuthContext = { app: async () => undefined }
+/** authContext 없음 = app() 가 undefined, publicUrl = 요청 URL origin */
+const noApp = (url: URL): McpAuthContext => authContextOf(async () => undefined, undefined, url)
 
 export interface HttpApiOptions {
   registry: Registry
@@ -35,8 +37,10 @@ export interface HttpApiOptions {
   /** api.auth 가 없을 때 쓰는 최상위 auth. 둘 다 없음 = ANONYMOUS */
   auth?: (req: McpAuthRequest, ctx: McpAuthContext) => Principal | Promise<Principal>
   app?: () => Promise<MextApp>
-  /** auth 의 두 번째 인자. 없음 = app() 가 undefined */
-  authContext?: McpAuthContext
+  /** auth 의 두 번째 인자 (요청 URL 마다). 없음 = app() 가 undefined · publicUrl = 요청 URL origin */
+  authContext?: (url: URL) => McpAuthContext
+  /** ctx.publicUrl 의 server.publicUrl (정규화된 origin). 없음 = 요청 URL origin */
+  publicUrl?: string
   resourceUpdated?: (uri: string) => Promise<void>
   /** ctx.settings (specs/extensions.md §3.3). 없음 = {} */
   settings?: (principal: Principal) => Promise<SettingsValues>
@@ -196,6 +200,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
       transport: "http",
       surface: "http",
       apiVersion: version,
+      publicUrl: effectivePublicUrl(options.publicUrl, url),
       ...(request.headers.get(APPROVAL_HEADER) === "confirmed" ? { confirmed: true } : {}),
       ...optional("client", clientOf(request.headers.get(CLIENT_HEADER))),
       ...optional("app", options.app ? await options.app() : undefined),
@@ -310,7 +315,7 @@ export function createHttpApi(options: HttpApiOptions): HttpApiHandler {
           surface: "http",
           client: clientOf(request.headers.get(CLIENT_HEADER)),
         },
-        options.authContext ?? NO_APP,
+        (options.authContext ?? noApp)(url),
       )
       assertCallerFields(principal, "auth")
       return principal

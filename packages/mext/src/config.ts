@@ -385,14 +385,21 @@ export function httpServerOptions(config: MextConfig): { allowedOrigins?: Allowe
   }
 }
 
+/** 요청 없는 실행 (stdio · 로컬 CLI) 의 ctx.publicUrl = server.publicUrl (정규화된 origin). 설정 없음 = 생략 */
+export function localPublicUrl(config: MextConfig): { publicUrl?: string } {
+  const publicUrl = config.server?.publicUrl
+  return publicUrl !== undefined ? { publicUrl: normalizePublicUrl(publicUrl) } : {}
+}
+
 /** stdio 옵션 = 선언 + onConnect */
 export function mcpStdioDeclarations(
   config: MextConfig,
   env: Record<string, string | undefined> = process.env,
   project?: string,
-): ReturnType<typeof mcpDeclarations> & { onConnect?: McpConnectHandler; era?: "auto" | "legacy" } {
+): ReturnType<typeof mcpDeclarations> & { onConnect?: McpConnectHandler; era?: "auto" | "legacy"; publicUrl?: string } {
   return {
     ...mcpDeclarations(config, env, project),
+    ...localPublicUrl(config),
     ...(config.mcp?.onConnect ? { onConnect: config.mcp.onConnect } : {}),
     ...(config.mcp?.stdioEra ? { era: config.mcp.stdioEra } : {}),
   }

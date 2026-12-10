@@ -496,3 +496,35 @@ describe("URL 승인 (MCP HTTP)", () => {
     })
   })
 })
+
+describe("approval.url.page 두 번째 인자 { publicUrl }", () => {
+  const withPage = (page: NonNullable<ApprovalConfig["url"]>["page"]): ApprovalConfig => ({ surfaces: { mcp: "url" }, url: { page } })
+  const pageOf = (publicUrl: URL | undefined, id: string) => `${publicUrl?.href ?? "https://fallback.example/"}approve/${id}`
+
+  async function asked(approval: ApprovalConfig, publicUrl: string | undefined): Promise<string> {
+    const urls: string[] = []
+    await invoke(registry, "posts.publish", { id: "p1" }, on(human, memoryState(), { approval, ...(publicUrl ? { publicUrl } : {}), ask: asker(urls, () => false) })).catch(() => undefined)
+    return urls[0]!
+  }
+
+  test("값 = 명령어 ctx.publicUrl 과 같은 규칙 (있음 = href 끝 /, 없음 = undefined), 1인자 함수 그대로", async () => {
+    const approval = withPage((id, { publicUrl }) => pageOf(publicUrl, id))
+    assert.match(await asked(approval, "https://pub.example.com"), /^https:\/\/pub\.example\.com\/approve\/[\w-]+$/)
+    assert.match(await asked(approval, undefined), /^https:\/\/fallback\.example\/approve\/[\w-]+$/)
+    assert.match(await asked(withPage((id) => `${PAGE}${id}`), "https://pub.example.com"), /^https:\/\/app\.example\/approve\/[\w-]+$/)
+  })
+
+  test("MCP HTTP: server.publicUrl 설정 = 위조 헤더에도 publicUrl 기준, 미설정 = 요청 origin", async () => {
+    const approval = withPage((id, { publicUrl }) => pageOf(publicUrl, id))
+    const options = { token: "human", meta: ELICIT_URL, headers: { "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "http" } }
+    const args = { name: "execute", arguments: { command: "posts.publish", args: { id: "h1" } } }
+    await withHttp({ registry, auth, approval, state: memoryState(), server: { publicUrl: "https://pub.example.com" } }, async (server) => {
+      const first = await result<any>(await rpc(server.url, "tools/call", args, options))
+      assert.match(first.inputRequests["ask-0"].params.url, /^https:\/\/pub\.example\.com\/approve\//)
+    })
+    await withHttp({ registry, auth, approval, state: memoryState() }, async (server) => {
+      const first = await result<any>(await rpc(server.url, "tools/call", args, options))
+      assert.ok(first.inputRequests["ask-0"].params.url.startsWith(`${new URL(server.url).origin}/approve/`), first.inputRequests["ask-0"].params.url)
+    })
+  })
+})

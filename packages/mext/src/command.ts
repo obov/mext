@@ -58,6 +58,12 @@ export interface Ask {
 }
 
 export interface CommandContext {
+  /**
+   * 이 서버의 실효 공개 URL (spec §4 ctx.publicUrl). 접근마다 새 URL, href 는 "/" 로 끝난다.
+   * HTTP 요청 (MCP /mcp · HTTP API) = server.publicUrl > 요청 URL origin (PRM resource 와 같은 결정).
+   * 요청 없음 (MCP stdio · 로컬 CLI) = server.publicUrl 또는 undefined. task 실행 ctx 도 같은 값
+   */
+  readonly publicUrl?: URL
   principal: Principal
   /**
    * 호출자 맥락 (spec §4): 표면 (surface · transport) · 행위자 (actor) · client.
