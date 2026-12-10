@@ -22,6 +22,8 @@ import {
   type BuildManifest,
   type Command,
 } from "@obov/mext"
+import { httpServerOptions } from "../packages/mext/src/config.ts"
+import { normalizePublicUrl } from "../packages/mext/src/public-url.ts"
 
 // HTTP API 설정 · 명령어 메타데이터 (specs/http.md §2 · §3.1 · §6 · §9) 단계 1:
 // 형식 검사 (defineCommand · mext.config.ts) · 빌드 검사 (경로 · 입력 · 충돌 · routes) · manifest api · http · deprecated
@@ -420,5 +422,45 @@ export default defineCommand({ description: "Create", input: z.object({ id: z.st
     assert.match(stderr, /INVALID_HTTP/)
     assert.match(stderr, /http\.method GET is for readOnly commands only/)
     assert.ok(!stderr.includes("listening"))
+  })
+})
+
+describe("mext.config.ts server.publicUrl (형식 검증 · 정규화)", () => {
+  let n = 0
+  const load = (publicUrl: unknown) => loadConfig(writeProject(`public-url-${n++}`, { "mext.config.ts": `export default { server: { publicUrl: ${JSON.stringify(publicUrl)} } }\n` }))
+
+  const bad: [string, unknown, RegExp][] = [
+    ["http 비 loopback", "http://api.example.com", /^mext\.config\.ts: server\.publicUrl "http:\/\/api\.example\.com" must use https .*Use https:\/\/api\.example\.com/],
+    ["http 외 scheme", "ftp://api.example.com", /server\.publicUrl .* must use https/],
+    ["path", "https://api.example.com/mcp", /server\.publicUrl .* must not contain a path .*Use https:\/\/api\.example\.com; set oauth\.resource/],
+    ["path //", "https://api.example.com//", /must not contain a path/],
+    ["query", "https://api.example.com?x=1", /server\.publicUrl .* must not contain a query/],
+    ["빈 query", "https://api.example.com/?", /must not contain a query/],
+    ["fragment", "https://api.example.com/#a", /must not contain a fragment/],
+    ["userinfo", "https://u:p@api.example.com", /must not contain userinfo/],
+    ["상대 URL", "/api", /must be an absolute URL \(relative URLs are not allowed\)/],
+    ["문자열 아님", 3, /server\.publicUrl must be an absolute URL string/],
+  ]
+  for (const [name, value, message] of bad) {
+    test(`${name} = 설정 오류 (키 경로 · 이유 · 고치는 법)`, async () => {
+      await assert.rejects(load(value), { name: "TypeError", message })
+      if (typeof value === "string") assert.throws(() => normalizePublicUrl(value), TypeError)
+    })
+  }
+
+  test("https · loopback http 통과, 끝 / 정규화 → httpServerOptions", async () => {
+    const cases: [string, string][] = [
+      ["https://api.example.com", "https://api.example.com"],
+      ["https://api.example.com/", "https://api.example.com"],
+      ["https://API.example.com:8443/", "https://api.example.com:8443"],
+      ["http://localhost:3100", "http://localhost:3100"],
+      ["http://127.0.0.1:3100/", "http://127.0.0.1:3100"],
+      ["http://[::1]:3100", "http://[::1]:3100"],
+    ]
+    for (const [input, out] of cases) assert.deepEqual(httpServerOptions(await load(input)), { publicUrl: out }, input)
+  })
+
+  test("미지정 = httpServerOptions 에 publicUrl 없음", async () => {
+    assert.deepEqual(httpServerOptions({}), {})
   })
 })

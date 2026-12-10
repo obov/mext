@@ -301,7 +301,7 @@ Origin 검사     mext 는 요청의 Origin 헤더를 server.allowedOrigins 와 
                Origin 검사는 다른 사이트의 브라우저 요청을 막는 장치다. 지우지 말고 allowedOrigins 에 웹 앱 출처를 적는다
 토큰            token 함수가 돌려준 값은 브라우저 메모리 · 요청 헤더에 있다. 쿠키 세션이면 token · headers 없이 auth 가 쿠키를 읽는다
                (auth 인자 headers, mext.md §4)
-OAuth 메타데이터  프록시 · TLS 뒤에서는 oauth.resource 를 공개 URL 로 지정한다 (기본 = 요청 Host 기준)
+OAuth 메타데이터  프록시 · TLS 뒤에서는 server.publicUrl 을 공개 origin 으로 지정한다 (기본 = 요청 URL 기준). path 까지 바꿀 때만 oauth.resource
 ```
 
 ## 6. 후속 — 임의 이벤트 푸시 (설계 · 미채택)

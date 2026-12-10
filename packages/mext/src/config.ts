@@ -18,6 +18,7 @@ import type { TypesConfig } from "./typegen.ts"
 import type { Transport } from "./instrumentation.ts"
 import { allowedHostProblem, type AllowedHosts, type AllowedOrigins } from "./mcp/host.ts"
 import { authorizationServerMetadataProblem } from "./oauth-metadata.ts"
+import { normalizePublicUrl, publicUrlProblem } from "./public-url.ts"
 import type { McpAuthContext, McpAuthRequest, OAuthResourceOptions } from "./mcp/http.ts"
 import { assertCallerFields, callerFieldsProblem, localPrincipal, type Principal } from "./principal.ts"
 import { routeOptionsProblem, type RouteOptions } from "./route.ts"
@@ -64,9 +65,10 @@ export interface MextConfig {
   tools?: "execute" | "split" | "command"
   /**
    * HTTP 서버. maxBodyBytes = POST /mcp 본문 상한 (기본 4 MiB). routes/ 는 상한 없음 (route 의 export maxBodyBytes = true 가 이 값을 쓴다).
-   * allowedOrigins · allowedHosts = 목록 또는 요청마다 부르는 판정 함수 (true 만 통과, §6 보안)
+   * allowedOrigins · allowedHosts = 목록 또는 요청마다 부르는 판정 함수 (true 만 통과, §6 보안).
+   * publicUrl = 이 서버의 공개 origin (https, loopback 만 http, path · query · fragment · userinfo 금지). OAuth resource · resource_metadata 가 쓴다. Host · Origin 판정에는 쓰지 않는다
    */
-  server?: { host?: string; port?: number; allowedOrigins?: AllowedOrigins; allowedHosts?: AllowedHosts; maxBodyBytes?: number }
+  server?: { host?: string; port?: number; allowedOrigins?: AllowedOrigins; allowedHosts?: AllowedHosts; maxBodyBytes?: number; publicUrl?: string }
   /** HTTP 전용. OAuth 보호 자원 메타데이터 (인가 서버 위치). mext login · MCP 클라이언트의 discovery */
   oauth?: OAuthResourceOptions
   /**
@@ -372,13 +374,14 @@ export function mcpServerExtensions(config: MextConfig): McpServerExtensions | u
   return { capabilities, ...(settings !== undefined ? { settings } : {}) }
 }
 
-/** HTTP 처리기의 server 옵션 (host · port 제외): allowedOrigins · allowedHosts · maxBodyBytes */
-export function httpServerOptions(config: MextConfig): { allowedOrigins?: AllowedOrigins; allowedHosts?: AllowedHosts; maxBodyBytes?: number } {
+/** HTTP 처리기의 server 옵션 (host · port 제외): allowedOrigins · allowedHosts · maxBodyBytes · publicUrl (정규화된 origin) */
+export function httpServerOptions(config: MextConfig): { allowedOrigins?: AllowedOrigins; allowedHosts?: AllowedHosts; maxBodyBytes?: number; publicUrl?: string } {
   const server = config.server
   return {
     ...(server?.allowedOrigins ? { allowedOrigins: server.allowedOrigins } : {}),
     ...(server?.allowedHosts ? { allowedHosts: server.allowedHosts } : {}),
     ...(server?.maxBodyBytes !== undefined ? { maxBodyBytes: server.maxBodyBytes } : {}),
+    ...(server?.publicUrl !== undefined ? { publicUrl: normalizePublicUrl(server.publicUrl) } : {}),
   }
 }
 
@@ -533,6 +536,11 @@ function validateConfig(value: unknown): MextConfig {
   }
   const maxBodyBytes = (c.server as { maxBodyBytes?: unknown } | undefined)?.maxBodyBytes
   if (maxBodyBytes !== undefined && !isPositiveInteger(maxBodyBytes)) fail("server.maxBodyBytes must be a positive integer (bytes)")
+  const publicUrl = (c.server as { publicUrl?: unknown } | undefined)?.publicUrl
+  if (publicUrl !== undefined) {
+    const problem = publicUrlProblem(publicUrl)
+    if (problem !== undefined) fail(problem)
+  }
   const allowedOrigins = (c.server as { allowedOrigins?: unknown } | undefined)?.allowedOrigins
   if (allowedOrigins !== undefined && typeof allowedOrigins !== "function") {
     if (!Array.isArray(allowedOrigins) || !allowedOrigins.every((o) => typeof o === "string")) {

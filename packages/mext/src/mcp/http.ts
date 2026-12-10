@@ -26,6 +26,7 @@ import { createMetaHandler, type MetaOptions } from "../http/meta.ts"
 import { docsPage, openApiDocuments, type OpenApiDocuments } from "../http/openapi.ts"
 import { assertHttpPaths } from "../http/paths.ts"
 import type { VersionFileEntry } from "../http/version.ts"
+import { effectiveResource, normalizePublicUrl } from "../public-url.ts"
 
 export { MAX_BODY_BYTES }
 
@@ -92,6 +93,12 @@ export interface McpHttpOptions {
     allowedHosts?: AllowedHosts
     /** POST /mcp 본문 상한 (바이트). 기본 MAX_BODY_BYTES (4 MiB). 넘으면 413. route 의 export maxBodyBytes = true 도 이 값 */
     maxBodyBytes?: number
+    /**
+     * 이 서버의 공개 origin (https · loopback 만 http · path 는 없음 또는 "/" · query · fragment · userinfo 금지, 끝 "/" 정규화). 위반 = TypeError.
+     * 보호 자원 메타데이터 resource · 401 resource_metadata 의 기본 origin (oauth.resource 가 있으면 그 값이 우선). 미지정 = 요청 URL origin.
+     * 요청 헤더 (X-Forwarded-* · Forwarded) 는 보지 않는다. Host · Origin 판정 (allowedHosts · allowedOrigins) 에는 쓰지 않는다
+     */
+    publicUrl?: string
   }
   /** serverInfo.name · 안내 문구. 기본 "mext" */
   name?: string
@@ -166,7 +173,10 @@ export interface OAuthResourceOptions {
   /** 인가 서버 issuer URL (1개 이상) */
   authorizationServers: string[]
   scopesSupported?: string[]
-  /** 토큰 대상 자원 ID (RFC 8707). 기본 = 요청 Host 기준 http://<host>/mcp (프록시 · TLS 뒤에서는 지정) */
+  /**
+   * 토큰 대상 자원 ID (RFC 8707). 우선순위 = 이 값 > server.publicUrl + /mcp > 요청 URL origin + /mcp.
+   * 프록시 · TLS · Host 재작성 뒤에서는 server.publicUrl 을 지정한다 (path 까지 바꿀 때만 이 값)
+   */
   resource?: string
   /**
    * 앱 인가 서버의 RFC 8414 메타데이터 (정적 객체, snake_case). 있으면 mext 가 /.well-known/oauth-authorization-server[/issuer 경로] 로 그대로 응답한다.
@@ -214,7 +224,10 @@ export interface McpFetchHandler {
  * SDK 가 요청별 버전 · 헤더 검증 (-32020) · server/discover · Mcp-Param-Command · 2025 레거시 stateless 를 처리.
  * progressToken 있는 2026-07-28 요청 = SSE 응답 (진행률 알림), 그 외 = JSON.
  */
-export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler {
+export function createMcpFetchHandler(rawOptions: McpHttpOptions): McpFetchHandler {
+  // server.publicUrl = 형식 검사 후 정규화 (origin). 이후 모든 결정이 이 값을 쓴다
+  const options: McpHttpOptions =
+    rawOptions.server?.publicUrl === undefined ? rawOptions : { ...rawOptions, server: { ...rawOptions.server, publicUrl: normalizePublicUrl(rawOptions.server.publicUrl) } }
   // ctx.app = 프로세스당 1회. 명령어 · route · auth 가 공유
   const app = options.app ? onceApp(options.app) : undefined
   const authContext: McpAuthContext = { app: async () => (app ? await app() : undefined) }
@@ -270,7 +283,8 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
   const sseHandler = createMcpHandler(factory, { ...sdkOptions, responseMode: "sse" })
 
   const allowedHosts = options.server?.allowedHosts
-  const authServerMetadata = authorizationServerMetadataRoute(options.oauth, report)
+  const authServerMetadata = authorizationServerMetadataRoute(options.oauth, options.server?.publicUrl, report)
+  warnResourceOrigin(options.oauth, options.server?.publicUrl, report)
   const httpApi = options.api === undefined ? undefined : httpApiHandler(options, onceApp(app), resourceUpdated, report, maxBodyBytes, originOk, authContext)
   const meta = options.meta === undefined ? undefined : metaHandler(options, options.meta, report, authContext)
 
@@ -288,7 +302,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
     const oauth = options.oauth
     if (oauth && (url.pathname === PROTECTED_RESOURCE_METADATA_PATH || url.pathname === protectedResourceMetadataPath())) {
       if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" })
-      return jsonResponse(200, protectedResourceMetadata(oauth, url))
+      return jsonResponse(200, protectedResourceMetadata(oauth, options.server?.publicUrl, url))
     }
     if (authServerMetadata && url.pathname === authServerMetadata.path) {
       const head = request.method === "HEAD"
@@ -339,7 +353,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): McpFetchHandler 
         assertCallerFields(principal, "auth")
       } catch (error) {
         if (isMextError(error, "UNAUTHENTICATED")) {
-          return unauthenticatedResponse(error, id, oauth ? resourceMetadataUrl(oauth, url) : undefined)
+          return unauthenticatedResponse(error, id, oauth ? resourceMetadataUrl(oauth, options.server?.publicUrl, url) : undefined)
         }
         report(error)
         return jsonResponse(500, rpcError(-32_603, "Internal server error", undefined, id))
@@ -492,7 +506,7 @@ function routeGuard(
 ): RouteGuard {
   const warned = new Set<string>()
   const challenge = (error: MextError<"UNAUTHENTICATED">, request: Request): Response => {
-    const metadata = options.oauth ? resourceMetadataUrl(options.oauth, new URL(request.url)) : undefined
+    const metadata = options.oauth ? resourceMetadataUrl(options.oauth, options.server?.publicUrl, new URL(request.url)) : undefined
     return jsonResponse(401, { error: error.toJSON() }, { "WWW-Authenticate": bearerChallenge(error, metadata) })
   }
   return {
@@ -559,7 +573,7 @@ function httpApiHandler(
     report,
     maxBodyBytes,
     originAllowed: originOk,
-    challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, url) : undefined),
+    challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, options.server?.publicUrl, url) : undefined),
     ...(options.auth ? { auth: options.auth } : {}),
     ...(options.instrumentation ? { instrumentation: options.instrumentation } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
@@ -594,7 +608,7 @@ function metaHandler(
     ...(api ? { api } : {}),
     ...(auth ? { auth } : {}),
     authContext,
-    challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, url) : undefined),
+    challenge: (error, url) => bearerChallenge(error, options.oauth ? resourceMetadataUrl(options.oauth, options.server?.publicUrl, url) : undefined),
     report,
     routePaths: new Set((options.routes ?? []).map((r) => r.path)),
   })
@@ -841,21 +855,56 @@ function protectedResourceMetadataPath(): string {
   return `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_PATH}`
 }
 
-/** oauth.authorizationServerMetadata 의 응답 경로 · 본문 (없음 = undefined). resource origin 이 issuer origin 과 다르면 경고 1회 */
+/** origin 파싱. 실패 = undefined (경고 비교만 건너뛴다. oauth.resource 의 형식 오류는 요청 시점에 기존대로 처리) */
+function originOf(value: string): string | undefined {
+  try {
+    return new URL(value).origin
+  } catch {
+    return undefined
+  }
+}
+
+/** 경고 비교 대상 = 설정값만 (oauth.resource ?? server.publicUrl). 둘 다 없음 · oauth.resource 파싱 실패 = 비교 없음 */
+function configuredResource(oauth: OAuthResourceOptions, publicUrl: string | undefined): { source: string; origin: string } | undefined {
+  if (oauth.resource !== undefined) {
+    const origin = originOf(oauth.resource)
+    return origin === undefined ? undefined : { source: "oauth.resource", origin }
+  }
+  if (publicUrl !== undefined) return { source: "server.publicUrl", origin: new URL(publicUrl).origin }
+  return undefined
+}
+
+/** oauth.resource origin 이 server.publicUrl origin 과 다르면 경고 1회 (오류 아님). oauth.resource 파싱 실패 = 건너뜀 */
+function warnResourceOrigin(oauth: OAuthResourceOptions | undefined, publicUrl: string | undefined, report: (error: unknown) => void): void {
+  if (!oauth || oauth.resource === undefined || publicUrl === undefined) return
+  const resourceOrigin = originOf(oauth.resource)
+  if (resourceOrigin === undefined) return
+  const publicOrigin = new URL(publicUrl).origin
+  if (resourceOrigin !== publicOrigin) {
+    report(
+      new Error(
+        `oauth.resource origin ${resourceOrigin} differs from server.publicUrl origin ${publicOrigin}. oauth.resource wins for the OAuth resource, so clients use ${resourceOrigin}. Make them the same origin, or drop one`,
+      ),
+    )
+  }
+}
+
+/** oauth.authorizationServerMetadata 의 응답 경로 · 본문 (없음 = undefined). 비교 대상 (oauth.resource ?? server.publicUrl) origin 이 issuer origin 과 다르면 경고 1회 */
 function authorizationServerMetadataRoute(
   oauth: OAuthResourceOptions | undefined,
+  publicUrl: string | undefined,
   report: (error: unknown) => void,
 ): { path: string; document: OAuthAuthorizationServerMetadata } | undefined {
   const document = oauth?.authorizationServerMetadata
   if (!oauth || !document) return undefined
   const path = authorizationServerMetadataPath(document.issuer)
-  if (oauth.resource !== undefined) {
+  const target = configuredResource(oauth, publicUrl)
+  if (target !== undefined) {
     const issuerOrigin = new URL(document.issuer).origin
-    const resourceOrigin = new URL(oauth.resource).origin
-    if (issuerOrigin !== resourceOrigin) {
+    if (issuerOrigin !== target.origin) {
       report(
         new Error(
-          `oauth.authorizationServerMetadata.issuer origin ${issuerOrigin} differs from oauth.resource origin ${resourceOrigin}. Clients look up the metadata at the issuer origin (${issuerOrigin}${path}), so make that origin reach this server (reverse proxy) or serve it there`,
+          `oauth.authorizationServerMetadata.issuer origin ${issuerOrigin} differs from ${target.source} origin ${target.origin}. Clients look up the metadata at the issuer origin (${issuerOrigin}${path}), so make that origin reach this server (reverse proxy) or serve it there`,
         ),
       )
     }
@@ -863,19 +912,20 @@ function authorizationServerMetadataRoute(
   return { path, document }
 }
 
-function resourceOf(oauth: OAuthResourceOptions, url: URL): string {
-  return oauth.resource ?? `${url.origin}${MCP_PATH}`
+/** 요청별 실효 resource (oauth.resource > server.publicUrl + /mcp > 요청 URL origin + /mcp). public-url.ts 의 결정 함수 */
+function resourceOf(oauth: OAuthResourceOptions, publicUrl: string | undefined, url: URL): string {
+  return effectiveResource(oauth.resource, publicUrl, url)
 }
 
-function resourceMetadataUrl(oauth: OAuthResourceOptions, url: URL): string {
-  const resource = new URL(resourceOf(oauth, url))
+function resourceMetadataUrl(oauth: OAuthResourceOptions, publicUrl: string | undefined, url: URL): string {
+  const resource = new URL(resourceOf(oauth, publicUrl, url))
   const path = resource.pathname.replace(/\/$/, "")
   return `${resource.origin}${PROTECTED_RESOURCE_METADATA_PATH}${path}`
 }
 
-function protectedResourceMetadata(oauth: OAuthResourceOptions, url: URL): Record<string, unknown> {
+function protectedResourceMetadata(oauth: OAuthResourceOptions, publicUrl: string | undefined, url: URL): Record<string, unknown> {
   const doc: Record<string, unknown> = {
-    resource: resourceOf(oauth, url),
+    resource: resourceOf(oauth, publicUrl, url),
     authorization_servers: [...oauth.authorizationServers],
     bearer_methods_supported: ["header"],
   }
