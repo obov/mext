@@ -199,7 +199,8 @@ const S = {
   filter: "",
   tab: "history",
   history: [],
-  audit: [],
+  audit: [], // AuditEvent[] (auditLog 의 value, 화면 표시용)
+  auditLog: [], // { seq, value }[] (seq = ui-server 가 붙인 번호, §6 seq)
   deliveries: [], // 이벤트 관측 레코드 (GET /api/deliveries · { type: "events" })
   eventsFilter: { name: "", outcome: "" },
   scenarios: [],
@@ -774,6 +775,25 @@ function mergeEvents(base, extra) {
   }
   return out.length > EVENTS_LIMIT ? out.slice(out.length - EVENTS_LIMIT) : out
 }
+/** 보관분 (오래된 것부터) + 그 스냅숏의 마지막 seq → { seq, value }[]. i 번째 (0부터, 길이 L) 의 seq = last − L + 1 + i */
+function withSeq(list, last) {
+  return list.map((value, i) => ({ seq: last - list.length + 1 + i, value }))
+}
+/**
+ * seq 로 잇기 (레코드 종류 무관): base 뒤에 extra 중 seq > 지금까지의 마지막 seq 인 것만 붙인다.
+ * 중복 판정 = seq 뿐 (내용이 같아도 seq 가 다르면 다른 레코드). 상한을 넘으면 오래된 것부터 버린다
+ */
+function mergeSeq(base, extra, limit = EVENTS_LIMIT) {
+  const out = [...base]
+  let last = out.length ? out[out.length - 1].seq : 0
+  for (const x of extra) {
+    if (x.seq > last) {
+      out.push(x)
+      last = x.seq
+    }
+  }
+  return out.length > limit ? out.slice(out.length - limit) : out
+}
 /** 전달 행의 색 · 문구. fmt = 시각 표시 함수 */
 function describeDelivery(d, fmt) {
   const cls = d.outcome === "delivered" ? "ok" : d.outcome === "pending" ? "warn" : "bad"
@@ -1141,11 +1161,37 @@ async function runScenario(file) {
   renderSide()
 }
 
+function setAudit(log) {
+  S.auditLog = log
+  S.audit = log.map((x) => x.value)
+}
+/** GET /api/audit → { seq, value }[] (X-Mext-Audit-Seq = 같은 스냅숏의 마지막 seq) */
+async function loadAudit() {
+  const response = await api("/api/audit")
+  if (!response.ok) throw new Error(response.statusText)
+  const list = await response.json()
+  return withSeq(list, Number(response.headers.get("X-Mext-Audit-Seq")) || 0)
+}
+
+let listenConnection = 0
 /** 호출 기록 · 감사 이벤트 스트림 (끊기면 다시) */
 async function listen() {
   for (;;) {
     try {
       const response = await api("/api/events")
+      // 감사: 스트림을 연 뒤 보관분을 다시 받는다 (초기 로드 · 끊긴 사이를 메운다). 받는 동안 감사 줄은 모아 뒀다 seq 로 합친다 (§6 갱신)
+      // 앞 연결의 늦은 응답이 새 목록을 덮지 않게 연결 차례를 본다
+      const connection = ++listenConnection
+      let auditLoading = true
+      const auditBuffered = []
+      void loadAudit()
+        .then((log) => connection === listenConnection && setAudit(mergeSeq(log, auditBuffered)))
+        .catch(() => connection === listenConnection && setAudit(mergeSeq(S.auditLog, auditBuffered)))
+        .finally(() => {
+          auditLoading = false
+          renderSide()
+          if (S.cards.some((c) => c.record)) renderCenter()
+        })
       // (재)연결마다 보관분을 다시 받아 끊긴 사이의 레코드를 메운다. 받는 동안 스트림 레코드는 모아 뒀다 합친다 (내용으로 중복 제거)
       let loading = true
       const buffered = []
@@ -1165,7 +1211,12 @@ async function listen() {
           else S.deliveries = mergeEvents(S.deliveries, [event.record])
           renderSide()
         } else if (event.type === "audit") {
-          S.audit.push(event.event)
+          const entry = { seq: event.seq, value: event.event }
+          if (auditLoading) {
+            auditBuffered.push(entry)
+            continue
+          }
+          setAudit(mergeSeq(S.auditLog, [entry]))
           renderSide()
           if (S.cards.some((c) => c.record)) renderCenter()
         }
@@ -1201,12 +1252,13 @@ async function start() {
   S.state = await getJson("/api/state")
   const usable = S.state.profiles.filter((p) => p.available)
   S.profile = AUTO && S.state.profiles.some((p) => p.name === AUTO.as) ? AUTO.as : (usable.find((p) => p.name === S.state.default) || usable[0] || S.state.profiles[0]).name
-  ;[S.history, S.audit, S.deliveries] = await Promise.all([getJson("/api/history"), getJson("/api/audit"), getJson("/api/deliveries")])
+  ;[S.history, S.deliveries] = await Promise.all([getJson("/api/history"), getJson("/api/deliveries")])
   renderSide()
+  // 감사 보관분은 listen 이 스트림을 연 뒤 받는다. 시나리오 · 명령어 목록을 기다리지 않는다
+  void listen()
   await loadScenarios()
   S.selected = decodeURIComponent(location.hash.slice(1)) || null
   await reload()
-  void listen()
 }
 window.addEventListener("hashchange", () => {
   const id = decodeURIComponent(location.hash.slice(1))
