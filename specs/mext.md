@@ -1188,7 +1188,6 @@ MRTR             ctx.ask 2라운드 이상                                      
 Feedback         feedback 명령어 · ref 영수증                                                        지원, MEXT_SECRET 권장
                  (없으면 다른 isolate 의 ref = status recorded 이지만 실패 정보 연결 없음. 오류는 아니다. rate limit 은 isolate 별)
 화면 · 소스맵    UI 자원 (ui://) resources/read · feedback.view 소스맵 해석 (frames)                  지원 (handler.js 모듈 표, 폴더 URL 무관)
-                 미구현: 모듈 표의 화면 · 소스맵 항목 (MYA-355)
 검증 전 (공식 지원 아님, 동작할 수 있음)
                  progress SSE · listen ack · OpenAPI 문서 · approval ask/client (MRTR 과 같은 requestState 경로)
 
@@ -1204,6 +1203,7 @@ OTel span        자동 연결이 변수 specifier 동적 import 라 번들되�
 
 시험: tests/workerd.test.ts = 실제 `mext build` 산출물 (npm pack 한 패키지 설치) 을 wrangler 와 같은 설정으로 번들해 workerd 바이너리
 (devDependency, 버전 고정) 로 실행. 서비스 하나 = isolate 하나 (secret 공유 · 미공유 서비스로 isolate 간 동작 검증). examples/14-workers 도 같은 경로.
+화면 · 소스맵 = 같은 .mext 의 handler.js 를 Node 에서 띄운 결과 (UI 자원 목록 · read · feedback.view frames) 와 같아야 한다.
 npm run check 에 포함, 단독 실행 = npm run test:workerd. CI = setup-node npm 캐시. 예전 · 새 handler.js 산출물 모두 Node 회귀 테스트.
 
 app 시작 · 종료 hook. `mext.config.ts` 의 `onStart` · `onClose`
