@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { join, resolve } from "node:path"
+import type { AuditEvent } from "../audit.ts"
 import { CallError } from "../client/typed.ts"
 import type { CommandInfo, CommandList, InputAnswer, InputRequestInfo } from "../client/types.ts"
 import type { RemoteTool } from "../remote/client.ts"
@@ -13,7 +14,7 @@ import type { AgentClient } from "./agent.ts"
 import { isViewTool, readViewResource, resourceWarnings } from "./app.ts"
 import { startSandboxServer, viewCsp, type SandboxServer, type UiApps } from "./apps.ts"
 import { permissionsAllow } from "./apps-sandbox.ts"
-import { InspectUsageError, orderedBody, toolResultOf, type ErrorBody, type InspectCallOptions, type Inspector, type InspectTarget } from "./inspector.ts"
+import { InspectUsageError, orderedBody, toolResultOf, type ErrorBody, type InspectCallOptions, type Inspector, type InspectorEvent, type InspectTarget } from "./inspector.ts"
 import { INSPECT_DIR } from "./profiles.ts"
 import { appendStep, listErrorBody, loadScenario, runScenario, ScenarioFileError, SCENARIOS_DIR, stepFromRecord } from "./scenario.ts"
 
@@ -30,6 +31,10 @@ export const UI_TOKEN_HEADER = "x-mext-inspect"
 const UI_HOST = "127.0.0.1"
 const MAX_BODY = 1024 * 1024
 const KEEPALIVE_MS = 15_000
+/** GET /api/audit 의 마지막 seq 헤더 (specs/inspector.md §6 seq) */
+const UI_AUDIT_SEQ_HEADER = "x-mext-audit-seq"
+/** seq 를 붙여 보관하는 감사 이벤트 수 (Inspector 보관 상한과 같다) */
+const AUDIT_KEEP = 500
 /** inspect/scenarios 안의 파일 이름만 (경로 구분자 · 상위 폴더 없음) */
 const SCENARIO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/
 
@@ -90,6 +95,19 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const scenariosDir = join(resolve(options.cwd), INSPECT_DIR, SCENARIOS_DIR)
   const calls = new Map<string, ActiveCall>()
   const streams = new Set<ServerResponse>()
+  /** 열린 /api/events 스트림의 한 줄 쓰기 */
+  const eventSinks = new Set<(line: unknown) => void>()
+  /**
+   * 감사 이벤트 + seq (프로세스 안 단조 증가, 1부터). AuditEvent 에 ID 가 없어 화면의 고유 ID · 커서로 쓴다 (§6 seq).
+   * GET /api/audit 본문 · X-Mext-Audit-Seq 와 스트림 줄이 같은 보관분에서 나온다
+   */
+  const audits: { seq: number; event: AuditEvent }[] = []
+  let auditSeq = 0
+  const keepAudit = (event: AuditEvent): number => {
+    audits.push({ seq: ++auditSeq, event })
+    if (audits.length > AUDIT_KEEP) audits.splice(0, audits.length - AUDIT_KEEP)
+    return auditSeq
+  }
   let callSeq = 0
   let port = 0
   const apps = options.apps
@@ -377,7 +395,13 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       inspector.clearHistory()
       json(res, 200, { ok: true })
     },
-    "GET /api/audit": (_req, res) => json(res, 200, inspector.auditEvents()),
+    "GET /api/audit": (_req, res) =>
+      json(
+        res,
+        200,
+        audits.map((a) => a.event),
+        { [UI_AUDIT_SEQ_HEADER]: String(audits.length ? audits[audits.length - 1]!.seq : 0) },
+      ),
     "GET /api/deliveries": (_req, res) => json(res, 200, inspector.eventObservations()),
     "GET /api/scenarios": (_req, res) => {
       const names = existsSync(scenariosDir)
@@ -449,10 +473,10 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     },
     "GET /api/events": (_req, res) => {
       const send = ndjson(res)
-      const unsubscribe = inspector.subscribe((event) => send(event))
+      eventSinks.add(send)
       streams.add(res)
       res.on("close", () => {
-        unsubscribe()
+        eventSinks.delete(send)
         streams.delete(res)
       })
     },
@@ -544,6 +568,19 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       throw Object.assign(error as Error, { sandbox: true })
     }
   }
+  // 보관분에 차례로 seq 를 붙이고 같은 차례 (동기) 에 구독해 빈틈이 없다. 스트림마다 같은 seq 를 받는다
+  for (const event of inspector.auditEvents().slice(-AUDIT_KEEP)) keepAudit(event)
+  const unsubscribeInspector = inspector.subscribe((event: InspectorEvent) => {
+    const line = event.type === "audit" ? { type: "audit", event: event.event, seq: keepAudit(event.event) } : event
+    for (const send of eventSinks) {
+      // 한 스트림의 실패가 다른 스트림의 줄을 막지 않는다
+      try {
+        send(line)
+      } catch {
+        /* 그 스트림은 close 에서 정리된다 */
+      }
+    }
+  })
   const keepalive = setInterval(() => {
     for (const res of streams) res.write("\n")
   }, KEEPALIVE_MS)
@@ -556,6 +593,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     ...(sandbox ? { sandbox: { origin: sandbox.origin, port: sandbox.port } } : {}),
     async close() {
       clearInterval(keepalive)
+      unsubscribeInspector()
       await sandbox?.close()
       for (const active of calls.values()) active.controller.abort(new Error("Cancelled."))
       server.closeAllConnections()
@@ -564,8 +602,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   }
 }
 
-function json(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" })
+function json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { ...headers, "content-type": "application/json; charset=utf-8" })
   res.end(JSON.stringify(body))
 }
 

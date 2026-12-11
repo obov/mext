@@ -190,12 +190,12 @@ POST /api/call              { id, input, as, confirmed? } → 응답 = NDJSON �
                             브라우저가 스트림을 닫음 = 취소 (호출 signal abort → 진행 중 요청 종료 · task 는 tasks/cancel)
 POST /api/call/input        { call, request, answer } 입력 요청의 답 (true · false · { action, content }). 대기 중인 요청이 아니면 404
 GET  /api/history           CallRecord[] (오래된 것부터). DELETE = 비움
-GET  /api/audit             AuditEvent[] (오래된 것부터, §6). 감사 출처 없음 = []
+GET  /api/audit             AuditEvent[] (오래된 것부터, §6). 감사 출처 없음 = []. 헤더 X-Mext-Audit-Seq = 마지막 이벤트의 seq (없음 = 0, §6 seq)
 GET  /api/scenarios         inspect/scenarios/*.json 목록 { file, name, description?, steps, error? } (형식 오류 = error 에 문제 목록)
 POST /api/scenarios/run     { file, bail? } → NDJSON: { type: "step", step: StepResult } … { type: "result", result: ScenarioResult }
 POST /api/scenarios/append  { file, record } 호출 기록 (ID) 을 시나리오 단계로 덧붙인다 (§3 --save). file = inspect/scenarios 안의 <이름>.json 만
 GET  /api/deliveries        EventObservation[] (오래된 것부터, §6.1). 관측 출처 없음 = []
-GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", record } (다른 탭 · 시나리오 실행의 호출 포함) · { type: "audit", event } (§6) ·
+GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", record } (다른 탭 · 시나리오 실행의 호출 포함) · { type: "audit", event, seq } (§6) ·
                             { type: "events", record: EventObservation } (§6.1)
 ```
 
@@ -259,8 +259,16 @@ mext dev      대상이 이 프로젝트의 mext dev (대상 URL = .mext/dev/loc
               프로그램 API 로 직접 연결할 수 있다: createInspector({ audit: 감사 출처 }). 예 = 프로젝트의 감사 저장소를 읽는 출처,
               같은 프로세스에서 서버를 띄운 테스트의 audit.sink 를 잇는 출처 (auditChannel())
 Inspector     받은 이벤트를 최근 500건 보관 (auditEvents()) · subscribe(listener) 로 전달 ({ type: "audit", event }). close() = 출처 연결 해제
-              웹 UI = /api/events 의 { type: "audit", event } · GET /api/audit
+              웹 UI = /api/events 의 { type: "audit", event, seq } · GET /api/audit
               프로필의 비밀 값 (환경변수에서 읽은 값) 이 이벤트 안에 있으면 [redacted] (§2 출력)
+seq           웹 UI 서버 (mext inspect ui) 가 받은 감사 이벤트마다 붙이는 프로세스 안 단조 증가 번호 (1부터). AuditEvent 에는 ID 가 없고
+              내용이 같은 서로 다른 이벤트가 있을 수 있어 seq 가 화면의 고유 ID · 커서다. AuditEvent · @obov/mext/inspect 공개 타입은 그대로
+              시작 시 Inspector 보관분 (auditEvents()) 에 차례로 부여한다. 웹 UI 서버도 최근 500건을 seq 와 함께 보관한다
+              GET /api/audit 본문 = 그 보관분 (AuditEvent[]), X-Mext-Audit-Seq = 같은 스냅숏의 마지막 seq. 본문 i 번째 (0부터, 길이 L) 의 seq = N − L + 1 + i
+갱신          페이지는 (재)연결마다 /api/events 스트림을 먼저 열고 감사 줄을 모아 둔 채 GET /api/audit 를 다시 받는다
+              감사 목록 = 보관분 + 모아 둔 줄 중 seq > 보관분 마지막 seq. 이후 줄 = seq > 목록 마지막 seq 일 때만 붙인다
+              보관분 실패 = 그 스트림을 끊고 다시 연결해 재조회한다. 앞 연결의 늦은 보관분 응답은 버린다
+              중복 판정 = seq (내용 비교 없음). 화면 보관 500건, 넘으면 오래된 것부터 버린다. 끊긴 동안 500건을 넘게 쌓인 이벤트는 복구하지 않는다
 화면          시간 · 명령어 · outcome (success · error · denied · hidden) · 표면 · 행위자 · client · 승인 신호 · 대상 · 요약. 누르면 이벤트 전체
               호출 결과 옆 = 그 호출의 이벤트 (trace ID 가 같은 것)
 호출과 잇기   Inspector 는 호출마다 새 trace ID 를 만들어 tools/call 요청의 params._meta.traceparent (W3C trace context) 로 싣는다
