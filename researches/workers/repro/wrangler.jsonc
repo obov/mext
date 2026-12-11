@@ -1,0 +1,6 @@
+{
+  "name": "mext-01",
+  "main": "../examples/01-minimal/.mext/handler.js",
+  "compatibility_date": "2026-01-31",
+  "compatibility_flags": ["nodejs_compat"]
+}

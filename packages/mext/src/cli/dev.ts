@@ -246,7 +246,7 @@ interface ServerChild {
 }
 
 /** 자식 엔트리. tsc 빌드 (.js) · 원본 (.ts) 모두 이 모듈과 같은 확장자 */
-const CHILD_ENTRY = fileURLToPath(new URL(`./dev-server${extname(fileURLToPath(import.meta.url))}`, import.meta.url))
+const CHILD_ENTRY = (): string => fileURLToPath(new URL(`./dev-server${extname(fileURLToPath(import.meta.url))}`, import.meta.url))
 
 /** 요청 · 응답에서 중계하지 않는 hop-by-hop 헤더 */
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-connection", "upgrade", "te", "trailer"])
@@ -322,7 +322,7 @@ class DevSupervisor {
     if (this.pending) this.stop(this.pending)
     const child: ServerChild = {
       seq: ++this.seq,
-      proc: fork(CHILD_ENTRY, [], {
+      proc: fork(CHILD_ENTRY(), [], {
         cwd: this.cwd,
         // node --test 의 실행 옵션은 자식에 넘기지 않는다 (--conditions 등은 유지)
         execArgv: process.execArgv.filter((a) => !a.startsWith("--test")),

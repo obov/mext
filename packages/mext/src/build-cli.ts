@@ -27,7 +27,8 @@ export const CLI_BIN_FILE = "bin.js"
 export const CLI_NODE_ENGINE = ">=22"
 
 /** 고객 CLI 런타임 엔트리 (src = .ts, dist = .js: 이 파일과 같은 확장자) */
-const RUNTIME_ENTRY = fileURLToPath(new URL(`./client/main${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url))
+// 함수 = 모듈 평가 때 import.meta.url 을 읽지 않는다 (번들된 런타임 · import.meta.url 없음)
+const RUNTIME_ENTRY = (): string => fileURLToPath(new URL(`./client/main${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url))
 const ENTRY_ID = "\0mext-customer-cli"
 
 export interface CustomerCliBuild {
@@ -100,7 +101,7 @@ export async function buildCustomerCli(options: BuildCustomerCliOptions): Promis
     throw new MextBuildError([{ code: "INVALID_CONFIG", message: `cli.errors file not found: ${cli.errors}` }])
   }
   const entry = [
-    `import { main } from ${JSON.stringify(RUNTIME_ENTRY)}`,
+    `import { main } from ${JSON.stringify(RUNTIME_ENTRY())}`,
     ...(errorsFile !== undefined ? [`import formatError from ${JSON.stringify(errorsFile)}`] : []),
     "",
     errorsFile !== undefined

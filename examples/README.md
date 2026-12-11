@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-예제 12개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
+예제 14개. 각 폴더 README 에 전체 시나리오 (CLI · 원격 · MCP · 빌드).
 
 ## 준비 (저장소 루트, 1회)
 
@@ -56,6 +56,9 @@ npm run build                                   # commands/ 없이 Skill 만: .m
 
 cd ../13-events
 npm run dev                                     # MCP Events (공유 SQLite store). 다른 터미널 npm run mext -- run orders pay o-1 4200 --customer ada · npm run ship
+
+cd ../14-workers
+npm run dev:worker                              # mext build + wrangler dev (로컬 workerd, 로그인 불필요). 배포 = npm run deploy (README)
 ```
 
 ## 서버로 실행 (원격 CLI · MCP)
@@ -84,3 +87,4 @@ npx mext run --url http://127.0.0.1:3100/mcp greet Ada   # 터미널 2
 | [11-todo-app](11-todo-app/README.md) | MCP Apps 호스트 실측: 할 일 화면 · 화면 전용 명령어 2개 · `needsApproval` 경로 · 감사 NDJSON · 요청 기록 프록시 · 시험 L1 ~ L4 |
 | [12-skills-plugin](12-skills-plugin/README.md) | plugin 전용 (commands/ 없음): Skill 하나를 ChatGPT · Claude plugin 으로 · `skills.exclude` · 업로드 ZIP |
 | [13-events](13-events/README.md) | MCP Events 운영형: 공유 SQLite store (참조 구현) · `ctx.emit(정의)` · 요청 밖 발행 (`createPublisher`) · 구독 필터 · 수신권 · 외부 표현 · `mext test --target openai` events 단계 |
+| [14-workers](14-workers/README.md) | Cloudflare Workers 배포: `.mext/handler.js` = wrangler `main` · `nodejs_compat` · auth · `server.publicUrl` (env) · `ctx.ask` 2라운드 (`MEXT_SECRET`) · 미지원 기능의 동작 · 제약 |

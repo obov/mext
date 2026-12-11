@@ -980,6 +980,8 @@ Skill 은 Command 없이도 배포된다: commands/ 없이 skills/ 와 plugin �
 13-events          MCP Events 운영형 (§11.3): 공유 SQLite EventStore (참조 구현, store.durable) · 명령어 ctx.emit(정의) · 구독 인자 필터 (match) · 수신권 (canReceive) · 외부 표현 (external) ·
                    요청 밖 발행 (createPublisher, 배치 스크립트) · 별도 CLI 프로세스가 낸 이벤트를 서버 worker 가 전달 · 재시작 뒤 미전달 이벤트 전달 ·
                    mext test --target openai events 단계 (CI, 가상 callback 호스트)
+14-workers         Cloudflare Workers 최소 배포 (§10.1): 명령어 · route · auth (Bearer) · server.publicUrl (env) · wrangler.jsonc (nodejs_compat) ·
+                   MEXT_SECRET (wrangler secret). CI = mext build 산출물을 workerd 로 실행 (wrangler 배포 없음)
 ```
 
 예제별 README = CLI 실행 예시 · `curl` POST 예시 · MCP 클라이언트 등록 예시.
@@ -1110,7 +1112,7 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 ├── manifest.json        schemaVersion · mextVersion · buildId · manifestHash · tools · namespaces · commands
 │                        · resources · prompts · routes (+ 모듈 경로)
 ├── server.js            운영 엔트리. node .mext/server.js [--stdio] = mext start. PORT · HOST 환경변수
-├── handler.js           export default { fetch(request, ...rest) } (Web Request → Response). 다른 런타임 · 플랫폼 연결용
+├── handler.js           export default { fetch(request, ...rest) } (Web Request → Response). 다른 런타임 · 플랫폼 연결용 (§10.1)
 │                        rest 중 waitUntil 함수를 가진 객체 = 응답 후 실행 유지 수단 (tasks, §12.6)
 ├── config.js            mext.config.ts 번들
 ├── instrumentation.js   instrumentation.ts 가 있을 때
@@ -1129,6 +1131,75 @@ stdio         감시 없음 (MCP 클라이언트가 프로세스를 재실행)
 help · tools/list · UNKNOWN_COMMAND · 권한 거부는 manifest 만으로 응답. 명령어 모듈은 실행할 때 import (입력 검증은 모듈의 Zod 스키마).
 handler.js 초기화 (manifest 검증 · instrumentation register · config) = 첫 요청에서 1회. 실패 = 500 + JSON-RPC 오류, 다음 요청에서 재시도.
 manifest 의 `mextVersion` ≠ 설치된 `@obov/mext` 버전 · `schemaVersion` 불일치 = 시작 오류. 소스 스캔으로 대체하지 않는다.
+
+### 10.1 handler.js 이식성 · Cloudflare Workers
+
+handler.js 는 Node 밖 런타임 (Workers · Deno · Bun 등) 에서 번들러로 묶어 쓰는 엔트리다. 런타임별 분기를 두지 않고, 아래 이식성 규칙을 지키는 것으로 동작한다.
+
+```text
+생성 형태        handler.js 가 manifest 와 모듈 표를 정적으로 참조한다 (번들러가 따라갈 수 있는 정적 specifier):
+                   import manifest from "./manifest.json" with { type: "json" }
+                   export default createFetchHandler(<.mext 폴더 URL | undefined>, { manifest, modules: { "<manifest 모듈 경로>": () => import("./<경로>"), … } })
+                 폴더 URL = import.meta.url 이 문자열일 때만 (없는 런타임 = undefined). 모듈 표 키 = manifest 가 쓰는 모듈 경로
+                 (commands · policies · resources · prompts · routes · versions · config · instrumentation · openapi)
+모듈 로드        표에 있으면 표의 함수, 없으면 폴더 URL 기준 파일 import (지금 동작). 지연 로딩 유지 = 명령어 모듈은 실행할 때 import
+manifest 검증    지금과 같다 (첫 요청 초기화, schemaVersion · mextVersion 비교). manifest.json 이 없으면 handler.js import 시점 실패
+버전             설치된 mext 버전 = 패키지에 묶인 상수 (package.json 을 읽지 않는다). 상수 = package.json version (테스트로 고정)
+전역 범위        런타임 경로 모듈은 import 시점에 난수 · 타이머 · I/O 를 하지 않는다 (처음 쓸 때 만든다).
+                 import.meta.url 은 함수 안에서만 읽는다. 빌드 · dev 전용 모듈도 배럴로 들어오므로 같은 규칙
+예전 handler.js  createFetchHandler(폴더 URL) 만 넘기는 예전 산출물 = 그대로 동작 (Node · Bun)
+server.js        변경 없음 (Node 전용 엔트리, 파일 import 그대로)
+공개 export      HANDLER_JS (예전 handler.js 원문) = deprecated, 값 유지. handlerJs(manifest, files) = 지금 산출물 원문
+```
+
+Cloudflare Workers (공식 지원 대상)
+
+```text
+배포             wrangler 의 main = .mext/handler.js. wrangler (esbuild) 가 @obov/mext · 의존성을 함께 번들한다. 예제 = examples/14-workers
+필요 설정        compatibility_flags = ["nodejs_compat"] (mext 가 node 내장 모듈을 쓴다). compatibility_date 하한을 코드로 강제하지 않는다
+공식 지원 기준  compatibility_date 2025-04-01 이상 + nodejs_compat. 예제 · 권장 = 2026-12-09
+검증한 날짜      workerd 1.20261209.1 (테스트 고정): 2025-04-01 · 2025-09-15 · 2026-01-31 · 2026-12-09 = 아래 표 전 항목 통과
+                 (2025-08-14 · 2025-08-31 도 1회 통과). 2025-03-31 = process.env 에 텍스트 바인딩이 없어 PUBLIC_URL · MEXT_SECRET 을
+                 못 읽는다 (publicUrl · isolate 간 MRTR · Feedback 실패) → 지원 밖. 번들 = wrangler 4.173.1 설정 (esbuild 0.28.2 ·
+                 @cloudflare/unenv-preset 2.16.2). wrangler dev --local 4.62 · 4.173.1 로 예제 실행 확인. 실제 Cloudflare 엣지 = 미검증
+                 (MYA-263 실측). wrangler 4.173 은 node >=22.19 필요 (mext 최소 22.18 보다 높다, 배포 도구 요건)
+import.meta.url  2026-11-17 이후 = file:///bundle/<모듈> (새 module registry), 이전 = 없음. 둘 다 테스트
+비밀             MEXT_SECRET = Workers secret (wrangler secret put) 또는 vars. process.env 로 읽힌다
+                 (nodejs_compat + compatibility_date ≥ 2025-04-01 = nodejs_compat_populate_process_env 기본, 텍스트 바인딩만).
+                 workerd 테스트로 확인: 바인딩을 준 isolate 만 process.env.MEXT_SECRET 이 있다. 로컬 wrangler dev = .dev.vars.
+                 요청 안에서 읽힌다 (전역 범위에서 읽지 않음). 다른 isolate 가 같은 키를 쓰려면 필수 (아래 표)
+isolate          요청마다 다른 isolate 일 수 있다. 메모리 상태 · 타이머는 isolate 안에서만 유효. 응답 뒤 실행 = waitUntil (약 30초)
+한도 (참고)      스크립트 64 MiB · 시작 (전역 실행) CPU 1초 · 메모리 128MB · 요청 CPU Free 10ms · Paid 기본 30초 (Cloudflare 문서, 2026-12 기준)
+```
+
+기능별 지원 (공식 지원 = workerd 테스트 (위 날짜 4개, isolate 두 개 포함) 로 검증한 항목만)
+
+```text
+MCP              initialize · server/discover · tools/list · tools/call (execute · help)             지원
+HTTP             routes · HTTP API (GET · POST, 인증 포함)                                           지원
+인증             auth · OAuth PRM · 401 resource_metadata · server.publicUrl (env) · ctx.publicUrl   지원 (X-Forwarded-* · Forwarded 위조 무시 검증)
+MRTR             ctx.ask 2라운드 이상                                                                지원, isolate 간 = MEXT_SECRET 필수
+                 (없으면: 같은 isolate 안 = 성공, 다른 isolate 로 간 재시도 = INVALID_ARGUMENT, issues[0].path = requestState)
+Feedback         feedback 명령어 · ref 영수증                                                        지원, MEXT_SECRET 권장
+                 (없으면 다른 isolate 의 ref = status recorded 이지만 실패 정보 연결 없음. 오류는 아니다. rate limit 은 isolate 별)
+검증 전 (공식 지원 아님, 동작할 수 있음)
+                 progress SSE · listen ack · OpenAPI 문서 · approval ask/client (MRTR 과 같은 requestState 경로)
+
+초기 미지원 (동작 · 제약)
+URL 승인 · state memoryState 는 isolate 별 → 다른 isolate 에서 대기 요청 · grant 를 못 찾는다. 원자적 take 를 가진
+                 외부 store (Durable Objects · D1) 를 MextStore 로 넣으면 동작 가능 (검증 전, MYA-352). KV 는 부적합 (최종 일관성 · take 없음)
+Tasks            waitUntil 이 약 30초 뒤 끝난다 → 긴 task 는 중단, 상태가 isolate 메모리면 다른 isolate 에서 TASK_LOST (MYA-352)
+자원 갱신 구독   ctx.resourceUpdated · bus 가 다른 요청 (isolate) 의 listen 스트림에 닿지 않는다 (MYA-353)
+MCP Events       callback 전달이 node:https 의 lookup 고정 연결을 쓴다 (workerd 미구현) · 상주 전달 worker 필요 (MYA-353)
+OTel span        자동 연결이 변수 specifier 동적 import 라 번들되지 않는다 = span 없음 (no-op, MYA-354)
+화면 · 소스맵    .mext/ui/*.html · feedback view 소스맵 = 파일 읽기. 폴더 URL 이 없으면 (compatibility_date < 2026-11-17) 제공하지 않고,
+                 2026-11-17 이후는 폴더 URL = file:///bundle/ 이라 읽기가 실패한다 (MYA-355)
+대상 아님        stdio · mext start · dev · inspect · server.js (Node 전용)
+```
+
+시험: tests/workerd.test.ts = 실제 `mext build` 산출물 (npm pack 한 패키지 설치) 을 wrangler 와 같은 설정으로 번들해 workerd 바이너리
+(devDependency, 버전 고정) 로 실행. 서비스 하나 = isolate 하나 (secret 공유 · 미공유 서비스로 isolate 간 동작 검증). examples/14-workers 도 같은 경로.
+npm run check 에 포함, 단독 실행 = npm run test:workerd. CI = setup-node npm 캐시. 예전 · 새 handler.js 산출물 모두 Node 회귀 테스트.
 
 app 시작 · 종료 hook. `mext.config.ts` 의 `onStart` · `onClose`
 

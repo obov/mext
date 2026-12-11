@@ -233,7 +233,7 @@ export type { ErrorBody, VersionDefinition, VersionDefinitionInput, VersionFileE
 export { openApiDocuments } from "./http/openapi.ts"
 export type { OpenApiContext, OpenApiDocument, OpenApiDocuments } from "./http/openapi.ts"
 export type { RouteAuth, RouteContext, RouteEntry, RouteHandler, RouteMethod, RouteModule, RouteOptions, ScannedRoute } from "./route.ts"
-export { BUILD_DIR, BUILD_MANIFEST_FILE, buildPlugin, buildProject, HANDLER_JS, requireRolldown, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
+export { BUILD_DIR, BUILD_MANIFEST_FILE, buildPlugin, buildProject, HANDLER_JS, handlerJs, requireRolldown, RolldownUnavailableError, SERVER_JS, START_ENTRY } from "./build.ts"
 export type { BuildOptions, BuildResult, BuildWarning, PluginBuildResult, RolldownModule, RolldownOutputItem } from "./build.ts"
 export { formatBuildSummary, runBuild } from "./cli/build.ts"
 export { mextVersion } from "./version.ts"

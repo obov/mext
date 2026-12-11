@@ -1,0 +1,18 @@
+
+ ⛅️ wrangler 4.62.0 (update available 4.173.1)
+──────────────────────────────────────────────
+⎔ Starting local server...
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mservice core:user:mext-01: Uncaught TypeError: Invalid URL string.[0m
+
+    at null.<anonymous> (handler.js:28278:42)
+
+
+
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mThe Workers runtime failed to start. There is likely additional logging output above.[0m
+
+
+[32mIf you think this is a bug then please create an issue at https://github.com/cloudflare/workers-sdk/issues/new/choose[0m
+Note that there is a newer version of Wrangler available (4.173.1). Consider checking whether upgrading resolves this error.
+? Would you like to report this error to Cloudflare? Wrangler's output and the error details will be shared with the Wrangler team to help us diagnose and fix the issue.
+🤖 Using fallback value in non-interactive context: no
+🪵  Logs were written to "~/.wrangler/logs/wrangler-2026-12-11_12-23-40_982.log"

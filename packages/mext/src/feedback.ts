@@ -490,12 +490,14 @@ const runtimes = new WeakMap<Command, FeedbackRuntime>()
 const registryRuntimes = new WeakMap<Registry, FeedbackRuntime | null>()
 
 /** 프로세스별 임의 키 (secret 없음). 재시작 · 다른 인스턴스의 영수증 = 무효 */
-const PROCESS_KEY = randomBytes(32)
+let processKey: Buffer | undefined
+// 첫 사용에서 생성 (전역 범위 난수 = Cloudflare Workers 시작 오류)
+const PROCESS_KEY = (): Buffer => (processKey ??= randomBytes(32))
 const REF_TTL_MS = 60 * 60 * 1000
 const REF_VERSION = "f1"
 
 export function feedbackRuntimeFor(config: FeedbackConfig, secret?: string): FeedbackRuntime {
-  const key = secret !== undefined && secret !== "" ? createHmac("sha256", secret).update("mext.feedbackRef").digest() : PROCESS_KEY
+  const key = secret !== undefined && secret !== "" ? createHmac("sha256", secret).update("mext.feedbackRef").digest() : PROCESS_KEY()
   const mac = (body: string) => createHmac("sha256", key).update(`mext.feedbackRef:${body}`).digest().subarray(0, 16)
   const principalTag = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16)
   return {

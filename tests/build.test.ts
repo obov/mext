@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url"
 import {
   buildProject,
   generateManifest,
-  HANDLER_JS,
+  handlerJs,
   isCommand,
   manifestHash,
   MextBuildError,
@@ -139,7 +139,7 @@ describe("examples 01 ~ 04 build", () => {
 
       // 생성 파일
       assert.equal(readFileSync(join(outDir, "server.js"), "utf8"), SERVER_JS)
-      assert.equal(readFileSync(join(outDir, "handler.js"), "utf8"), HANDLER_JS)
+      assert.equal(readFileSync(join(outDir, "handler.js"), "utf8"), handlerJs(manifest, listFiles(outDir)))
       assert.deepEqual(readJson(join(outDir, "package.json")), { type: "module" })
 
       // 명령어 모듈 = 도입 프로젝트 소스와 같은 계약 (default export = defineCommand 결과, 패키지 import 는 외부)

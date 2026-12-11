@@ -8,6 +8,7 @@ import { Readable } from "node:stream"
 import { pathToFileURL } from "node:url"
 import {
   buildProject,
+  HANDLER_JS,
   loadConfig,
   loadRegistry,
   mextVersion,
@@ -557,5 +558,78 @@ describe("시작 오류 · 인자", () => {
       child.kill("SIGTERM")
       assert.equal(await exited, 0, stderr)
     }
+  })
+})
+
+/* ---------------------------------------------------------------- handler.js 형식 (§10.1): 예전 · 새 산출물 · 폴더 URL 없음 */
+
+describe("handler.js 형식: 예전 HANDLER_JS · 새 handlerJs · import.meta.url 없음 = 같은 응답", () => {
+  let outDir: string
+  let manifest: BuildManifest
+  before(async () => {
+    const project = join(tmp, "formats")
+    mkdirSync(project, { recursive: true })
+    outDir = join(project, ".mext")
+    await buildProject({ cwd: FIXTURE, outDir })
+    manifest = JSON.parse(readFileSync(join(outDir, "manifest.json"), "utf8"))
+    // 예전 산출물 = 파일 시스템에서 manifest · 모듈을 읽는 handler (deprecated HANDLER_JS 원문)
+    writeFileSync(join(outDir, "legacy-handler.js"), HANDLER_JS)
+    // 폴더 URL 없는 런타임 (Workers 의 예전 모듈 레지스트리) 흉내 = import.meta.url 판정을 undefined 로
+    const current = readFileSync(join(outDir, "handler.js"), "utf8")
+    assert.match(current, /typeof import\.meta\.url === "string" \? new URL\("\.", import\.meta\.url\) : undefined/)
+    writeFileSync(join(outDir, "nodir-handler.js"), current.replace(/typeof import\.meta\.url === "string" \? new URL\("\.", import\.meta\.url\) : undefined/, "undefined"))
+  })
+
+  const load = async (file: string) => ((await import(pathToFileURL(join(outDir, file)).href)) as { default: FetchHandler }).default
+
+  test("새 handler.js = manifest 정적 import + 명령어 · 정책 · route 모듈 표 (정적 specifier)", () => {
+    const text = readFileSync(join(outDir, "handler.js"), "utf8")
+    assert.match(text, /^import manifest from "\.\/manifest\.json" with \{ type: "json" \}$/m)
+    for (const c of manifest.commands) {
+      if (c.module.startsWith("mext:")) continue
+      assert.ok(text.includes(`${JSON.stringify(c.module)}: () => import(${JSON.stringify(`./${c.module}`)}),`), c.module)
+    }
+  })
+
+  test("예전 · 새 · 폴더 URL 없음 handler.js = 같은 MCP 응답 (tools/list · help · 실행 · 거부 · MRTR · 401)", async () => {
+    const handlers = await Promise.all(["legacy-handler.js", "handler.js", "nodir-handler.js"].map(load))
+    const url = "http://mext.test/mcp"
+    const requests: (() => Request)[] = [
+      () => mcpRequest(url, "tools/list"),
+      () => callRequest(url, { command: "help", args: { target: "tasks" } }),
+      () => callRequest(url, { command: "ping", args: { name: "fmt" } }),
+      () => callRequest(url, { command: "heavy", args: { steps: 1 } }),
+      () => callRequest(url, { command: "heavy", args: { steps: 2 }, token: "writer", progressToken: "p" }),
+      () => callRequest(url, { command: "tasks.rm", args: { id: "t1" }, token: "writer" }),
+      () => mcpRequest(url, "tools/list", {}, { headers: { Authorization: "Bearer nope" } }),
+    ]
+    for (const request of requests) {
+      const [legacy, current, nodir] = await Promise.all(handlers.map((h) => exchange(h, request())))
+      assert.deepEqual(current, legacy)
+      assert.deepEqual(nodir, legacy)
+    }
+  })
+
+  test("정적 manifest 도 검증한다: mextVersion · schemaVersion 불일치 = 500 loadError (파일 읽기 없음)", async () => {
+    const old = createFetchHandler(undefined, { manifest: { ...manifest, mextVersion: "0.0.0-old" }, modules: {} })
+    const res = await old.fetch(mcpRequest("http://x/mcp", "tools/list"))
+    assert.equal(res.status, 500)
+    assert.match((await res.json()).error.data.loadError, /\.mext was built with @obov\/mext 0\.0\.0-old/)
+    const schema = createFetchHandler(undefined, { manifest: { ...manifest, schemaVersion: 0 as never }, modules: {} })
+    assert.match((await (await schema.fetch(mcpRequest("http://x/mcp", "tools/list"))).json()).error.data.loadError, /schemaVersion 0 \(expected 1\)/)
+  })
+
+  test("폴더 URL 없음 + 모듈 표에 없는 모듈 = 그 호출만 실패 (안내 문구), manifest 응답은 그대로", async () => {
+    // 표 = 실제 산출물과 같되 ping 명령어 모듈만 뺀다 (config · instrumentation 은 초기화에 필요)
+    const all = [manifest.config, manifest.instrumentation, ...manifest.commands.flatMap((c) => [c.module, ...(c.policies ?? [])])]
+    const modules = Object.fromEntries(
+      all
+        .filter((m): m is string => m !== undefined && !m.startsWith("mext:") && m !== manifest.commands.find((c) => c.id === "ping")!.module)
+        .map((m) => [m, () => import(pathToFileURL(join(outDir, m)).href)]),
+    )
+    const handler = createFetchHandler(undefined, { manifest, modules })
+    assert.equal((await exchange(handler, mcpRequest("http://x/mcp", "tools/list"))).status, 200)
+    const r = await exchange(handler, callRequest("http://x/mcp", { command: "ping" }))
+    assert.match(JSON.stringify(r.messages[0]), /not in the handler\.js module map/)
   })
 })
