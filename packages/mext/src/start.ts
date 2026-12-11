@@ -370,7 +370,7 @@ export function registryFromManifest(
       ...manifest.namespaces,
     ],
   })
-  const views = viewsFromManifest(manifest, base)
+  const views = viewsFromManifest(manifest, base, options)
   return { ...registry, ...(resources ? { resources } : {}), ...(prompts ? { prompts } : {}), ...(views ? { views } : {}) }
 }
 
@@ -380,10 +380,22 @@ function linked(command: Command, runtime: FeedbackRuntime): Command {
   return command
 }
 
-/** manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). 번들하지 않는다 (specs/apps.md §9) */
-function viewsFromManifest(manifest: BuildManifest, base: URL | undefined): UiViews | undefined {
+/**
+ * manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). 번들하지 않는다 (specs/apps.md §9).
+ * handler.js 모듈 표 (options.modules 의 "ui/<경로>.html" · ".html.map" = 문자열 default export) 우선, 없으면 폴더 URL 기준 파일 읽기.
+ * 화면 제공 = 폴더 URL 이 있거나 모든 화면이 표에 있을 때 (specs/mext.md §10.1)
+ */
+function viewsFromManifest(manifest: BuildManifest, base: URL | undefined, options: LoadBuildOptions): UiViews | undefined {
   const files = new Map(manifest.commands.flatMap((c) => (c.ui?.file !== undefined ? [[c.id, c.ui.file] as const] : [])))
-  if (files.size === 0 || base === undefined) return undefined
+  if (files.size === 0) return undefined
+  const modules = options.modules
+  if (base === undefined && ![...files.values()].every((file) => modules?.[file] !== undefined)) return undefined
+  /** 표의 텍스트 모듈 또는 폴더 URL 기준 파일. 둘 다 없음 = undefined */
+  const readText = async (file: string): Promise<string | undefined> => {
+    const injected = modules?.[file]
+    if (injected) return ((await injected()) as { default: string }).default
+    return base === undefined ? undefined : readFile(new URL(file, base), "utf8")
+  }
   const cache = new Map<string, string>()
   const maps = new Map<string, string>()
   return {
@@ -391,7 +403,7 @@ function viewsFromManifest(manifest: BuildManifest, base: URL | undefined): UiVi
       const file = files.get(id)
       if (file === undefined) return undefined
       let html = cache.get(id)
-      if (html === undefined) cache.set(id, (html = await readFile(new URL(file, base), "utf8")))
+      if (html === undefined) cache.set(id, (html = (await readText(file))!))
       return html
     },
     // feedback view (specs/feedback.md §9.2): 포착기의 viewHash + .html.map (없음 = 해석 없음)
@@ -401,7 +413,7 @@ function viewsFromManifest(manifest: BuildManifest, base: URL | undefined): UiVi
       const viewHash = viewHashOf(await this.html(id) ?? "")
       if (viewHash === undefined) return undefined
       let map = maps.get(id)
-      if (map === undefined) maps.set(id, (map = await readFile(new URL(`${file}.map`, base), "utf8").catch(() => "")))
+      if (map === undefined) maps.set(id, (map = (await readText(`${file}.map`).catch(() => undefined)) ?? ""))
       return { viewHash, ...(map !== "" ? { map } : {}) }
     },
   }

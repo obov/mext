@@ -1,13 +1,14 @@
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative, sep } from "node:path"
+import { pathToFileURL } from "node:url"
 import { chromium } from "playwright-core"
-import { buildProject, invoke, loadConfig, MextError, type FeedbackReport, type Principal, type Registry } from "@obov/mext"
-import { loadBuild } from "@obov/mext/start"
+import { buildProject, handlerJs, HANDLER_JS, invoke, loadConfig, MextError, type BuildManifest, type FeedbackReport, type Principal, type Registry } from "@obov/mext"
+import { loadBuild, type FetchHandler } from "@obov/mext/start"
 import { resolveFrames, sanitizeStack, viewHashOf } from "../packages/mext/src/feedback-view.ts"
-import { CLIENT_CAPABILITIES_KEY, errorOf, exec, rpc, result, withHttp } from "./support/boundary.ts"
+import { CLIENT_CAPABILITIES_KEY, envelope, errorOf, exec, rpc, result, VERSION, withHttp } from "./support/boundary.ts"
 
 // 화면 (MCP Apps) 오류 (specs/feedback.md §9): 조기 포착기 주입 · 결정적 번들 · 소스맵 보관 · feedback.view · 서버 해석 · 브라우저 포착
 
@@ -67,11 +68,11 @@ const HTML = [
   "",
 ].join("\n")
 
-function project(name: string, feedback: string | undefined): string {
+function project(name: string, feedback: string | undefined, extra = ""): string {
   const dir = join(tmp, name)
   const files: Record<string, string> = {
     "package.json": `${JSON.stringify({ name, private: true, type: "module", dependencies: { "@obov/mext": "*", zod: "*" } })}\n`,
-    "mext.config.ts": `export default { mcp: { name: "acme" }${feedback === undefined ? "" : `, feedback: { ${feedback} }`} }\n`,
+    "mext.config.ts": `export default { mcp: { name: "acme" }${feedback === undefined ? "" : `, feedback: { ${feedback} }`}${extra} }\n`,
     "commands/board/show.ts": [
       'import { z } from "zod"',
       'import { defineCommand } from "@obov/mext"',
@@ -97,8 +98,8 @@ function project(name: string, feedback: string | undefined): string {
 
 const VIEW_FILE = join(".mext", "ui", "board", "show.html")
 
-async function built(name: string, feedback: string | undefined): Promise<{ dir: string; html: string }> {
-  const dir = project(name, feedback)
+async function built(name: string, feedback: string | undefined, extra?: string): Promise<{ dir: string; html: string }> {
+  const dir = project(name, feedback, extra)
   await buildProject({ cwd: dir })
   return { dir, html: readFileSync(join(dir, VIEW_FILE), "utf8") }
 }
@@ -294,6 +295,104 @@ describe("feedback.view (§9.2 · §9.3)", () => {
       const bad = project(`config-${view.length}-${String(message).length}`, `sink: () => {}, view: ${view}`)
       await assert.rejects(loadConfig(bad), message)
     }
+  })
+})
+
+/* ---------------------------------------------------------------- handler.js 모듈 표 (specs/mext.md §10.1) */
+
+/** UI 지원 클라이언트 (feedback.view = visibility app) */
+const UI_CLIENT = { [CLIENT_CAPABILITIES_KEY]: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } } }
+
+/** handler.fetch 로 2026-07-28 JSON-RPC 1회 → result (오류 = 실패) */
+async function fetchRpc(handler: FetchHandler, method: string, params: Record<string, unknown>, name?: string, allowError = false): Promise<any> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    "MCP-Protocol-Version": VERSION,
+    "Mcp-Method": method,
+    ...(name !== undefined ? { "Mcp-Name": name } : {}),
+  }
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: envelope(UI_CLIENT) } })
+  const res = await handler.fetch(new Request("http://localhost/mcp", { method: "POST", headers, body }))
+  const text = await res.text()
+  const json = JSON.parse(text) as { result?: any; error?: unknown }
+  if (allowError && json.error !== undefined) return { error: json.error }
+  assert.equal(res.status, 200, text)
+  assert.equal(json.error, undefined, text)
+  return json.result
+}
+
+describe("handler.js 모듈 표: 화면 HTML · 소스맵 (예전 · 새 · 폴더 URL 없음 = 같은 결과)", () => {
+  let dir: string
+  let html: string
+  let out: string
+  let manifest: BuildManifest
+  before(async () => {
+    ;({ dir, html } = await built("handlers", `${SINK}, view: {}, rateLimit: false`, `, auth: () => (${JSON.stringify(USER)})`))
+    out = join(dir, ".mext")
+    manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")) as BuildManifest
+  })
+
+  /** .mext 아래 파일 (posix, 정렬) */
+  const files = (): string[] => {
+    const list: string[] = []
+    const visit = (abs: string): void => {
+      for (const name of readdirSync(abs)) {
+        if (statSync(join(abs, name)).isDirectory()) visit(join(abs, name))
+        else list.push(relative(out, join(abs, name)).split(sep).join("/"))
+      }
+    }
+    visit(out)
+    return list.sort()
+  }
+
+  /** .mext/<name> 에 handler 원문을 쓰고 import */
+  const load = async (name: string, source: string): Promise<FetchHandler> => {
+    writeFileSync(join(out, name), source)
+    return ((await import(pathToFileURL(join(out, name)).href)) as { default: FetchHandler }).default
+  }
+  const NO_URL = (source: string): string => source.replace('typeof import.meta.url === "string" ? new URL(".", import.meta.url) : undefined', "undefined")
+
+  /** UI 자원 목록 · read · feedback.view frames (sink 에 들어간 해석 결과) */
+  const observe = async (handler: FetchHandler) => {
+    // 자원이 하나도 없음 = resources 기능 없음 (-32601)
+    const list = await fetchRpc(handler, "resources/list", {}, undefined, true)
+    const uris = ((list.resources ?? []) as { uri: string }[]).map((r) => r.uri).filter((u) => u.startsWith("ui://"))
+    if (uris.length === 0) return { uris }
+    const read = await fetchRpc(handler, "resources/read", { uri: "ui://acme/board.show" }, "ui://acme/board.show")
+    g.__viewReports = []
+    const at = positionOf(html, "throw new Error(`boom ${n}`)")
+    const input = viewInput(html, { stack: `Error: boom 42\n    at explode (about:srcdoc:${at.line}:${at.column})` })
+    const sent = await fetchRpc(handler, "tools/call", { name: "feedback.view", arguments: input }, "feedback.view")
+    assert.equal(sent.isError, undefined, JSON.stringify(sent))
+    return { uris, read, frames: g.__viewReports[0]!.report.frames, stale: g.__viewReports[0]!.context.view?.stale }
+  }
+
+  test("Node · Bun: server.js (loadBuild) · 예전 HANDLER_JS · 새 handler.js · 폴더 URL 없는 handler.js · ui 항목 없는 handler.js = 같은 화면 · frames", async () => {
+    const all = files()
+    const withoutUi = handlerJs(manifest, all.filter((f) => !f.endsWith(".html.js") && !f.endsWith(".html.map.js")))
+    const results = {
+      old: await observe(await load("handler-old.js", HANDLER_JS)),
+      current: await observe(await load("handler.js", readFileSync(join(out, "handler.js"), "utf8"))),
+      noUrl: await observe(await load("handler-no-url.js", NO_URL(readFileSync(join(out, "handler.js"), "utf8")))),
+      filesOnly: await observe(await load("handler-files-only.js", withoutUi)),
+    }
+    const expected = results.old
+    assert.deepEqual(expected.uris, ["ui://acme/board.show"])
+    assert.equal((expected.read as { contents: { text: string }[] }).contents[0]!.text, html)
+    assert.deepEqual(expected.frames, [{ file: "commands/board/_views/explode.ts", line: 2, column: 3, function: "explode" }])
+    assert.equal(expected.stale, undefined)
+    for (const [name, value] of Object.entries(results)) assert.deepEqual(value, expected, name)
+
+    // server.js 경로 (loadBuild = 폴더 URL 파일 읽기) = 같은 HTML · 소스맵
+    const views = (await loadBuild(out)).registry.views!
+    assert.equal(await views.html("board.show"), html)
+    assert.equal((await views.source!("board.show"))!.map, readFileSync(join(out, "ui/board/show.html.map"), "utf8"))
+
+    // 기존 동작 유지: 폴더 URL 도 ui 항목도 없음 = 화면 없음 (UI 자원 목록에 없다)
+    const none = await load("handler-none.js", NO_URL(withoutUi))
+    assert.deepEqual(await observe(none), { uris: [] })
+    assert.equal((await fetchRpc(none, "resources/read", { uri: "ui://acme/board.show" }, "ui://acme/board.show", true)).error?.code !== undefined, true)
   })
 })
 
