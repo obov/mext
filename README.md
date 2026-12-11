@@ -84,10 +84,12 @@ npx mext mcp install                    # claude mcp add … 안내 (설정 파�
 .mext/
 ├── manifest.json        명령어 ID · 입력 스키마 · 안전성 · 자원 · 프롬프트 · route · buildId · manifestHash
 ├── server.js            node .mext/server.js [--stdio]
-├── handler.js           export default { fetch(request) } (Web Request → Response, 다른 런타임 연결용)
+├── handler.js           export default { fetch(request) } (Web Request → Response, 다른 런타임 연결용. Cloudflare Workers = wrangler main)
 ├── config.js · instrumentation.js · commands/ · resources/ · prompts/ · routes/ (*.js) · chunks/
 └── cli/                 고객 CLI npm 패키지 (cli 설정이 있을 때)
 ```
+
+Cloudflare Workers: `.mext/handler.js` 를 wrangler 의 `main` 으로 그대로 배포한다 (`compatibility_flags: ["nodejs_compat"]` · `MEXT_SECRET` = Workers secret). 지원 기능 · 제약: [specs/mext.md §10.1](specs/mext.md) · 예제: [examples/14-workers](examples/14-workers/README.md).
 
 배포된 서버를 운영자가 테스트:
 
@@ -502,6 +504,7 @@ examples/10-apps           MCP Apps: 화면 명령어 (ui) · 화면 전용 명�
 examples/11-todo-app       MCP Apps 호스트 실측: 할 일 화면 · 화면 전용 명령어 · needsApproval 경로 · 감사 · 요청 기록 프록시
 examples/12-skills-plugin  plugin 전용 (commands/ 없음): Skill 하나를 ChatGPT · Claude plugin 으로 · skills.exclude
 examples/13-events         MCP Events 운영형: 공유 SQLite store · ctx.emit(정의) · 요청 밖 발행 · 구독 필터 · 수신권 · mext test events 단계
+examples/14-workers        Cloudflare Workers 배포: .mext/handler.js = wrangler main · nodejs_compat · auth · publicUrl (env) · MRTR (MEXT_SECRET)
 ```
 
 예제 스크립트: `npm run dev` · `npm run build` · `npm run start` · `npm run mext -- run …` (저장소 원본 실행). 각 예제 README 에 CLI · `curl` · MCP 클라이언트 등록 예시.

@@ -29,6 +29,7 @@ import { MODE, startFakeDaemon } from "./fixtures/happy/daemon.ts"
 // 09 = HTTP API (쿠키 세션 · 버전 2개 · 변환 파일) 결과 = MCP structuredContent · 타입 client HTTP 모드 · 웹 앱 route
 // 10 = MCP Apps: ui 명령어 도구 · _meta.ui · UI 자원 (번들 HTML) · 화면 전용 명령어 authorize · 도메인 상태 승인
 // 11 = MCP Apps 실측 예제: 명령 5개 · 화면 전용 authorize · needsApproval 경로 (MRTR · 2025 · client) · 감사 NDJSON · 요청 기록 프록시
+// 14 = Workers 배포 예제의 Node 동작 (auth · PRM · publicUrl · 2라운드 MRTR). workerd 실행 = tests/workerd.test.ts
 
 const VERSION = "2026-07-28"
 const root = join(import.meta.dirname, "..")
@@ -45,6 +46,7 @@ const ACTIONS = example("08-actions")
 const HTTP_API = example("09-http-api")
 const APPS = example("10-apps")
 const TODO = example("11-todo-app")
+const WORKERS = example("14-workers")
 
 let tmp: string
 let credentials: string
@@ -210,6 +212,8 @@ interface CallOptions {
   token?: string
   progressToken?: string
   inputResponses?: Record<string, unknown>
+  /** MRTR 2라운드부터: 이전 InputRequiredResult 의 requestState */
+  requestState?: string
   signal?: AbortSignal
   /** 기본 = elicitation 선언 */
   capabilities?: Record<string, unknown>
@@ -236,6 +240,7 @@ let nextId = 1
 function post(url: string, command: string, args: Record<string, unknown>, options: CallOptions = {}): Promise<Response> {
   const params: Record<string, unknown> = { name: "execute", arguments: { command, args }, _meta: meta(options) }
   if (options.inputResponses) params.inputResponses = options.inputResponses
+  if (options.requestState !== undefined) params.requestState = options.requestState
   return fetch(url, {
     method: "POST",
     ...(options.signal ? { signal: options.signal } : {}),
@@ -2212,6 +2217,71 @@ describe("11-todo-app: 명령 6개 · 화면 전용 authorize · needsApproval �
       // 기본 (mext dev, 스위치 없음) = anonymous: 목록만
       const denied = errorOf((await rpc(http.url, "tools/call", { name: "todos.add", arguments: { text: "anon" } }, anon)).result)
       assert.equal(denied.code, "PERMISSION_DENIED")
+    } finally {
+      await start.child.kill()
+    }
+  })
+})
+
+/* ================================================================ 14-workers */
+
+describe("14-workers: auth · PRM · publicUrl · 2라운드 MRTR (Node 의 mext dev · build → start)", () => {
+  const TOKEN = "demo-workers-token"
+  let http: { child: Child; url: string }
+  before(async () => {
+    http = await startHttp(WORKERS)
+  })
+  after(() => http.child.kill())
+
+  /** send 2라운드: ask-0 (서명) → requestState → ask-1 (확인) → 결과 */
+  async function send(url: string, confirm: boolean): Promise<any> {
+    const args = { to: "ada", text: "hi" }
+    const first = await call(url, "send", args, { token: TOKEN })
+    assert.equal(first.resultType, "input_required", JSON.stringify(first))
+    assert.ok(first.inputRequests["ask-0"])
+    const r0 = { "ask-0": { action: "accept", content: { signature: "Grace" } } }
+    const second = await call(url, "send", args, { token: TOKEN, inputResponses: r0 })
+    assert.equal(second.resultType, "input_required", JSON.stringify(second))
+    assert.ok(second.inputRequests["ask-1"])
+    assert.equal(typeof second.requestState, "string")
+    return call(url, "send", args, {
+      token: TOKEN,
+      requestState: second.requestState,
+      inputResponses: { ...r0, "ask-1": { action: "accept", content: { confirm } } },
+    })
+  }
+
+  test("greet: mext run --json = structuredContent · 토큰 없음 = anonymous", async () => {
+    const local = await mext(WORKERS, ["run", "greet", "Ada", "--excited", "--json"])
+    assert.equal(local.code, 0, local.stderr)
+    assert.deepEqual(json(local.stdout), (await call(http.url, "greet", { name: "Ada", excited: true })).structuredContent)
+    assert.deepEqual(json(local.stdout), { message: "Hello, Ada!" })
+  })
+
+  test("send: anonymous = PERMISSION_DENIED · 잘못된 토큰 = 401 resource_metadata · 데모 토큰 = 2라운드 MRTR", async () => {
+    assert.equal(errorOf(await call(http.url, "send", { to: "ada", text: "hi" })).code, "PERMISSION_DENIED")
+    const bad = await post(http.url, "send", { to: "ada", text: "hi" }, { token: "nope" })
+    assert.equal(bad.status, 401)
+    assert.match(bad.headers.get("www-authenticate") ?? "", /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource/)
+    const done = await send(http.url, true)
+    assert.deepEqual(done.structuredContent, { to: "ada", text: "hi", signature: "Grace", sentBy: "demo-user" })
+    assert.equal(errorOf(await send(http.url, false)).code, "SEND_DECLINED")
+  })
+
+  test("mext build → mext start: 같은 결과 · PUBLIC_URL = PRM resource · /hello (X-Forwarded-Host 무시)", async () => {
+    const built = await buildCopy(WORKERS)
+    const start = await startHttp(built, { PUBLIC_URL: "https://mcp.example.com" }, "start")
+    try {
+      assert.deepEqual((await call(start.url, "greet", { name: "Ada" })).structuredContent, (await call(http.url, "greet", { name: "Ada" })).structuredContent)
+      assert.deepEqual((await send(start.url, true)).structuredContent, (await send(http.url, true)).structuredContent)
+      const origin = new URL(start.url).origin
+      const hello: any = await (await fetch(`${origin}/hello`, { headers: { "X-Forwarded-Host": "evil.example" } })).json()
+      assert.deepEqual(hello, { hello: "mext on Workers", publicUrl: "https://mcp.example.com/", mcp: "https://mcp.example.com/mcp" })
+      const prm: any = await (await fetch(`${origin}/.well-known/oauth-protected-resource/mcp`)).json()
+      assert.equal(prm.resource, "https://mcp.example.com/mcp")
+      assert.deepEqual(prm.authorization_servers, ["https://auth.example.com"])
+      const bad = await post(start.url, "greet", { name: "Ada" }, { token: "nope" })
+      assert.match(bad.headers.get("www-authenticate") ?? "", /resource_metadata="https:\/\/mcp\.example\.com\//)
     } finally {
       await start.child.kill()
     }

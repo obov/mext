@@ -1,0 +1,14 @@
+// Cloudflare Workers 설정 (wrangler). 배포 대상 = mext build 산출물 .mext/handler.js (npm run build 먼저)
+{
+  "name": "mext-example-14-workers",
+  // wrangler (esbuild) 가 handler.js 와 @obov/mext · zod 를 한 번들로 묶는다
+  "main": ".mext/handler.js",
+  // 새 Worker 는 만든 날짜를 적는다. mext 는 하한을 강제하지 않는다 (specs/mext.md §10.1)
+  "compatibility_date": "2026-12-09",
+  // 필수: mext 가 node 내장 모듈 (node:crypto · node:fs …) 을 쓴다. 2025-04-01 이후 날짜 = 텍스트 바인딩이 process.env 로 들어온다
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  // 텍스트 변수 = process.env. 커스텀 도메인 · 프록시 뒤에서만 공개 URL 을 적는다 (없음 = 요청 URL origin, 예: https://mext-example-14-workers.<계정>.workers.dev)
+  // "vars": { "PUBLIC_URL": "https://mcp.example.com" },
+  // 비밀은 여기 적지 않는다: wrangler secret put MEXT_SECRET · wrangler secret put DEMO_TOKEN (로컬 wrangler dev = .dev.vars, git 제외)
+}
