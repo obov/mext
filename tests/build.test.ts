@@ -152,6 +152,26 @@ describe("examples 01 ~ 04 build", () => {
     })
   }
 
+  test("10-apps: handler.js 모듈 표의 ui 항목 = 짝 텍스트 모듈 (.html.js · .html.map.js), 내용 = .html · .html.map 바이트 (§10.1)", async () => {
+    const outDir = join(tmp, "10-apps", ".mext")
+    const result = await buildProject({ cwd: example("10-apps"), outDir })
+    const files = listFiles(outDir)
+    const ui = files.filter((f) => f.startsWith("ui/") && (f.endsWith(".html") || f.endsWith(".html.map")))
+    // 화면마다 HTML · 소스맵 (feedback.view 설정)
+    assert.deepEqual(ui, result.manifest.commands.flatMap((c) => (c.ui?.file ? [c.ui.file, `${c.ui.file}.map`] : [])).sort())
+    const source = readFileSync(join(outDir, "handler.js"), "utf8")
+    assert.equal(source, handlerJs(result.manifest, files))
+    for (const f of ui) {
+      assert.ok(files.includes(`${f}.js`), `${f}.js`)
+      const mod = (await import(pathToFileURL(join(outDir, `${f}.js`)).href)) as { default: string }
+      assert.equal(mod.default, readFileSync(join(outDir, f), "utf8"), f)
+      assert.ok(source.includes(`    ${JSON.stringify(f)}: () => import(${JSON.stringify(`./${f}.js`)}),\n`), f)
+    }
+    // 짝 모듈이 없는 files = ui 항목 없음 (폴더 URL 기준 파일 읽기)
+    assert.doesNotMatch(handlerJs(result.manifest, files.filter((f) => !/\.html(\.map)?\.js$/.test(f))), /"ui\//)
+    assert.doesNotMatch(handlerJs(result.manifest), /"ui\//)
+  })
+
   test("02-namespaces: 공유 모듈 (data.ts) = chunks/ 하나 · users/index.ts → commands/users/index.js", async () => {
     const outDir = join(tmp, "02-again", ".mext")
     const result = await buildProject({ cwd: example("02-namespaces"), outDir })
