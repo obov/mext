@@ -1,14 +1,11 @@
-import { readFileSync } from "node:fs"
+import { VERSION } from "./version-constant.ts"
 
 export { VERSION } from "./version-constant.ts"
 
-let cached: string | undefined
-
-/** 설치된 @obov/mext 의 package.json version (빌드 manifest 의 mextVersion · 시작 시 비교) */
+/**
+ * 설치된 @obov/mext 버전 (빌드 manifest 의 mextVersion · 시작 시 비교). = package.json version
+ * (release-please 가 version-constant.ts 를 함께 올린다). 파일을 읽지 않는다: import.meta.url · fs 없는 런타임 (Workers)
+ */
 export function mextVersion(): string {
-  if (cached === undefined) {
-    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: string }
-    cached = pkg.version ?? "0.0.0"
-  }
-  return cached
+  return VERSION
 }

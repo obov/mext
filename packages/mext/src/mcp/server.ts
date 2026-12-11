@@ -23,7 +23,7 @@ import type { McpCapabilities, McpServerExtensions } from "../config.ts"
 import type { Instrumentation, Transport } from "../instrumentation.ts"
 import { ANONYMOUS, type Principal } from "../principal.ts"
 import type { JsonSchema, Registry } from "../registry.ts"
-import { VERSION } from "../index.ts"
+import { VERSION } from "../version-constant.ts"
 import { registryManifestHash } from "../manifest.ts"
 import { withoutUnmetFeatureMeta } from "../features.ts"
 import { supportsUi, UI_EXTENSION, UI_READ_TTL_MS, uiResourceEntries, type UiResourceEntry } from "../ui.ts"
@@ -334,7 +334,9 @@ function installSettingsTools(server: McpServer, settings: SettingsRuntime, prin
 export { registryManifestHash }
 
 /** runTool 이 store 예외를 알리는 오류 message (프로세스별 임의 값, 핸들러 오류와 겹치지 않는다) */
-const STORE_ERROR_SENTINEL = `mext.state-store-error.${randomUUID()}`
+let storeErrorSentinel: string | undefined
+// 첫 사용에서 생성 (전역 범위 난수 = Cloudflare Workers 시작 오류)
+const STORE_ERROR_SENTINEL = (): string => (storeErrorSentinel ??= `mext.state-store-error.${randomUUID()}`)
 
 /**
  * McpServer 는 도구 핸들러 예외를 isError 결과로 바꾼다 (createToolError). store 예외만 JSON-RPC -32603 으로 내보내도록
@@ -345,7 +347,7 @@ function rethrowStoreErrors(server: McpServer): void {
   const original = target.createToolError
   if (typeof original !== "function") return
   target.createToolError = function (this: unknown, message: string) {
-    if (message === STORE_ERROR_SENTINEL) throw new ProtocolError(ProtocolErrorCode.InternalError, "State store error")
+    if (message === STORE_ERROR_SENTINEL()) throw new ProtocolError(ProtocolErrorCode.InternalError, "State store error")
     return original.call(server, message)
   }
 }
@@ -484,7 +486,7 @@ async function runTool(
       ...(task ? { detach: task.detach } : {}),
     })
     // task 생성 중 store 예외 = 요청 실패 (-32603, §12.1). McpServer 의 도구 오류 변환을 rethrowStoreErrors 가 건너뛴다
-    if (task?.failure !== undefined) throw new Error(STORE_ERROR_SENTINEL)
+    if (task?.failure !== undefined) throw new Error(STORE_ERROR_SENTINEL())
     return result as CallToolResult | InputRequiredResult
   } finally {
     cmd.dispose()
