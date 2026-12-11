@@ -194,9 +194,9 @@ GET  /api/audit             AuditEvent[] (오래된 것부터, §6). 감사 출�
 GET  /api/scenarios         inspect/scenarios/*.json 목록 { file, name, description?, steps, error? } (형식 오류 = error 에 문제 목록)
 POST /api/scenarios/run     { file, bail? } → NDJSON: { type: "step", step: StepResult } … { type: "result", result: ScenarioResult }
 POST /api/scenarios/append  { file, record } 호출 기록 (ID) 을 시나리오 단계로 덧붙인다 (§3 --save). file = inspect/scenarios 안의 <이름>.json 만
-GET  /api/deliveries        EventObservation[] (오래된 것부터, §6.1). 관측 출처 없음 = []
+GET  /api/deliveries        EventObservation[] (오래된 것부터, §6.1). 관측 출처 없음 = []. 헤더 X-Mext-Events-Seq = 마지막 레코드의 seq (없음 = 0, §6.1 seq)
 GET  /api/events            NDJSON 스트림 (연결 유지): { type: "record", record } (다른 탭 · 시나리오 실행의 호출 포함) · { type: "audit", event, seq } (§6) ·
-                            { type: "events", record: EventObservation } (§6.1)
+                            { type: "events", record: EventObservation, seq } (§6.1)
 ```
 
 MCP Apps 화면 명령어가 있는 대상: Apps 패널 (/apps.js · /api/apps/* · sandbox 포트 = 페이지 포트 + 1, --sandbox-port). 사양 = specs/apps.md §10.
@@ -241,7 +241,7 @@ agent 단계    mext inspect ui --agent <모듈> (§7) 로 열면 시나리오�
               강조: failed · cancelled = reason (denied · unsubscribed · gone · exhausted …) 표시 (경고 아닌 오류색), pending = 경고색 + 화면 문구 "retry pending (attempt n, next <시각>)"
 fanout        이벤트별 1행: 이름 · candidates · targets · filtered (필터 불일치 = candidates − targets)
 필터          이벤트 이름 (구독 · 전달 · fanout 표) · outcome (delivered · pending · failed · cancelled, 전달 표만)
-갱신          스트림에 (재)연결할 때마다 GET /api/deliveries 로 보관분을 다시 받아 끊긴 사이의 레코드를 메운다 (내용으로 중복 제거, 화면 보관 500건)
+갱신          (재)연결마다 /api/events 스트림을 먼저 열고 GET /api/deliveries 를 다시 받아 seq 로 합친다 (§6.1 seq · 갱신, 감사 탭과 같은 방식). 화면 보관 500건
 출처 없음     state.events.available = false (원격 대상 · mext start · 토큰 없는 이전 mext dev) = 탭에 "사용 불가" + reason (§6 감사 탭과 같은 방식)
               state.events.reason 의 기본 문구 = resolveEvents 의 이유. 출처는 연결됐는데 레코드가 없음 = 대기 안내
 ```
@@ -289,6 +289,13 @@ mext dev      대상이 이 프로젝트의 mext dev = 자동 연결 (감사와 
 그 외 대상    --url 원격 · mext start · token 없는 이전 mext dev = 받을 수 없다 (프로그램 API: createInspector({ events: 출처 }))
 Inspector     최근 500건 보관 (eventObservations()) · subscribe 로 { type: "events", record } 전달 · eventsConnected. close() = 연결 해제
               레코드에는 payload · secret · callback URL 이 없다. 프로필의 비밀 값이 섞여 있으면 [redacted]
+seq           웹 UI 서버가 받은 관측 레코드마다 붙이는 프로세스 안 단조 증가 번호 (1부터, 감사 seq 와 별개 카운터). EventObservation 에는 ID 가 없고 내용이 같은 서로 다른 레코드가
+              있을 수 있어 seq 가 화면의 고유 ID · 커서다. EventObservation · @obov/mext/inspect 공개 타입은 그대로. 시작 시 Inspector 보관분 (eventObservations()) 에 차례로 부여하고
+              최근 500건을 seq 와 함께 보관한다. GET /api/deliveries 본문 = 그 보관분 (EventObservation[]), X-Mext-Events-Seq = 같은 스냅숏의 마지막 seq. 본문 i 번째 (0부터, 길이 L) 의 seq = N − L + 1 + i
+갱신          페이지는 (재)연결마다 /api/events 스트림을 먼저 열고 관측 줄을 모아 둔 채 GET /api/deliveries 를 다시 받는다 (§6 갱신과 같은 방식)
+              목록 = 보관분 + 모아 둔 줄 중 seq > 보관분 마지막 seq. 이후 줄 = seq > 목록 마지막 seq 일 때만 붙인다
+              보관분 실패 = 그 스트림을 끊고 다시 연결해 재조회한다. 앞 연결의 늦은 보관분 응답은 버린다
+              중복 판정 = seq (내용 비교 없음). 화면 보관 500건, 넘으면 오래된 것부터 버린다. 끊긴 동안 500건을 넘게 쌓인 레코드는 복구하지 않는다
 ```
 
 ## 7. 에이전트 plugin

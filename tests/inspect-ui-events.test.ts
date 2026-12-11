@@ -63,7 +63,7 @@ interface Ctx {
   subscribe(token: string): Promise<void>
 }
 
-async function withUi(run: (ctx: Ctx) => Promise<void>, options: { retry?: { maxAttempts: number }; noSource?: boolean } = {}): Promise<void> {
+async function withUi(run: (ctx: Ctx) => Promise<void>, options: { retry?: { maxAttempts: number }; noSource?: boolean; before?: EventObservation[] } = {}): Promise<void> {
   const channel = eventsChannel()
   const records: EventObservation[] = []
   const plan = new Map<string, number[]>()
@@ -89,6 +89,8 @@ async function withUi(run: (ctx: Ctx) => Promise<void>, options: { retry?: { max
   }
   await withHttp({ registry: registry(), auth, events: config, eventsRuntime: runtime }, async ({ url }) => {
     const inspector = createInspector({ url, profiles: parseProfiles({ profiles: { anonymous: {} } }, "inline"), env: {}, ...(options.noSource ? {} : { events: channel }) })
+    // UI 서버를 띄우기 전에 Inspector 가 이미 받은 관측 레코드
+    for (const record of options.before ?? []) channel.push(record)
     const cwd = mkdtempSync(join(tmpdir(), "mext-inspect-ui-events-"))
     tmps.push(cwd)
     const ui = await startUiServer({ inspector, target: { url, source: "flag" }, cwd, port: 0, ...(options.noSource ? { eventsReason: "remote target" } : {}) })
@@ -114,19 +116,30 @@ async function withUi(run: (ctx: Ctx) => Promise<void>, options: { retry?: { max
   })
 }
 
+type Entry = { seq: number; value: { at: number } }
+interface Connection {
+  push(entry: Entry): boolean
+  loaded(snapshot: Entry[]): boolean
+  failed(): boolean
+}
+
 /** ui.html 의 접기 · 필터 구간 */
 function fold() {
   const html = readFileSync(join(import.meta.dirname, "../packages/mext/src/inspect/ui.html"), "utf8")
   const start = html.indexOf("/* @fold:start")
   const end = html.indexOf("/* @fold:end */")
   assert.ok(start > 0 && end > start)
-  const inner = runInNewContext(`${html.slice(start, end)}\n;({ foldEvents, filterEvents, mergeEvents, describeDelivery, describeAttempt, EVENTS_LIMIT })`) as Record<string, (...args: unknown[]) => unknown> & { EVENTS_LIMIT: number }
+  const inner = runInNewContext(`${html.slice(start, end)}\n;({ foldEvents, filterEvents, withSeq, seqSync, describeDelivery, describeAttempt, EVENTS_LIMIT })`) as Record<string, (...args: unknown[]) => unknown> & { EVENTS_LIMIT: number }
   // 다른 realm 의 객체 = JSON 을 거쳐 이 realm 의 값으로 (deepEqual 이 prototype 까지 본다)
   const plain = (value: unknown): any => JSON.parse(JSON.stringify(value))
   return {
     foldEvents: (records: EventObservation[], now: number) => plain(inner.foldEvents!(records, now)),
     filterEvents: (fold: unknown, filter: { name: string; outcome: string }) => plain(inner.filterEvents!(fold, filter)),
-    mergeEvents: (base: unknown[], extra: unknown[]) => plain(inner.mergeEvents!(base, extra)) as unknown[],
+    withSeq: (list: unknown[], last: number) => plain(inner.withSeq!(list, last)) as Entry[],
+    seqSync: () => {
+      const sync = inner.seqSync!() as { log: Entry[]; connect(): Connection }
+      return { get log() { return plain(sync.log) as Entry[] }, connect: () => sync.connect() }
+    },
     describeDelivery: (d: unknown, fmt: (ms: number) => string) => plain(inner.describeDelivery!(d, fmt)) as { cls: string; text: string },
     describeAttempt: (a: unknown, fmt: (ms: number) => string) => plain(inner.describeAttempt!(a, fmt)) as { cls: string; text: string },
     limit: inner.EVENTS_LIMIT,
@@ -219,6 +232,78 @@ describe("웹 UI 이벤트 탭: API", () => {
     })
   })
 
+  test("관측 줄 = { type: events, record, seq } (1부터 증가), GET /api/deliveries 본문 = 관측 레코드 · X-Mext-Events-Seq = 마지막 seq. 스트림을 닫고 발행한 뒤 재조회하면 빠진 레코드가 들어 있다", async () => {
+    await withUi(async (ctx) => {
+      const deliveries = async () => {
+        const response = await fetch(new URL("/api/deliveries", ctx.ui.url), { headers: { "X-Mext-Inspect": ctx.ui.token } })
+        return { status: response.status, body: (await response.json()) as EventObservation[], seq: response.headers.get("x-mext-events-seq") }
+      }
+      const empty = await deliveries()
+      assert.deepEqual([empty.status, empty.body, empty.seq], [200, [], "0"])
+      const controller = new AbortController()
+      const response = await fetch(new URL("/api/events", ctx.ui.url), { headers: { "X-Mext-Inspect": ctx.ui.token }, signal: controller.signal })
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+      const lines: { type: string; record: EventObservation; seq: number }[] = []
+      let text = ""
+      void (async () => {
+        try {
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (done) return
+            text += decoder.decode(value, { stream: true })
+            let i
+            while ((i = text.indexOf("\n")) >= 0) {
+              const line = text.slice(0, i)
+              text = text.slice(i + 1)
+              if (line && JSON.parse(line).type === "events") lines.push(JSON.parse(line))
+            }
+          }
+        } catch {
+          /* abort */
+        }
+      })()
+      await ctx.subscribe("alice")
+      await until(() => ctx.records.length > 0 && lines.length === ctx.records.length)
+      assert.deepEqual(lines.map((l) => l.seq), lines.map((_, i) => i + 1))
+      assert.deepEqual(lines.map((l) => l.record), ctx.records)
+      const open = await deliveries()
+      assert.deepEqual([open.body, open.seq], [ctx.records, String(ctx.records.length)])
+      // 스트림이 끊긴 사이의 발행: 재조회가 메운다
+      controller.abort()
+      const seen = ctx.records.length
+      await exec(ctx.url, "todos.add", { text: "gap" }, { token: "alice" })
+      await until(() => ctx.records.length > seen && ctx.records.some((r) => r.type === "delivery" && r.outcome === "delivered"))
+      await sleep(50)
+      const after = await deliveries()
+      assert.deepEqual([after.body, after.seq], [ctx.records, String(ctx.records.length)])
+      assert.ok(after.body.length > seen)
+    })
+  })
+
+  test("시작 전 Inspector 보관분 (N건) 에 차례로 seq: /api/deliveries 본문 = 보관분 · X-Mext-Events-Seq = N, 그 뒤 새 관측 줄 = N+1", async () => {
+    const rec = (n: number): EventObservation => ({ type: "fanout", at: n, eventId: `e${n}`, name: "todo.created", candidates: 1, targets: 1, filtered: 0 }) as EventObservation
+    const before = [rec(1), rec(1), rec(2)]
+    await withUi(
+      async (ctx) => {
+        const response = await fetch(new URL("/api/deliveries", ctx.ui.url), { headers: { "X-Mext-Inspect": ctx.ui.token } })
+        assert.deepEqual([await response.json(), response.headers.get("x-mext-events-seq")], [before, "3"])
+        const controller = new AbortController()
+        const stream = await fetch(new URL("/api/events", ctx.ui.url), { headers: { "X-Mext-Inspect": ctx.ui.token }, signal: controller.signal })
+        const reader = stream.body!.getReader()
+        await ctx.subscribe("alice")
+        const decoder = new TextDecoder()
+        let text = ""
+        const end = Date.now() + 5_000
+        while (!/"type":"events"/.test(text) && Date.now() < end) text += decoder.decode((await reader.read()).value, { stream: true })
+        controller.abort()
+        const line = text.split("\n").map((l) => (l ? JSON.parse(l) : undefined)).find((l) => l?.type === "events")
+        assert.equal(line.seq, 4)
+      },
+      { before },
+    )
+  })
+
   test("출처 없음 = state.events { available: false, reason }, /api/deliveries = []", async () => {
     await withUi(
       async (ctx) => {
@@ -260,12 +345,36 @@ describe("웹 UI 이벤트 탭: API", () => {
     assert.equal(api.filterEvents(view, { name: "todo.created", outcome: "delivered" }).deliveries.length, 1)
   })
 
-  test("mergeEvents: 내용으로 중복 제거 (재연결 · 보관분과 스트림이 겹쳐도 한 번), 상한 500 은 오래된 것부터 버린다", () => {
+  test("seqSync (이벤트 레코드): 초기 연결 · 재연결이 빈 구간을 메우고, 같은 seq 는 1회, 같은 내용 다른 seq 는 모두 유지, 상한 500 은 오래된 것부터 버린다", () => {
     const api = fold()
     const rec = (n: number) => ({ type: "fanout", at: n, eventId: `e${n}`, name: "todo.created", candidates: 1, targets: 1, filtered: 0 })
-    assert.deepEqual(api.mergeEvents([rec(1), rec(2)], [rec(2), rec(3)]).map((r: any) => r.at), [1, 2, 3])
-    assert.deepEqual(api.mergeEvents([], [rec(1), rec(1)]).length, 1)
-    const many = api.mergeEvents(Array.from({ length: 498 }, (_, i) => rec(i)), [rec(498), rec(499), rec(500), rec(501)]) as { at: number }[]
-    assert.deepEqual([api.limit, many.length, many[0]!.at, many.at(-1)!.at], [500, 500, 2, 501])
+    const e = (seq: number, at = seq): Entry => ({ seq, value: rec(at) as { at: number } })
+    const seqs = (log: Entry[]) => log.map((x) => x.seq)
+    // 초기 연결: 보관분 ~ 스트림 사이의 줄 (seq 3 겹침 · 4 새로) 이 한 번씩
+    const sync = api.seqSync()
+    const first = sync.connect()
+    first.push(e(3))
+    first.push(e(4))
+    first.loaded(api.withSeq([rec(1), rec(2), rec(3)], 3))
+    assert.deepEqual(seqs(sync.log), [1, 2, 3, 4])
+    // 끊긴 사이 (5 · 6) 는 재연결 보관분이 메운다. 이미 있는 것은 다시 붙지 않는다
+    const second = sync.connect()
+    second.push(e(6))
+    second.loaded(api.withSeq([1, 2, 3, 4, 5, 6].map(rec), 6))
+    assert.deepEqual(seqs(sync.log), [1, 2, 3, 4, 5, 6])
+    // 내용이 같아도 seq 가 다르면 모두 유지
+    second.push(e(7, 1))
+    second.push(e(8, 1))
+    second.push(e(8, 1))
+    assert.deepEqual(sync.log.slice(-2).map((x) => x.value.at), [1, 1])
+    assert.deepEqual(seqs(sync.log), [1, 2, 3, 4, 5, 6, 7, 8])
+    // 실패 = 재연결 신호
+    assert.equal(sync.connect().failed(), true)
+    // 상한 500
+    const many = api.seqSync()
+    const c = many.connect()
+    c.loaded(api.withSeq(Array.from({ length: 498 }, (_, i) => rec(i)), 498))
+    for (const n of [499, 500, 501, 502]) c.push(e(n))
+    assert.deepEqual([api.limit, many.log.length, many.log[0]!.seq, many.log.at(-1)!.seq], [500, 500, 3, 502])
   })
 })
