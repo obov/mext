@@ -6,7 +6,7 @@ import { resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { COMMAND, isCommand, type Command } from "./command.ts"
 import { httpServerOptions, mcpDeclarations, mcpStdioDeclarations, resolveLocalPrincipal, resolveSecret, SECRET_ENV, startApp, type MextConfig, type StartedApp } from "./config.ts"
-import { loadInstrumentation, type Instrumentation } from "./instrumentation.ts"
+import { loadInstrumentation, type Instrumentation, type InstrumentationModule } from "./instrumentation.ts"
 import { MANIFEST_SCHEMA_VERSION, type BuildManifest, type BuildManifestCommand } from "./manifest.ts"
 import { DEFAULT_HOST, DEFAULT_PORT } from "./mcp/constants.ts"
 import { createMcpFetchHandler, startMcpHttpServer, type McpFetchHandler, type McpHttpOptions } from "./mcp/http.ts"
@@ -27,7 +27,10 @@ import { viewHashOf } from "./feedback-view.ts"
  * @obov/mext/start: .mext/ (mext build 산출) 실행 런타임. 소스 스캔 · TypeScript 없음.
  * 생성 파일 계약 (mext build 가 쓰는 server.js · handler.js, 바꾸면 기존 빌드가 깨진다):
  *   server.js   process.exitCode = await startFromBuild(new URL(".", import.meta.url), { argv: process.argv.slice(2), env: process.env })
- *   handler.js  export default createFetchHandler(new URL(".", import.meta.url))
+ *   handler.js  export default createFetchHandler(.mext 폴더 URL | undefined, { manifest, modules })
+ *               manifest = manifest.json 정적 import, modules = { "<manifest 모듈 경로>": () => import("./<경로>") }.
+ *               번들러 (wrangler · esbuild 등) 가 정적 specifier 를 보고 함께 묶는다 (lazy 유지). import.meta.url 없는 런타임 = undefined
+ *               (예전 형식 createFetchHandler(new URL(".", import.meta.url)) 도 그대로 동작 = 파일 시스템에서 읽기)
  *
  * 로드 순서 = manifest.json (검증) → instrumentation.js (register) → config.js → manifest 기반 lazy Registry.
  * 명령어 모듈은 그 명령어를 실행할 때 import (help · tools/list · UNKNOWN_COMMAND · 권한 거부는 import 없음)
@@ -72,6 +75,10 @@ export interface LoadedBuild {
 export interface LoadBuildOptions {
   /** 명령어 모듈 import (테스트 계측). 기본 = 동적 import */
   importModule?: (href: string) => Promise<unknown>
+  /** manifest.json 내용 (handler.js 의 정적 import). 있으면 파일을 읽지 않는다 (검증은 같다) */
+  manifest?: BuildManifest
+  /** manifest 의 모듈 경로 (.mext/ 기준, 예 "commands/greet.js") → import. 있는 경로는 importModule 대신 이것 */
+  modules?: Readonly<Record<string, () => Promise<unknown>>>
 }
 
 const USAGE = "Usage: mext start [--stdio] [--port <n>] [--host <h>]  (node .mext/server.js, PORT · HOST environment variables)"
@@ -154,8 +161,8 @@ export async function startFromBuild(dir: string | URL, options: StartOptions = 
  * 초기화 실패 = 그 요청 500 + JSON-RPC 오류 (data.loadError), 다음 요청에서 재시도.
  * MCP 처리 (Origin · auth · 헤더 검증 · SSE progress · MRTR) = node 서버와 같은 createMcpFetchHandler
  */
-export function createFetchHandler(dir: string | URL, options: LoadBuildOptions = {}): FetchHandler {
-  const base = dirUrl(dir)
+export function createFetchHandler(dir: string | URL | undefined, options: LoadBuildOptions = {}): FetchHandler {
+  const base = dir === undefined ? undefined : dirUrl(dir)
   const onerror = (error: Error): void => console.error(`mcp: ${error.message}`)
   let pending: Promise<McpFetchHandler> | undefined
   const init = (): Promise<McpFetchHandler> =>
@@ -207,36 +214,46 @@ export function readBuildManifest(dir: string | URL): BuildManifest {
   } catch {
     throw new Error(`no build found in ${fileURLToPath(base)} (manifest.json missing). Run "mext build" first`)
   }
-  const manifest = JSON.parse(text) as BuildManifest
+  return checkBuildManifest(JSON.parse(text) as BuildManifest, base)
+}
+
+/** schemaVersion · mextVersion 검증 (readBuildManifest · handler.js 의 정적 manifest 공통) */
+function checkBuildManifest(manifest: BuildManifest, base: URL | undefined): BuildManifest {
+  const where = base === undefined ? ".mext" : fileURLToPath(base)
   if (manifest.schemaVersion !== MANIFEST_SCHEMA_VERSION) {
     throw new Error(
-      `${fileURLToPath(base)} was built with manifest schemaVersion ${String(manifest.schemaVersion)} (expected ${String(MANIFEST_SCHEMA_VERSION)}). Run "mext build" again`,
+      `${where} was built with manifest schemaVersion ${String(manifest.schemaVersion)} (expected ${String(MANIFEST_SCHEMA_VERSION)}). Run "mext build" again`,
     )
   }
   if (manifest.mextVersion !== mextVersion()) {
     throw new Error(
-      `${fileURLToPath(base)} was built with @obov/mext ${manifest.mextVersion}, but ${mextVersion()} is installed. Run "mext build" again`,
+      `${where} was built with @obov/mext ${manifest.mextVersion}, but ${mextVersion()} is installed. Run "mext build" again`,
     )
   }
   return manifest
 }
 
 /** manifest 검증 → instrumentation.js (register, 사용자 코드보다 먼저) → config.js → lazy Registry */
-export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {}): Promise<LoadedBuild> {
-  const base = dirUrl(dir)
-  const manifest = readBuildManifest(base)
+export async function loadBuild(dir: string | URL | undefined, options: LoadBuildOptions = {}): Promise<LoadedBuild> {
+  const base = dir === undefined ? undefined : dirUrl(dir)
+  const manifest = options.manifest ? checkBuildManifest(options.manifest, base) : readBuildManifest(requireBase(base))
+  const load = moduleLoader(base, options)
   const instrumentation = await loadInstrumentation(
-    manifest.instrumentation === undefined ? undefined : new URL(manifest.instrumentation, base),
+    manifest.instrumentation === undefined
+      ? undefined
+      : options.modules?.[manifest.instrumentation]
+        ? ((await load(manifest.instrumentation)) as InstrumentationModule)
+        : new URL(manifest.instrumentation, requireBase(base)),
   )
   const bundled =
     manifest.config === undefined
       ? {}
-      : ((await import(new URL(manifest.config, base).href)) as { default: MextConfig }).default
+      : ((await load(manifest.config)) as { default: MextConfig }).default
   // mcp.icons = 빌드 때 인라인한 값 (번들 설정의 상대 경로는 .mext/ 에서 읽을 수 없다)
   const config: MextConfig = manifest.mcpIcons !== undefined ? { ...bundled, mcp: { ...bundled.mcp, icons: manifest.mcpIcons } } : bundled
   const registry = registryFromManifest(manifest, base, { ...options, config })
-  const apiDocuments = manifest.api ? readOpenApiDocuments(manifest, base) : undefined
-  const apiVersionFiles = versionFilesFromManifest(manifest, base, options)
+  const apiDocuments = manifest.api ? await readOpenApiDocuments(manifest, base, options) : undefined
+  const apiVersionFiles = versionFilesFromManifest(manifest, load)
   return {
     manifest,
     config,
@@ -249,13 +266,12 @@ export async function loadBuild(dir: string | URL, options: LoadBuildOptions = {
 }
 
 /** manifest.versions → 변환 파일. 모듈 = load() 에서 1회 import (실패는 다음 호출에서 재시도) */
-function versionFilesFromManifest(manifest: BuildManifest, base: URL, options: LoadBuildOptions): VersionFileEntry[] {
-  const importModule = options.importModule ?? ((href: string) => import(href))
+function versionFilesFromManifest(manifest: BuildManifest, load: ModuleLoader): VersionFileEntry[] {
   return (manifest.versions ?? []).map((f) => {
     let pending: Promise<VersionDefinition> | undefined
-    const load = (): Promise<VersionDefinition> =>
+    const loadVersion = (): Promise<VersionDefinition> =>
       (pending ??= (async () => {
-        const mod = (await importModule(new URL(f.module, base).href)) as { default?: unknown }
+        const mod = (await load(f.module)) as { default?: unknown }
         if (!isVersionDefinition(mod.default)) throw new Error(`${f.module}: default export is not a defineVersion result`)
         return mod.default
       })().catch((error: unknown) => {
@@ -269,17 +285,22 @@ function versionFilesFromManifest(manifest: BuildManifest, base: URL, options: L
       ...(f.http ? { http: Object.freeze({ ...f.http }) as VersionFileEntry["http"] } : {}),
       ...(f.inputSchema ? { inputSchema: f.inputSchema } : {}),
       ...(f.outputSchema ? { outputSchema: f.outputSchema } : {}),
-      load,
+      load: loadVersion,
     }
   })
 }
 
 /** 빌드한 OpenAPI 문서 (활성 버전). 계약 해시 = 문서의 x-mext.contract */
-function readOpenApiDocuments(manifest: BuildManifest, base: URL): OpenApiDocuments {
+async function readOpenApiDocuments(manifest: BuildManifest, base: URL | undefined, options: LoadBuildOptions): Promise<OpenApiDocuments> {
   const out = new Map<string, OpenApiDocument>()
   for (const v of manifest.api!.versions) {
     if (v.status === "retired") continue
-    const json = readFileSync(new URL(`${OPENAPI_DIR}/${v.version}.json`, base), "utf8")
+    const file = `${OPENAPI_DIR}/${v.version}.json`
+    const injected = options.modules?.[file]
+    // handler.js = JSON import (build 가 JSON.stringify(doc, null, 2) + 개행으로 쓴 파일 = 같은 바이트)
+    const json = injected
+      ? `${JSON.stringify(((await injected()) as { default: unknown }).default, null, 2)}\n`
+      : readFileSync(new URL(file, requireBase(base)), "utf8")
     const contract = (JSON.parse(json) as { "x-mext"?: { contract?: string } })["x-mext"]?.contract ?? ""
     out.set(v.version, { version: v.version, json, contract })
   }
@@ -287,14 +308,13 @@ function readOpenApiDocuments(manifest: BuildManifest, base: URL): OpenApiDocume
 }
 
 /** manifest.routes → RouteEntry. 405 = manifest 의 methods 만, 모듈 (routes[].module) 은 load() 에서 import */
-export function routesFromManifest(manifest: BuildManifest, dir: string | URL, options: LoadBuildOptions = {}): RouteEntry[] {
-  const base = dirUrl(dir)
-  const importModule = options.importModule ?? ((href: string) => import(href))
+export function routesFromManifest(manifest: BuildManifest, dir: string | URL | undefined, options: LoadBuildOptions = {}): RouteEntry[] {
+  const load = moduleLoader(dir === undefined ? undefined : dirUrl(dir), options)
   return (manifest.routes ?? []).map((r) => ({
     path: r.path,
     file: r.file,
     methods: r.methods,
-    load: async () => (await importModule(new URL(r.module, base).href)) as RouteModule,
+    load: async () => (await load(r.module)) as RouteModule,
   }))
 }
 
@@ -304,13 +324,13 @@ export function routesFromManifest(manifest: BuildManifest, dir: string | URL, o
  */
 export function registryFromManifest(
   manifest: BuildManifest,
-  dir: string | URL,
+  dir: string | URL | undefined,
   options: LoadBuildOptions & { config?: Pick<MextConfig, "feedback" | "mcp" | "cli" | "secret" | "state"> } = {},
 ): Registry {
-  const base = dirUrl(dir)
-  const importModule = options.importModule ?? ((href: string) => import(href))
-  const resources = resourcesFromManifest(manifest, base, importModule)
-  const prompts = promptsFromManifest(manifest, base, importModule)
+  const base = dir === undefined ? undefined : dirUrl(dir)
+  const load = moduleLoader(base, options)
+  const resources = resourcesFromManifest(manifest, load)
+  const prompts = promptsFromManifest(manifest, load)
   const feedback = options.config?.feedback
   const registry = createLazyRegistry({
     commands: manifest.commands.map((c) => ({
@@ -329,7 +349,7 @@ export function registryFromManifest(
         // 폴더 정책 (spec §4): 명령어 모듈과 함께 import 해 mext dev 와 같은 규칙으로 합친다
         const policies = await Promise.all(
           (c.policies ?? []).map(async (module) => {
-            const mod = (await importModule(new URL(module, base).href)) as { default?: unknown } | undefined
+            const mod = (await load(module)) as { default?: unknown } | undefined
             if (!isPolicy(mod?.default)) throw new Error(`${module}: default export is not a definePolicy result (command ${c.id})`)
             return mod.default
           }),
@@ -340,8 +360,7 @@ export function registryFromManifest(
           if (!builtin) throw new Error(`${c.id}: built-in feedback command needs mext.config.ts feedback (rebuild with the same config)`)
           return applyPolicies(builtin.command, policies)
         }
-        const href = new URL(c.module, base).href
-        const mod = (await importModule(href)) as { default?: unknown } | undefined
+        const mod = (await load(c.module)) as { default?: unknown } | undefined
         if (!isCommand(mod?.default)) throw new Error(`${c.module}: default export is not a defineCommand result (command ${c.id})`)
         return applyPolicies(mod.default, policies)
       },
@@ -362,9 +381,9 @@ function linked(command: Command, runtime: FeedbackRuntime): Command {
 }
 
 /** manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). 번들하지 않는다 (specs/apps.md §9) */
-function viewsFromManifest(manifest: BuildManifest, base: URL): UiViews | undefined {
+function viewsFromManifest(manifest: BuildManifest, base: URL | undefined): UiViews | undefined {
   const files = new Map(manifest.commands.flatMap((c) => (c.ui?.file !== undefined ? [[c.id, c.ui.file] as const] : [])))
-  if (files.size === 0) return undefined
+  if (files.size === 0 || base === undefined) return undefined
   const cache = new Map<string, string>()
   const maps = new Map<string, string>()
   return {
@@ -389,17 +408,13 @@ function viewsFromManifest(manifest: BuildManifest, base: URL): UiViews | undefi
 }
 
 /** manifest.prompts → lazy PromptSet. 없거나 비면 undefined (프롬프트 기능 없음) */
-function promptsFromManifest(
-  manifest: BuildManifest,
-  base: URL,
-  importModule: (href: string) => Promise<unknown>,
-): PromptSet | undefined {
+function promptsFromManifest(manifest: BuildManifest, load: ModuleLoader): PromptSet | undefined {
   if (!manifest.prompts || manifest.prompts.length === 0) return undefined
   return createLazyPromptSet(
     manifest.prompts.map(({ module, ...p }) => ({
       ...p,
       async load() {
-        const mod = (await importModule(new URL(module, base).href)) as { default?: unknown } | undefined
+        const mod = (await load(module)) as { default?: unknown } | undefined
         if (!isPrompt(mod?.default)) throw new Error(`${module}: default export is not a definePrompt result (prompt ${p.name})`)
         return mod.default
       },
@@ -408,17 +423,13 @@ function promptsFromManifest(
 }
 
 /** manifest.resources → lazy ResourceSet. 없거나 비면 undefined (자원 기능 없음) */
-function resourcesFromManifest(
-  manifest: BuildManifest,
-  base: URL,
-  importModule: (href: string) => Promise<unknown>,
-): ResourceSet | undefined {
+function resourcesFromManifest(manifest: BuildManifest, load: ModuleLoader): ResourceSet | undefined {
   if (!manifest.resources || manifest.resources.length === 0) return undefined
   return createLazyResourceSet(
     manifest.resources.map(({ module, ...r }) => ({
       ...r,
       async load() {
-        const mod = (await importModule(new URL(module, base).href)) as { default?: unknown } | undefined
+        const mod = (await load(module)) as { default?: unknown } | undefined
         if (!isResource(mod?.default) || mod.default.uri !== r.uri) {
           throw new Error(`${module}: default export is not the defineResource result for ${r.uri}`)
         }
@@ -549,6 +560,23 @@ function envPort(value: string | undefined): number | undefined {
 
 function isPort(n: number): boolean {
   return Number.isInteger(n) && n >= 0 && n <= 65_535
+}
+
+type ModuleLoader = (module: string) => Promise<unknown>
+
+/** manifest 모듈 경로 (.mext/ 기준) → 모듈. options.modules (handler.js 정적 import 표) 우선, 없으면 base 기준 동적 import */
+function moduleLoader(base: URL | undefined, options: LoadBuildOptions): ModuleLoader {
+  const importModule = options.importModule ?? ((href: string) => import(href))
+  return (module) => {
+    const injected = options.modules?.[module]
+    if (injected) return injected()
+    return importModule(new URL(module, requireBase(base)).href)
+  }
+}
+
+function requireBase(base: URL | undefined): URL {
+  if (base === undefined) throw new Error(`no .mext folder URL (import.meta.url unavailable) and the file is not in the handler.js module map. Run "mext build" again`)
+  return base
 }
 
 function dirUrl(dir: string | URL): URL {
