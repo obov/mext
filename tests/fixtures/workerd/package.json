@@ -1,0 +1,9 @@
+{
+  "name": "mext-fixture-workerd",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@obov/mext": "*",
+    "zod": "*"
+  }
+}
