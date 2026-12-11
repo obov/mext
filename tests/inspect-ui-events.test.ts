@@ -63,7 +63,7 @@ interface Ctx {
   subscribe(token: string): Promise<void>
 }
 
-async function withUi(run: (ctx: Ctx) => Promise<void>, options: { retry?: { maxAttempts: number }; noSource?: boolean } = {}): Promise<void> {
+async function withUi(run: (ctx: Ctx) => Promise<void>, options: { retry?: { maxAttempts: number }; noSource?: boolean; before?: EventObservation[] } = {}): Promise<void> {
   const channel = eventsChannel()
   const records: EventObservation[] = []
   const plan = new Map<string, number[]>()
@@ -89,6 +89,8 @@ async function withUi(run: (ctx: Ctx) => Promise<void>, options: { retry?: { max
   }
   await withHttp({ registry: registry(), auth, events: config, eventsRuntime: runtime }, async ({ url }) => {
     const inspector = createInspector({ url, profiles: parseProfiles({ profiles: { anonymous: {} } }, "inline"), env: {}, ...(options.noSource ? {} : { events: channel }) })
+    // UI 서버를 띄우기 전에 Inspector 가 이미 받은 관측 레코드
+    for (const record of options.before ?? []) channel.push(record)
     const cwd = mkdtempSync(join(tmpdir(), "mext-inspect-ui-events-"))
     tmps.push(cwd)
     const ui = await startUiServer({ inspector, target: { url, source: "flag" }, cwd, port: 0, ...(options.noSource ? { eventsReason: "remote target" } : {}) })
@@ -277,6 +279,29 @@ describe("웹 UI 이벤트 탭: API", () => {
       assert.deepEqual([after.body, after.seq], [ctx.records, String(ctx.records.length)])
       assert.ok(after.body.length > seen)
     })
+  })
+
+  test("시작 전 Inspector 보관분 (N건) 에 차례로 seq: /api/deliveries 본문 = 보관분 · X-Mext-Events-Seq = N, 그 뒤 새 관측 줄 = N+1", async () => {
+    const rec = (n: number): EventObservation => ({ type: "fanout", at: n, eventId: `e${n}`, name: "todo.created", candidates: 1, targets: 1, filtered: 0 }) as EventObservation
+    const before = [rec(1), rec(1), rec(2)]
+    await withUi(
+      async (ctx) => {
+        const response = await fetch(new URL("/api/deliveries", ctx.ui.url), { headers: { "X-Mext-Inspect": ctx.ui.token } })
+        assert.deepEqual([await response.json(), response.headers.get("x-mext-events-seq")], [before, "3"])
+        const controller = new AbortController()
+        const stream = await fetch(new URL("/api/events", ctx.ui.url), { headers: { "X-Mext-Inspect": ctx.ui.token }, signal: controller.signal })
+        const reader = stream.body!.getReader()
+        await ctx.subscribe("alice")
+        const decoder = new TextDecoder()
+        let text = ""
+        const end = Date.now() + 5_000
+        while (!/"type":"events"/.test(text) && Date.now() < end) text += decoder.decode((await reader.read()).value, { stream: true })
+        controller.abort()
+        const line = text.split("\n").map((l) => (l ? JSON.parse(l) : undefined)).find((l) => l?.type === "events")
+        assert.equal(line.seq, 4)
+      },
+      { before },
+    )
   })
 
   test("출처 없음 = state.events { available: false, reason }, /api/deliveries = []", async () => {
