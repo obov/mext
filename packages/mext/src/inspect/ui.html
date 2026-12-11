@@ -199,8 +199,7 @@ const S = {
   filter: "",
   tab: "history",
   history: [],
-  audit: [], // AuditEvent[] (auditLog 의 value, 화면 표시용)
-  auditLog: [], // { seq, value }[] (seq = ui-server 가 붙인 번호, §6 seq)
+  audit: [], // AuditEvent[] (auditSync.log 의 value, 화면 표시용. seq = ui-server 가 붙인 번호, §6 seq)
   deliveries: [], // 이벤트 관측 레코드 (GET /api/deliveries · { type: "events" })
   eventsFilter: { name: "", outcome: "" },
   scenarios: [],
@@ -794,6 +793,49 @@ function mergeSeq(base, extra, limit = EVENTS_LIMIT) {
   }
   return out.length > limit ? out.slice(out.length - limit) : out
 }
+/**
+ * seq 커서 동기화 (레코드 종류 무관, { seq, value }). (재)연결마다 connect() → 그 연결의 핸들:
+ * push(entry) = 스트림 줄 (보관분을 받는 동안은 모아 둔다. 반환 = 목록이 바뀜)
+ * loaded(snapshot) = 보관분 도착. 그 자리에서 모아 둔 줄과 합치고 곧바로 줄을 바로 붙이는 상태로 바꾼다 (반환 false = 앞 연결의 늦은 응답, 무시)
+ * failed() = 보관분 실패. 반환 true = 이 연결을 끊고 다시 연결해야 한다 (빈 구간을 남기지 않는다)
+ */
+function seqSync(limit = EVENTS_LIMIT) {
+  let log = []
+  let current = 0
+  return {
+    get log() {
+      return log
+    },
+    connect() {
+      const id = ++current
+      let loading = true
+      let buffered = []
+      return {
+        push(entry) {
+          if (id !== current) return false
+          if (loading) {
+            buffered.push(entry)
+            return false
+          }
+          const last = log.length ? log[log.length - 1].seq : 0
+          if (entry.seq <= last) return false
+          log = mergeSeq(log, [entry], limit)
+          return true
+        },
+        loaded(snapshot) {
+          if (id !== current || !loading) return false
+          loading = false
+          log = mergeSeq(snapshot, buffered, limit)
+          buffered = []
+          return true
+        },
+        failed() {
+          return id === current
+        },
+      }
+    },
+  }
+}
 /** 전달 행의 색 · 문구. fmt = 시각 표시 함수 */
 function describeDelivery(d, fmt) {
   const cls = d.outcome === "delivered" ? "ok" : d.outcome === "pending" ? "warn" : "bad"
@@ -1161,9 +1203,12 @@ async function runScenario(file) {
   renderSide()
 }
 
-function setAudit(log) {
-  S.auditLog = log
-  S.audit = log.map((x) => x.value)
+/** 감사 목록 (seq 커서) */
+const auditSync = seqSync()
+function showAudit() {
+  S.audit = auditSync.log.map((x) => x.value)
+  renderSide()
+  if (S.cards.some((c) => c.record)) renderCenter()
 }
 /** GET /api/audit → { seq, value }[] (X-Mext-Audit-Seq = 같은 스냅숏의 마지막 seq) */
 async function loadAudit() {
@@ -1173,25 +1218,19 @@ async function loadAudit() {
   return withSeq(list, Number(response.headers.get("X-Mext-Audit-Seq")) || 0)
 }
 
-let listenConnection = 0
 /** 호출 기록 · 감사 이벤트 스트림 (끊기면 다시) */
 async function listen() {
   for (;;) {
     try {
-      const response = await api("/api/events")
+      const controller = new AbortController()
+      const response = await api("/api/events", { signal: controller.signal })
       // 감사: 스트림을 연 뒤 보관분을 다시 받는다 (초기 로드 · 끊긴 사이를 메운다). 받는 동안 감사 줄은 모아 뒀다 seq 로 합친다 (§6 갱신)
-      // 앞 연결의 늦은 응답이 새 목록을 덮지 않게 연결 차례를 본다
-      const connection = ++listenConnection
-      let auditLoading = true
-      const auditBuffered = []
-      void loadAudit()
-        .then((log) => connection === listenConnection && setAudit(mergeSeq(log, auditBuffered)))
-        .catch(() => connection === listenConnection && setAudit(mergeSeq(S.auditLog, auditBuffered)))
-        .finally(() => {
-          auditLoading = false
-          renderSide()
-          if (S.cards.some((c) => c.record)) renderCenter()
-        })
+      // 보관분 실패 = 이 스트림을 끊어 아래 재연결 경로로 다시 받는다
+      const audit = auditSync.connect()
+      void loadAudit().then(
+        (snapshot) => audit.loaded(snapshot) && showAudit(),
+        () => audit.failed() && controller.abort(),
+      )
       // (재)연결마다 보관분을 다시 받아 끊긴 사이의 레코드를 메운다. 받는 동안 스트림 레코드는 모아 뒀다 합친다 (내용으로 중복 제거)
       let loading = true
       const buffered = []
@@ -1211,14 +1250,7 @@ async function listen() {
           else S.deliveries = mergeEvents(S.deliveries, [event.record])
           renderSide()
         } else if (event.type === "audit") {
-          const entry = { seq: event.seq, value: event.event }
-          if (auditLoading) {
-            auditBuffered.push(entry)
-            continue
-          }
-          setAudit(mergeSeq(S.auditLog, [entry]))
-          renderSide()
-          if (S.cards.some((c) => c.record)) renderCenter()
+          if (audit.push({ seq: event.seq, value: event.event })) showAudit()
         }
       }
     } catch {

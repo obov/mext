@@ -572,7 +572,14 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   for (const event of inspector.auditEvents().slice(-AUDIT_KEEP)) keepAudit(event)
   const unsubscribeInspector = inspector.subscribe((event: InspectorEvent) => {
     const line = event.type === "audit" ? { type: "audit", event: event.event, seq: keepAudit(event.event) } : event
-    for (const send of eventSinks) send(line)
+    for (const send of eventSinks) {
+      // 한 스트림의 실패가 다른 스트림의 줄을 막지 않는다
+      try {
+        send(line)
+      } catch {
+        /* 그 스트림은 close 에서 정리된다 */
+      }
+    }
   })
   const keepalive = setInterval(() => {
     for (const res of streams) res.write("\n")

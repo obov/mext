@@ -96,13 +96,22 @@ function fold() {
   const start = html.indexOf("/* @fold:start")
   const end = html.indexOf("/* @fold:end */")
   assert.ok(start > 0 && end > start)
-  const inner = runInNewContext(`${html.slice(start, end)}\n;({ withSeq, mergeSeq, EVENTS_LIMIT })`) as Record<string, (...args: unknown[]) => unknown> & { EVENTS_LIMIT: number }
+  const inner = runInNewContext(`${html.slice(start, end)}\n;({ withSeq, mergeSeq, seqSync, EVENTS_LIMIT })`) as Record<string, (...args: unknown[]) => unknown> & { EVENTS_LIMIT: number }
   const plain = (value: unknown): any => JSON.parse(JSON.stringify(value))
   return {
     withSeq: (list: unknown[], last: number) => plain(inner.withSeq!(list, last)) as Entry[],
     mergeSeq: (base: Entry[], extra: Entry[]) => plain(inner.mergeSeq!(base, extra)) as Entry[],
+    seqSync: (limit?: number) => {
+      const sync = inner.seqSync!(limit) as { log: Entry[]; connect(): Connection }
+      return { get log() { return plain(sync.log) as Entry[] }, connect: () => sync.connect() }
+    },
     limit: inner.EVENTS_LIMIT,
   }
+}
+interface Connection {
+  push(entry: Entry): boolean
+  loaded(snapshot: Entry[]): boolean
+  failed(): boolean
 }
 
 describe("웹 UI 감사 탭: seq (서버)", () => {
@@ -230,5 +239,58 @@ describe("웹 UI 감사 탭: seq 합치기 (@fold)", () => {
     const base = Array.from({ length: 498 }, (_, i) => e(i + 1))
     const log = api.mergeSeq(base, [e(499), e(500), e(501), e(502)])
     assert.deepEqual([api.limit, log.length, log[0]!.seq, log.at(-1)!.seq], [500, 500, 3, 502])
+  })
+})
+
+describe("웹 UI 감사 탭: 연결 경계 (@fold seqSync)", () => {
+  const e = (seq: number): Entry => ({ seq, value: { command: `c${seq}` } })
+  const seqs = (log: Entry[]) => log.map((x) => x.seq)
+
+  test("로딩 중 줄은 모으고, 보관분 도착 = 그 자리에서 합침 + 곧바로 붙이는 상태 (합친 직후 같은 틱의 줄이 남는다, R1 회귀)", () => {
+    const sync = fold().seqSync()
+    const c = sync.connect()
+    assert.equal(c.push(e(3)), false)
+    assert.equal(c.push(e(4)), false)
+    assert.deepEqual(sync.log, [])
+    assert.equal(c.loaded([e(1), e(2), e(3)]), true)
+    assert.deepEqual(seqs(sync.log), [1, 2, 3, 4])
+    // 같은 동기 차례 (마이크로태스크 사이 없음) 에 온 줄
+    assert.equal(c.push(e(5)), true)
+    assert.equal(c.push(e(5)), false)
+    assert.deepEqual(seqs(sync.log), [1, 2, 3, 4, 5])
+  })
+
+  test("앞 연결의 늦은 보관분 · 줄 = 무시 (새 목록을 덮지 않는다), 두 번째 loaded 도 무시", () => {
+    const sync = fold().seqSync()
+    const old = sync.connect()
+    const now = sync.connect()
+    assert.equal(now.loaded([e(1), e(2), e(3)]), true)
+    assert.equal(old.loaded([e(1)]), false)
+    assert.equal(old.push(e(9)), false)
+    assert.equal(now.loaded([e(1)]), false)
+    assert.deepEqual(seqs(sync.log), [1, 2, 3])
+    assert.equal(old.failed(), false)
+  })
+
+  test("보관분 실패 = 재연결 신호 (목록 그대로), 재연결 뒤 보관분이 빈 구간을 메운다", () => {
+    const sync = fold().seqSync()
+    const first = sync.connect()
+    first.loaded([e(1)])
+    const second = sync.connect()
+    second.push(e(4))
+    assert.equal(second.failed(), true)
+    assert.deepEqual(seqs(sync.log), [1])
+    const third = sync.connect()
+    third.push(e(5))
+    third.loaded([e(1), e(2), e(3), e(4), e(5)])
+    assert.deepEqual(seqs(sync.log), [1, 2, 3, 4, 5])
+  })
+
+  test("상한 = seqSync(limit) (기본 500)", () => {
+    const sync = fold().seqSync(3)
+    const c = sync.connect()
+    c.loaded([e(1), e(2), e(3)])
+    c.push(e(4))
+    assert.deepEqual(seqs(sync.log), [2, 3, 4])
   })
 })

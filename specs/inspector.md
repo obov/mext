@@ -267,6 +267,7 @@ seq           웹 UI 서버 (mext inspect ui) 가 받은 감사 이벤트마다 
               GET /api/audit 본문 = 그 보관분 (AuditEvent[]), X-Mext-Audit-Seq = 같은 스냅숏의 마지막 seq. 본문 i 번째 (0부터, 길이 L) 의 seq = N − L + 1 + i
 갱신          페이지는 (재)연결마다 /api/events 스트림을 먼저 열고 감사 줄을 모아 둔 채 GET /api/audit 를 다시 받는다
               감사 목록 = 보관분 + 모아 둔 줄 중 seq > 보관분 마지막 seq. 이후 줄 = seq > 목록 마지막 seq 일 때만 붙인다
+              보관분 실패 = 그 스트림을 끊고 다시 연결해 재조회한다. 앞 연결의 늦은 보관분 응답은 버린다
               중복 판정 = seq (내용 비교 없음). 화면 보관 500건, 넘으면 오래된 것부터 버린다. 끊긴 동안 500건을 넘게 쌓인 이벤트는 복구하지 않는다
 화면          시간 · 명령어 · outcome (success · error · denied · hidden) · 표면 · 행위자 · client · 승인 신호 · 대상 · 요약. 누르면 이벤트 전체
               호출 결과 옆 = 그 호출의 이벤트 (trace ID 가 같은 것)
