@@ -1,0 +1,10 @@
+
+ ⛅️ wrangler 4.62.0 (update available 4.173.1)
+──────────────────────────────────────────────
+⎔ Starting local server...
+[wrangler:info] Ready on http://localhost:8801
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mmcp: no build found in /bundle/ (manifest.json missing). Run "mext build" first[0m
+
+
+[wrangler:info] POST /mcp 500 Internal Server Error (9ms)
+🪵  Logs were written to "~/.wrangler/logs/wrangler-2026-12-11_12-24-40_174.log"

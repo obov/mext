@@ -1,0 +1,26 @@
+
+ ⛅️ wrangler 4.62.0 (update available 4.173.1)
+──────────────────────────────────────────────
+⎔ Starting local server...
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mservice core:user:mext-01: Uncaught Error: Disallowed operation called within global scope. Asynchronous I/O (ex: fetch() or connect()), setting a timeout, and generating random values are not allowed within global scope. To fix this error, perform this operation within a handler. https://developers.cloudflare.com/workers/runtime-apis/handlers/[0m
+
+    at null.<anonymous> (node-internal:crypto_random:62:19) in randomFillSync
+    at null.<anonymous> (node-internal:crypto_random:39:9) in randomBytes
+    at null.<anonymous> (handler.js:13305:19) in ../packages/mext/dist/feedback.js
+    at null.<anonymous> (handler.js:5:56) in __init
+    at null.<anonymous> (handler.js:13796:5) in ../packages/mext/dist/config.js
+    at null.<anonymous> (handler.js:5:56) in __init
+    at null.<anonymous> (handler.js:32298:5) in ../packages/mext/dist/start.js
+    at null.<anonymous> (handler.js:5:56) in __init
+    at null.<anonymous> (handler.js:32358:1)
+
+
+
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mThe Workers runtime failed to start. There is likely additional logging output above.[0m
+
+
+[32mIf you think this is a bug then please create an issue at https://github.com/cloudflare/workers-sdk/issues/new/choose[0m
+Note that there is a newer version of Wrangler available (4.173.1). Consider checking whether upgrading resolves this error.
+? Would you like to report this error to Cloudflare? Wrangler's output and the error details will be shared with the Wrangler team to help us diagnose and fix the issue.
+🤖 Using fallback value in non-interactive context: no
+🪵  Logs were written to "~/.wrangler/logs/wrangler-2026-12-11_12-23-16_718.log"
