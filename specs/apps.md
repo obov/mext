@@ -345,7 +345,8 @@ mext serve        시작 시 1회 번들 (메모리, rolldown 필요). 실패 = 
 결정적 번들       같은 소스 · 같은 의존성 = 바이트 단위로 같은 HTML. mext build · mext dev · mext serve · Node · Bun 모두 같은 출력
                   시각 · 절대 경로 · 임의 값 · 파일 순회 순서를 출력에 넣지 않는다 (정렬된 입력 · 상대 경로만)
                   근거 = UI 자원 캐시 (§4): 인스턴스 · 재시작마다 같은 내용이어야 호스트 캐시가 맞다
-handler.js        .mext/ui/ 를 manifest 경로로 읽는다 (server.js 와 같다)
+handler.js        모듈 표의 텍스트 모듈 (.mext/ui/<경로>.html.js = HTML 문자열) 우선, 없으면 .mext/ui/ 를 manifest 경로로 읽는다 (server.js 와 같다).
+                  폴더 URL 없는 런타임 (Workers) 도 화면 제공 (mext.md §10.1)
 build 출력        명령어 표에 UI 열 (화면 · app · model)
 ```
 
