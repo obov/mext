@@ -71,8 +71,11 @@ export interface RequestOptions {
   progressToken?: string | number
 }
 
+/** setTimeout 상한. 넘으면 타이머가 1ms 로 바뀌어 즉시 idle 이 된다 */
+const MAX_IDLE_TIMEOUT_MS = 2 ** 31 - 1
+
 export interface ListenOptions extends RequestOptions {
-  /** 이 시간 (ms) 동안 아무것도 수신하지 않으면 스트림을 닫는다 (RemoteTransportError stream). 미지정 = 제한 없음 */
+  /** 이 시간 (ms) 동안 아무것도 수신하지 않으면 스트림을 닫는다 (RemoteTransportError stream). 양수, 최대 2^31-1. 초과 · 무효 = TypeError. 미지정 = 제한 없음 */
   idleTimeoutMs?: number
 }
 
@@ -273,8 +276,8 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
 
   const listen = async (notifications: Record<string, unknown>, opts: ListenOptions = {}): Promise<RemoteListen> => {
     const { signal, idleTimeoutMs } = opts
-    if (idleTimeoutMs !== undefined && !(Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0)) {
-      throw new TypeError("idleTimeoutMs must be a positive finite number.")
+    if (idleTimeoutMs !== undefined && !(Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0 && idleTimeoutMs <= MAX_IDLE_TIMEOUT_MS)) {
+      throw new TypeError(`idleTimeoutMs must be a positive number up to ${MAX_IDLE_TIMEOUT_MS} (2^31-1 ms).`)
     }
     signal?.throwIfAborted()
     const { res, id } = await send("subscriptions/listen", { notifications }, opts, {})

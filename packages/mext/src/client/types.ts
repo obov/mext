@@ -271,7 +271,7 @@ export interface SubscribeOptions extends RequestOptions {
   onUpdate?: (update: ResourceUpdate) => void
   /**
    * 이 시간 (ms) 동안 아무것도 수신하지 않으면 스트림을 닫는다 (서버 keepalive 주석도 수신으로 센다).
-   * closed = error (REMOTE_ERROR · details.transport.kind "stream"), ack 전 = subscribe reject. 양의 유한수. 미지정 = 제한 없음
+   * closed = error (REMOTE_ERROR · details.transport.kind "stream"), ack 전 = subscribe reject. 양수, 최대 2^31-1 (초과 · 무효 = TypeError). 미지정 = 제한 없음
    */
   idleTimeoutMs?: number
 }

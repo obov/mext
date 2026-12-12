@@ -371,9 +371,33 @@ describe("client.subscribe lastActivityAt · idleTimeoutMs (가짜 타이머)", 
     assert.deepEqual(error.details.transport, { kind: "stream", status: 200 })
   })
 
-  test("idleTimeoutMs 가 양의 유한수가 아니면 TypeError", async () => {
+  test("idleTimeoutMs 구독을 close() 하면 타이머 해제 = 제한 시간을 넘겨도 closed client", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream()
+    const sub = await createClient({ url: "http://mext.test/mcp", fetch: s.fetch }).subscribe(["docs://readme"], { idleTimeoutMs: 5_000 })
+    sub.close()
+    t.mock.timers.tick(60_000)
+    await flush()
+    assert.deepEqual(await sub.closed, { reason: "client" })
+  })
+
+  test("ack 전 idle 대기 중 signal abort = signal.reason 으로 reject (REMOTE_ERROR 아님)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream({ ack: false })
+    const controller = new AbortController()
+    const reason = new Error("stop")
+    const result = createClient({ url: "http://mext.test/mcp", fetch: s.fetch })
+      .subscribe(["docs://readme"], { idleTimeoutMs: 5_000, signal: controller.signal })
+      .then(() => assert.fail("resolved"), (e: unknown) => e)
+    await flush()
+    controller.abort(reason)
+    assert.equal(await result, reason)
+    t.mock.timers.tick(60_000)
+  })
+
+  test("idleTimeoutMs 가 양수 · 2^31-1 이하가 아니면 TypeError", async () => {
     const client = createClient({ url: "http://mext.test/mcp", fetch: stream().fetch })
-    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]) {
       await assert.rejects(client.subscribe(["docs://readme"], { idleTimeoutMs: bad }), TypeError)
     }
   })

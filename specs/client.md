@@ -206,7 +206,7 @@ closed        스트림이 끝나면 resolve (reject 하지 않는다)
 keepalive     서버 15초 주석은 알림으로 전달하지 않고 버린다. 대신 수신 시각만 기록한다 (주석 · 알림 · 모든 수신 바이트)
               sub.lastActivityAt = 마지막 수신 시각 (Date.now() 와 같은 epoch ms, ack 시점부터). 호출 코드가 now - lastActivityAt 로 멈춘 스트림을 직접 판단한다
               idleTimeoutMs (선택) = 이 시간 동안 아무것도 오지 않으면 스트림을 닫는다. closed = { reason: "error", error } (CallError REMOTE_ERROR,
-              details.transport = { kind: "stream", status } — 새 kind 없음). ack 전 초과 = subscribe reject (같은 오류). 양의 유한수만 (아니면 TypeError)
+              details.transport = { kind: "stream", status } — 새 kind 없음). ack 전 초과 = subscribe reject (같은 오류). 양수, 최대 2^31-1 ms 만 (무효 · 초과 = TypeError, clamp 안 함)
               미지정 = client 쪽 무응답 시간 제한 없음 (기본 동작 그대로). keepalive 주기는 서버 값이라 client 에 박지 않는다 — 값은 호출 코드가 서버 주기보다 넉넉히 정한다
               프록시의 읽기 시간 제한이 더 짧으면 그 값에 끊긴다 (= server · error)
 listChanged   요청하지 않는다 (mext 서버는 ack 에서 항상 뺀다, mext.md §12.5)
