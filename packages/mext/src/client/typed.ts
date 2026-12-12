@@ -117,7 +117,7 @@ export interface MextClient<C extends CommandMap<C> = AnyCommands> {
   server(options?: RequestOptions): Promise<ServerInfo>
   /** 이미 만든 task 의 조회 · 대기 · 취소. HTTP 모드 = TypeError (task 명령어도 동기 응답) */
   task(taskId: string): TaskHandle
-  /** 자원 갱신 알림 구독 (subscriptions/listen). 서버 ack 후 resolve. ack 전 실패 = CallError (취소 = signal.reason). HTTP 모드 = TypeError */
+  /** 자원 갱신 알림 구독 (subscriptions/listen). 서버 ack 후 resolve. ack 전 실패 = CallError (취소 = signal.reason). 선택 reconnect = 첫 ack 뒤 자동 재구독 (미지정 = 없음). HTTP 모드 = TypeError */
   subscribe(uris: readonly string[], options?: SubscribeOptions): Promise<Subscription>
   /** 목록 · 스키마 · 노출 방식 캐시 비움 */
   refresh(): void

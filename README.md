@@ -287,8 +287,21 @@ const user = await client.call("users.get", { id: "usr_123" })                  
 await client.call("users.delete", { id: "usr_123" }, { confirmed: true, onProgress, signal }) // 확인 표시 (CLI --yes) · 진행률 · 취소
 const result = await client.safeCall("users.get", { id: "nope" })                           // { ok: false, error } (CallError: code · details)
 const sub = await client.subscribe(["users://usr_123/profile"], { onUpdate: ({ uri }) => refetch(uri) })   // 자원 갱신 알림 (ctx.resourceUpdated)
-sub.close()                                                                                  // sub.closed = { reason: "client" | "server" | "error" } (자동 재연결 없음)
+sub.close()                                                                                  // sub.closed = { reason: "client" | "server" | "error" } (기본: 자동 재연결 없음)
+
+// 선택: 자동 재연결 (opt-in). 끊기면 백오프 (500ms ×2 · 상한 30s · 50~100% 무작위) 뒤 같은 URI 로 다시 구독한다
+const live = await client.subscribe(["users://usr_123/profile"], {
+  onUpdate: ({ uri }) => refetch(uri),
+  idleTimeoutMs: 45_000,                                                                      // 멈춘 스트림도 끊김으로 처리 → 재구독
+  reconnect: {                                                                                // true = 기본값 전부
+    onStatus: (status) => setBanner(status.state),                                            // "connected" | "reconnecting" (attempt · delayMs · cause)
+    onResubscribe: ({ resources }) => resources.forEach(refetch),                             // 끊긴 동안의 갱신은 다시 오지 않는다 → 한 번 다시 읽는다
+    // maxAttempts · shouldRetry (기본: 연결 · 스트림 오류 · 408/429/5xx 만) · target ({ attempt }) => ({ url, headers }) 로 시도마다 주소 · 헤더 재평가
+  },
+})                                                                                           // live.closed = 최종 종료만 (close · 재시도 대상 아님 · maxAttempts 소진)
 ```
+
+`reconnect` 를 주지 않으면 지금까지처럼 자동 재연결이 없다. 첫 `subscribe` 의 ack 전 실패는 항상 reject 이고, 재연결은 첫 ack 뒤부터 동작한다.
 
 브라우저는 웹 앱과 **같은 출처**의 `/mcp` 를 호출한다. mext 서버는 CORS 응답을 보내지 않는다. 연결 방법 두 가지:
 
