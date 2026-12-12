@@ -692,6 +692,9 @@ function errorBody(error: unknown): Record<string, unknown> {
     error instanceof OAuthFlowError
   ) {
     const body: Record<string, unknown> = { code: "REMOTE_ERROR", message: error.message }
+    if (error instanceof RemoteTransportError && error.kind) {
+      body.transport = { kind: error.kind, ...(error.status === undefined ? {} : { status: error.status }) }
+    }
     if (error instanceof RemoteRpcError) body.rpc = { code: error.code, status: error.status, data: error.data }
     if (error instanceof RemoteTaskError) {
       body.task = { taskId: error.taskId, status: error.status, ...(error.error ? { error: error.error } : {}) }

@@ -104,11 +104,22 @@ export class RemoteRpcError extends Error {
   }
 }
 
-/** 연결 실패 · JSON-RPC 가 아닌 응답 */
+/**
+ * 전송 실패 종류 (specs/client.md §2.3 details.transport.kind)
+ * connect = 연결 실패 (HTTP 응답 없음) · http = JSON-RPC 가 아닌 HTTP 응답 · stream = 응답 스트림이 끝나거나 끊김
+ */
+export type RemoteTransportKind = "connect" | "http" | "stream"
+
+/** 연결 실패 · JSON-RPC 가 아닌 응답 · 스트림 끊김. kind 없음 = 그 밖의 형식 오류 */
 export class RemoteTransportError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
+  readonly kind: RemoteTransportKind | undefined
+  /** 받은 HTTP 응답의 상태 (연결 실패 = 없음) */
+  readonly status: number | undefined
+  constructor(message: string, options?: { cause?: unknown; kind?: RemoteTransportKind; status?: number }) {
     super(message, options)
     this.name = "RemoteTransportError"
+    this.kind = options?.kind
+    this.status = options?.status
   }
 }
 
@@ -217,7 +228,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
       })
     } catch (error) {
       if (opts.signal?.aborted) throw error
-      throw new RemoteTransportError(`Cannot reach ${options.url}: ${errorMessage(error)}`, { cause: error })
+      throw new RemoteTransportError(`Cannot reach ${options.url}: ${errorMessage(error)}`, { cause: error, kind: "connect" })
     }
 
     if (res.status === 401) {
@@ -248,7 +259,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
   const jsonMessage = async (res: Response): Promise<unknown> => {
     const payload = await readJson(res)
     if (payload === undefined) {
-      throw new RemoteTransportError(`${options.url} returned HTTP ${res.status} without a JSON-RPC response.`)
+      throw new RemoteTransportError(`${options.url} returned HTTP ${res.status} without a JSON-RPC response.`, { kind: "http", status: res.status })
     }
     return payload
   }
@@ -283,7 +294,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
     try {
       while (acknowledged === undefined) {
         const message = await stream.next()
-        if (message === undefined) throw new RemoteTransportError("Event stream ended before subscriptions/listen was acknowledged.")
+        if (message === undefined) throw new RemoteTransportError("Event stream ended before subscriptions/listen was acknowledged.", { kind: "stream", status: res.status })
         if (message.method === "notifications/subscriptions/acknowledged") {
           const params = isRecord(message.params) ? message.params : {}
           acknowledged = isRecord(params.notifications) ? params.notifications : {}
@@ -332,7 +343,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
   }
 
   const handleMessage = (message: unknown, id: number, status: number): Record<string, unknown> => {
-    if (!isRecord(message)) throw new RemoteTransportError(`Invalid JSON-RPC response (HTTP ${status}).`)
+    if (!isRecord(message)) throw new RemoteTransportError(`Invalid JSON-RPC response (HTTP ${status}).`, { kind: "http", status })
     if (isRecord(message.error)) {
       const e = message.error
       throw new RemoteRpcError(
@@ -343,7 +354,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
       )
     }
     if (message.id !== id || !isRecord(message.result)) {
-      throw new RemoteTransportError(`Invalid JSON-RPC response (HTTP ${status}).`)
+      throw new RemoteTransportError(`Invalid JSON-RPC response (HTTP ${status}).`, { kind: "http", status })
     }
     return message.result
   }
@@ -455,11 +466,14 @@ async function readSse(res: Response, id: number, opts: RequestOptions): Promise
       }
       if (message.id === id && ("result" in message || "error" in message)) return message
     }
+  } catch (error) {
+    if (opts.signal?.aborted) throw opts.signal.reason
+    throw error
   } finally {
     await stream.cancel()
   }
   if (opts.signal?.aborted) throw opts.signal.reason
-  throw new RemoteTransportError("Event stream ended without a response.")
+  throw new RemoteTransportError("Event stream ended without a response.", { kind: "stream", status: res.status })
 }
 
 interface SseStream {
@@ -470,7 +484,7 @@ interface SseStream {
 }
 
 function sseStream(res: Response): SseStream {
-  if (!res.body) throw new RemoteTransportError("Empty event stream.")
+  if (!res.body) throw new RemoteTransportError("Empty event stream.", { kind: "stream", status: res.status })
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ""
   let data: string[] = []
@@ -512,7 +526,14 @@ function sseStream(res: Response): SseStream {
         const found = drain()
         if (found !== undefined) return found
         if (ended) return undefined
-        const { done, value } = await reader.read()
+        let chunk: ReadableStreamReadResult<string>
+        try {
+          chunk = await reader.read()
+        } catch (error) {
+          // 응답 도중 끊김 (소켓 오류 · 프록시 종료). 취소 (cancel) 로 인한 오류는 호출부가 closed · signal 로 구분한다
+          throw new RemoteTransportError(`Event stream interrupted: ${errorMessage(error)}`, { cause: error, kind: "stream", status: res.status })
+        }
+        const { done, value } = chunk
         if (done) {
           ended = true
           return dispatch()
