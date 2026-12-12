@@ -332,6 +332,7 @@ data: URL         로컬 파일 참조 = img · source · audio · track · inpu
                   이미지 · 글꼴 · 미디어 확장자 (png jpg jpeg gif webp avif svg ico bmp woff woff2 ttf otf mp3 wav mp4 webm). 크기 상한 없음.
                   그 외 확장자 = 번들 오류. srcset · style 속성 · a href 는 바꾸지 않는다
 출력              .mext/ui/<명령어 파일 경로>.html (예: commands/sales/report.ts → .mext/ui/sales/report.html). manifest commands[].ui.file = 그 경로
+                  + 짝 텍스트 모듈 .html.js (· 소스맵이 있으면 .html.map.js) = 내용 문자열 default export (handler.js 모듈 표, mext.md §10.1)
                   같은 entry 를 쓰는 명령어 = 번들 1번, 명령어마다 같은 파일
 검사              외부 URL 의 origin 이 csp.resourceDomains 에 없음 = 빌드 경고 UI_EXTERNAL_URL (명령어 · origin 당 1줄, 호스트가 막는다)
                   대상 = script src · link (stylesheet · icon) href · 미디어 src · CSS url() · @import
