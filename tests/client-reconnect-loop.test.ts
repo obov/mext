@@ -384,3 +384,104 @@ describe("재시도 판정", () => {
     assert.equal(h.opens.length, 0)
   })
 })
+
+describe("훅 순서 · 격리 · target", () => {
+  beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }))
+  afterEach(() => mock.timers.reset())
+
+  test("순서 (실제 호출열)", async () => {
+    const log: string[] = []
+    const first = fake()
+    const second = fake(["docs://readme", "users://usr_1/profile"])
+    let session!: ReturnType<typeof runReconnect>
+    const rc = resolveReconnect({
+      jitter: false,
+      target: ({ attempt }: { attempt: number }) => (log.push(`target:${attempt}`), {}),
+      onStatus: (s: ReconnectStatus) => log.push(`${s.state}:${session.resources.length}`),
+      onResubscribe: (i: { resources: string[]; attempt: number }) => log.push(`resubscribe:${i.attempt}:${i.resources.length}`),
+    })!
+    session = runReconnect(first, {
+      rc,
+      open: async () => (log.push("open"), second),
+      toCallError: (e) => new CallError({ code: "REMOTE_ERROR", message: String(e) }, ""),
+      targetError: () => new CallError({ code: "REMOTE_ERROR", message: "t" }, ""),
+    })
+    first.end({ reason: "server" })
+    await flush()
+    log.push("-- wait")
+    mock.timers.tick(500)
+    await flush()
+    // connected 시점에 sub.resources 는 이미 최신 ack (2건)
+    assert.deepEqual(log, ["reconnecting:1", "-- wait", "target:1", "open", "connected:2", "resubscribe:1:2"])
+    session.close()
+  })
+
+  test("onStatus · onResubscribe 예외는 격리: 재연결은 계속, closed 는 영향 없음", async () => {
+    const second = fake()
+    const h = harness(
+      {
+        onStatus: () => {
+          throw new Error("status boom")
+        },
+        onResubscribe: () => {
+          throw new Error("resub boom")
+        },
+      },
+      [second],
+    )
+    h.first.end({ reason: "server" })
+    await flush()
+    mock.timers.tick(500)
+    await flush()
+    assert.equal(h.opens.length, 1)
+    second.end({ reason: "server" })
+    await flush()
+    assert.equal(h.opens.length, 1) // 두 번째 끊김 뒤 재시도 대기 중 (open 은 타이머 뒤)
+    mock.timers.tick(500)
+    await flush()
+    assert.equal(h.opens.length, 2)
+    h.session.close()
+  })
+
+  test("target = 시도 직전마다 불리고 결과가 open 에 전달. 첫 subscribe 에는 부르지 않는다 · attempt = 곧 할 시도 번호", async () => {
+    const seen: number[] = []
+    const h = harness(
+      { target: ({ attempt }) => (seen.push(attempt), { url: `http://s${attempt}/mcp`, headers: { "x-try": String(attempt) } }) },
+      [transportError(), transportError(), fake()],
+    )
+    assert.deepEqual(seen, [])
+    h.first.end({ reason: "server" })
+    await flush()
+    mock.timers.tick(500)
+    await flush()
+    mock.timers.tick(1_000)
+    await flush()
+    mock.timers.tick(2_000)
+    await flush()
+    assert.deepEqual(seen, [1, 2, 3])
+    assert.deepEqual(h.opens.map((o) => o.target), [
+      { url: "http://s1/mcp", headers: { "x-try": "1" } },
+      { url: "http://s2/mcp", headers: { "x-try": "2" } },
+      { url: "http://s3/mcp", headers: { "x-try": "3" } },
+    ])
+    h.session.close()
+  })
+
+  test("target 예외 = 재시도 중단, closed error REMOTE_ERROR details.reconnect.phase target (cause = 던진 값). shouldRetry 에 넘기지 않는다", async () => {
+    const boom = new Error("no address")
+    let judged = 0
+    const h = harness({ target: () => Promise.reject(boom), shouldRetry: () => (judged++, true) }, [])
+    h.first.end({ reason: "server" })
+    await flush()
+    mock.timers.tick(500)
+    const end = await h.session.closed
+    assert.equal(end.reason, "error")
+    const error = (end as { error: CallError }).error
+    assert.equal(error.code, "REMOTE_ERROR")
+    assert.deepEqual(error.details.reconnect, { phase: "target" })
+    assert.equal(error.cause, boom)
+    assert.equal(error.details.transport, undefined)
+    assert.equal(judged, 0)
+    assert.equal(h.opens.length, 0)
+  })
+})

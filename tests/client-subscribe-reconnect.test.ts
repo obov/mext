@@ -189,4 +189,54 @@ describe("subscribe reconnect (서버 재시작)", () => {
     await assert.rejects(down.subscribe(["docs://readme"], { reconnect: true }), (e: unknown) => isCallError(e, "REMOTE_ERROR"))
     assert.equal(requests, 1)
   })
+
+  test("target = 시도마다 url · headers 재평가: 죽은 서버 A → 시도 1 (A, 실패) → 시도 2 (B 로 이동) → B 의 알림 수신. token · headers 함수도 시도마다 다시 불린다", async () => {
+    const a = await start(0)
+    const b = await start(0)
+    const aUrl = a.url
+    const seenHeaders: Array<{ url: string; extra: string | null }> = []
+    let tokenCalls = 0
+    const base = globalThis.fetch
+    const client = createClient({
+      url: aUrl,
+      token: () => `t${++tokenCalls}`,
+      headers: () => ({ "x-client": "c" }),
+      fetch: ((input, init) => {
+        const h = new Headers(init?.headers)
+        seenHeaders.push({ url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url, extra: h.get("x-extra") })
+        assert.equal(h.get("x-client"), "c")
+        return base(input, init)
+      }) as typeof fetch,
+    })
+    const targets: number[] = []
+    const resubs: number[] = []
+    const updates: ResourceUpdate[] = []
+    const sub = await client.subscribe(["docs://readme"], {
+      onUpdate: (u) => updates.push(u),
+      reconnect: {
+        initialDelayMs: 10,
+        maxDelayMs: 20,
+        target: ({ attempt }) => {
+          targets.push(attempt)
+          return attempt === 1 ? { headers: { "x-extra": "one" } } : { url: b.url, headers: { "x-extra": "two" } }
+        },
+        onResubscribe: ({ attempt }) => resubs.push(attempt),
+      },
+    })
+    const before = tokenCalls
+    await a.close()
+    await until(() => resubs.length === 1)
+    assert.deepEqual(targets, [1, 2])
+    assert.deepEqual(resubs, [2])
+    assert.ok(tokenCalls >= before + 2)
+    const tries = seenHeaders.filter((h) => h.extra !== null)
+    assert.deepEqual(tries.map((h) => [h.url, h.extra]), [[aUrl, "one"], [b.url, "two"]])
+    await client.call("touch", { uri: "docs://readme" }) // client.call 은 A (기본 url) 로 간다 → 실패해도 무방
+      .catch(() => {})
+    const viaB = createClient({ url: b.url })
+    await viaB.call("touch", { uri: "docs://readme" })
+    await until(() => updates.length === 1)
+    sub.close()
+    await b.close()
+  })
 })
