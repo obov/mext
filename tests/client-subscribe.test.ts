@@ -259,7 +259,6 @@ describe("client.subscribe (서버 종료 · 구독 불가 서버 · 연결 오�
     const end = await sub.closed
     assert.equal(end.reason, "error")
     assert.ok(end.reason === "error" && end.error instanceof CallError && end.error.code === "REMOTE_ERROR")
-    assert.ok(end.reason === "error")
     assert.deepEqual(end.error.details.transport, { kind: "stream", status: 200 })
     assert.equal(end.error.status, 200)
   })

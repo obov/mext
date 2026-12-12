@@ -77,7 +77,7 @@ export class CallError<Code extends string = string> extends Error {
   readonly body: Record<string, unknown>
   /** 호출한 명령어 ID */
   readonly command: string
-  /** HTTP status (401 · JSON-RPC 오류) */
+  /** HTTP status (401 · JSON-RPC 오류 · 전송 실패 http · stream = 받은 응답의 상태, stream 은 200 일 수 있다) */
   readonly status: number | undefined
 
   constructor(body: Record<string, unknown> & { code: Code; message: string }, command: string, options: { status?: number; cause?: unknown } = {}) {
