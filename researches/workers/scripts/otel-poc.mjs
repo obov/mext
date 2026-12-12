@@ -2,7 +2,7 @@
 // 실행 (저장소 루트, npm install 뒤): node researches/workers/scripts/otel-poc.mjs   (KEEP=1 = 임시 폴더 남김)
 // 1. packages/mext 를 임시 폴더에 복사해 npm pack → 임시 프로젝트에 tarball · zod · rolldown · @opentelemetry/* 설치 (임시 폴더에만) → mext build
 // 2. 후보마다 설치본 dist · .mext/handler.js 를 임시 폴더 안에서만 고쳐 tests/support/workerd.ts 의 bundleWorker (wrangler 설정) → workerd 실행
-// 3. MCP tools/call 2회 (성공 · 핸들러 예외, traceparent 전달) → 로컬 수신 서버 (Node http) 가 받은 span 을 기록 · 기대값과 비교
+// 3. MCP tools/call (hello · boom · nested, traceparent 전달) → 로컬 수신 서버 (Node http) 가 받은 span 을 요약해 출력 (판정은 출력을 읽어서 한다)
 import { execFile, spawn } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -160,7 +160,8 @@ async function prepare(work) {
     mkdirSync(join(dir, file, ".."), { recursive: true })
     writeFileSync(join(dir, file), content)
   }
-  // MCP SDK = 저장소 lock 과 같은 판으로 고정 (2.5.0 부터 @opentelemetry/api 가 dependencies 라 "미설치" 프로젝트를 만들 수 없다, otel.md §5)
+  // MCP SDK = 저장소 lock 과 같은 판으로 고정 (2.5.0 부터 @opentelemetry/api 가 dependencies 라 "미설치" 프로젝트를 만들 수 없다, otel.md §5 · MYA-365).
+  // 고정 범위 = 직접 설치 판 · MCP SDK overrides. lockfile 이 없어 간접 의존은 범위 안에서 바뀔 수 있다
   const overrides = { "@modelcontextprotocol/server": version("@modelcontextprotocol/server") }
   const manifest = (name) => JSON.stringify({ name, private: true, type: "module", overrides })
   writeFileSync(join(dir, "package.json"), manifest("otel-poc"))

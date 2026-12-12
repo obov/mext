@@ -10,7 +10,7 @@
 | -- | -- |
 | 지원 가능 여부 | 가능. mext span (`mext.command <id>`) 이 workerd 에서 만들어지고, 로컬 수신 서버까지 내보내진다 (PoC B2 · B4 ~ B6 · A1 · L1) |
 | 지금 span 이 없는 원인 | `instrumentation.ts:147-165` 의 `import(OTEL_API)` 가 변수 specifier 다. esbuild (wrangler) 가 따라가지 못해 번들에 없고, 실행 시 import 가 실패한다. 실패는 삼켜지고 no-op 이 된다 (S0) |
-| 권장 방식 | (b) mext build 가 handler.js 모듈 표에 `"@opentelemetry/api": () => import("@opentelemetry/api")` 를 넣는다. 조건은 도입 프로젝트에서 그 패키지가 해석될 때만이다. loadBuild 는 표 항목을 `importOtel` 로 넘긴다. 공개 API 변경은 없다 |
+| 권장 방식 | (b) mext build 가 handler.js 모듈 표에 `"@opentelemetry/api": () => import("@opentelemetry/api")` 를 넣는다. 조건은 도입 프로젝트에서 그 패키지가 해석될 때만이다. loadBuild 는 표 항목을 `importOtel` 로 넘긴다. 깨는 변경은 없지만 계약 확장이 필요하다 (§3 (b) 세부 · §8) |
 | 필수 제약 (도입 프로젝트 몫) | 요청 끝에 `ctx.waitUntil(provider.forceFlush())` 가 필요하다. 없으면 Simple · Batch 프로세서 모두 span 0건이다 (B1 · B3) |
 | 선택 제약 | 핸들러 안에서 앱이 만든 span 을 mext span 아래에 두려면 context manager 가 필요하다. `AsyncLocalStorageContextManager` (nodejs_compat) 로 동작을 확인했다 (B5). 없으면 새 trace 의 root 가 된다 (B4) |
 | (c) Workers 내장 tracing | 보완 수단이다. 대체는 아니다. 플랫폼 자동 span (fetch · 바인딩) 은 mext 변경 없이 켤 수 있다. 하지만 API 가 `@opentelemetry/api` 가 아니고, traceparent 전파가 없다. 로컬 workerd 에서는 no-op 이다 (C1) |
@@ -31,7 +31,7 @@
 | 후보 | 방식 | PoC | 공개 API | 판단 |
 | -- | -- | -- | -- | -- |
 | (a) | `instrumentation.ts` 가 `export const otel = api` 를 넘기고, mext 가 쓴다 (`InstrumentationModule` 에 `otel?` 추가) | A1: span 2건 · 부모 = traceparent · 예외 이벤트 | 추가 (InstrumentationModule.otel) | 동작한다. 하지만 도입 프로젝트가 할 일이 하나 늘고 공개 계약이 생긴다. 내장 tracing 어댑터를 끼울 자리로는 쓸모가 있다 (§6) |
-| (b) | build 가 handler.js 표에 정적 specifier 항목을 넣는다 (해석될 때만). loadBuild 가 `importOtel: modules["@opentelemetry/api"]` | B2 · B4 ~ B6: span 정상 | 없음 (handler.js 생성물 · loadBuild 내부) | **권장**. MYA-355 (UI 텍스트 모듈) 와 같은 표 경로다. Node · Bun · 폴더 URL 경로는 지금 그대로다 |
+| (b) | build 가 handler.js 표에 정적 specifier 항목을 넣는다 (해석될 때만). loadBuild 가 `importOtel: modules["@opentelemetry/api"]` | B2 · B4 ~ B6: span 정상 | 깨는 변경 없음, 계약 확장 필요 (handler.js 모듈 표 키 · `LoadBuildOptions.modules` 의미 · `handlerJs` 인자) | **권장**. MYA-355 (UI 텍스트 모듈) 와 같은 표 경로다. Node · Bun · 폴더 URL 경로는 지금 그대로다 |
 | (b') | mext 소스의 specifier 를 리터럴로 바꾼다 (`import("@opentelemetry/api")`) | L1: OTel 설치 = 동작. L2: 미설치 = **번들 실패** `Could not resolve "@opentelemetry/api"` | 없음 | 기각. 선택 peer 가 깨진다 (미설치 프로젝트의 wrangler 번들 실패) |
 | (b) 무조건 | 해석 여부와 무관하게 표 항목을 넣는다 | B7: 미설치 = 번들 실패 (`.mext/handler.js:9:39`) | 없음 | 기각. 해석될 때만 넣어야 한다 (N1 = 항목 없음 = 지금 산출물, 번들 · 동작 정상) |
 | (c) | Workers 내장 tracing (`observability.traces`, `cloudflare:workers` 의 `tracing`) | C1: API 는 있다. 로컬은 no-op (`isTraced: false`, id 0) | 없음 (자동 span) / 어댑터면 (a) 와 같음 | 보완. §6 |
@@ -40,6 +40,13 @@
 
 - 표 항목 조건: build 시점에 도입 프로젝트 (cwd) 에서 `@opentelemetry/api` 가 해석될 때 (`createRequire(<cwd>/package.json).resolve` 등).
   해석되지 않으면 항목이 없고 지금 산출물과 같다 (N1).
+- 계약 확장 (깨는 변경 없음, 공개 계약은 넓어진다):
+  - spec §10.1 handler.js 계약 (specs/mext.md 의 "생성 형태", 1142행 부근) = 모듈 표 키는 manifest 모듈 경로다.
+    bare 패키지 키 `"@opentelemetry/api"` 는 지금 계약 밖이므로 계약 문구를 넓혀야 한다.
+  - `LoadBuildOptions.modules` (start.ts:80) = 공개 entry `@obov/mext/start` 의 `createFetchHandler` 인자다.
+    지금 의미는 "manifest 의 모듈 경로 → import" 이고, 예약 키 (패키지 이름) 를 더하는 의미 확장이 된다.
+  - `handlerJs(manifest, files)` (index.ts:236 공개 export) 는 cwd 를 받지 않는다.
+    "해석될 때만" 판정을 하려면 선택 인자를 추가하거나 (additive), 호출자 (buildProject) 가 판정해 다른 경로로 넘겨야 한다.
 - 같은 번들 안의 api 가 1개가 아니어도 된다. `@opentelemetry/api` 1.x 는 전역 심볼 (`Symbol.for("opentelemetry.js.api.1")`) 에 provider 를 둔다.
   그래서 instrumentation 이 등록한 provider 를 mext 쪽 api 가 본다 (B · L1 · A1 모두 같은 결과).
 - Node (`mext start` · server.js · 예전 handler.js) 는 지금처럼 `defaultOtel()` (변수 specifier) 를 쓴다.
@@ -63,7 +70,7 @@
      `handler.fetch(request, env, ctx)` 뒤에 `ctx.waitUntil(flush())` 를 부른다.
      같은 `.mext/instrumentation.js` 를 import 해야 handler.js 표와 같은 모듈 인스턴스 (같은 provider) 가 된다.
      원본 `instrumentation.ts` 를 import 하면 다른 인스턴스가 된다.
-  2. mext 후속 (선택): `createFetchHandler` 가 응답 뒤 `findWaitUntil(rest)` (start.ts:190-205) 로 flush 를 넘긴다.
+  2. mext 후속 (선택): `createFetchHandler` 가 응답 뒤 `findWaitUntil(rest)` (호출 start.ts:190, 정의 start.ts:197-206) 로 flush 를 넘긴다.
      flush 대상을 얻는 방법은 둘이다. (i) `InstrumentationModule` 에 선택 export (예: `flush`) 를 추가한다 = 공개 계약.
      (ii) `otel.trace.getTracerProvider()` 의 delegate `forceFlush` 를 부른다 = 공개 API 없음이지만 SDK 내부 모양 (ProxyTracerProvider.getDelegate) 에 기댄다.
 - 응답 뒤에 끝나는 span 은 래퍼 flush 가 놓칠 수 있다. 예: SSE progress 스트림, `taskExecution: "waitUntil"` 의 task 실행.
@@ -76,10 +83,23 @@
 - 핸들러 안의 앱 span: context manager 가 없으면 `context.active()` = ROOT → 새 trace 의 root 가 된다 (B4 `app.child parent=root (new trace)`).
   `@opentelemetry/context-async-hooks` 의 `AsyncLocalStorageContextManager` 를 register 에서 켜면 부모 = `mext.command nested` (B5).
   nodejs_compat 의 `node:async_hooks` 로 동작하며, 두 compat date 모두 같은 결과다.
-- MCP SDK 관찰 (범위 밖, 결과에 영향): `@modelcontextprotocol/server` 2.5.0 (2026-12-08 공개) 은 `@opentelemetry/api ~1.9.0` 을 dependencies 로 가진다.
-  서버 옵션 `openTelemetry: true` 일 때 자체 span 을 만든다. mext 의 `^2.4.0` 으로 새로 설치하면 2.5.0 이 들어온다.
-  그러면 OTel api 는 항상 설치 · 번들된다 (PoC 1차 실행에서 확인). 그 경우 (b) 의 표 항목은 항상 생긴다 (번들 크기 증가 없음, 이미 포함).
-  PoC 는 재현을 위해 저장소 lock 과 같은 2.4.0 으로 고정했다 (`overrides`).
+- MCP SDK 관찰 (범위 밖, 결과에 영향. 별도 항목 MYA-365): `@modelcontextprotocol/server` 2.5.0 은 `@opentelemetry/api` 를 dependencies 로 가진다.
+
+  ```text
+  $ npm view @modelcontextprotocol/server@2.5.0 dependencies
+  { zod: '^4.2.0', '@opentelemetry/api': '~1.9.0', '@modelcontextprotocol/core': '2.5.0' }
+  $ npm view @modelcontextprotocol/server time --json   (발췌)
+  "2.4.0": "2026-10-23T18:20:13.773Z",
+  "2.5.0": "2026-12-08T15:41:51.580Z"
+  ```
+
+  - 서버 옵션 `openTelemetry: true` 일 때 SDK 가 자체 span 을 만든다 (설치본 dist 의 `openTelemetryInstrumentation`, 기본 꺼짐).
+  - 파급:
+    - mext 의존 범위 `^2.4.0` → 새 설치는 2.5.0 → `@opentelemetry/api` 가 항상 설치 · 번들된다 (PoC 1차 실행, 고정 전에 확인).
+    - 따라서 위 "미설치 → 번들 실패" (L2 · B7) 는 MCP SDK 를 2.4.x 로 고정한 프로젝트에만 해당한다.
+    - "(b) 의 표 항목이 항상 생긴다" 는 npm hoisting 을 전제로 한다.
+      pnpm 엄격 설치 등에서는 api 가 MCP SDK 의 간접 의존일 뿐이라 `createRequire(<cwd>).resolve` 가 실패할 수 있고, 그러면 항목이 없다 (span 없음, 번들은 정상).
+  - PoC 는 재현을 위해 MCP SDK 를 저장소 lock 과 같은 2.4.0 으로 고정했다 (`overrides`).
 
 ## 6. (c) Workers 내장 tracing
 
@@ -129,7 +149,10 @@ node researches/workers/scripts/otel-poc.mjs  # 약 40초. KEEP=1 = 임시 폴�
   6. MCP `tools/call` (hello · boom · nested, `_meta.traceparent`) 을 보낸다. Node 로컬 수신 서버가 받은 span 을 요약한다.
 - workerd 의 기본 외부 연결은 public 만 허용한다 (`connecting to 127.0.0.1:… is not allowed`).
   그래서 스크립트는 하네스 capnp 설정에 `internet` 서비스 (`allow = ["public", "local"]`) 를 더해 직접 실행한다. 시험 환경 조정이며 실제 Workers 와는 무관하다.
-- 출력에는 시각 · 포트 · span id 가 없다. 재실행해도 같은 텍스트가 나온다 (아래는 2026-12-12 실행, 두 번 같음).
+- 고정 범위: 직접 설치하는 패키지 (zod · rolldown · `@opentelemetry/*`) 는 판을 지정하고, MCP SDK 는 `overrides` 로 고정한다.
+  임시 프로젝트에 lockfile 이 없으므로 간접 의존은 각 범위 안에서 바뀔 수 있다.
+- 출력에는 시각 · 포트 · span id 가 없다. 재실행해도 같은 텍스트가 나온다 (2026-12-12 실행, 세 번 같음).
+- 원본 출력 = `repro/otel-poc.log`. 아래는 사람이 줄인 **요약** 이다 (원본과 같은 내용, 두 date 중 하나 · 반복 생략).
 
 ```text
 {"workerd":"1.20261209.1","dates":["2026-12-09","2025-04-01"],"otel":{"api":"1.9.1","sdk":"2.12.0","exporter":"@opentelemetry/exporter-trace-otlp-http@0.223.2","context":"@opentelemetry/context-async-hooks@2.12.0"},"mcpServer":"2.4.0"}
@@ -166,3 +189,32 @@ C1 native tracing (cloudflare:workers)
 
 status 숫자 = OTel `SpanStatusCode` (0 UNSET · 2 ERROR). `events=[exception]` = 핸들러 예외의 recordException.
 `parent=remote` = `_meta.traceparent` 의 span (`b7ad6b7169203331`).
+
+## 8. 후속 구현 제안
+
+권장안 (b) 를 구현할 때의 범위. 깨는 변경은 없고, 공개 계약 확장이 있다.
+
+1. build: 표 항목 · 해석 판정
+   - buildProject 가 cwd 에서 `@opentelemetry/api` 해석을 판정하고, 해석될 때만 handler.js 모듈 표에 `"@opentelemetry/api": () => import("@opentelemetry/api")` 를 넣는다.
+   - `handlerJs(manifest, files)` (공개 export) 에 선택 인자를 추가하거나 (additive) 호출자 쪽 경로로 넘긴다.
+   - npm hoisting 이 아닌 설치 (pnpm 엄격) 에서의 판정 결과를 정한다 (MYA-365 와 연계).
+2. 런타임: loadBuild → importOtel
+   - `loadBuild` 가 `options.modules?.["@opentelemetry/api"]` 를 `loadInstrumentation(..., { importOtel })` 로 넘긴다.
+   - 항목이 없으면 지금과 같다 (`defaultOtel()`).
+3. spec: handler.js 계약 갱신
+   - §10.1 "생성 형태": 모듈 표 키에 예약 패키지 키 `@opentelemetry/api` 를 추가한다.
+   - `LoadBuildOptions.modules` 문서 (start.ts) 의 의미도 같이 넓힌다.
+   - §11 · §10.1 OTel 행: Workers 에서의 flush · context manager 안내.
+4. flush 자리 (둘 중 선택)
+   - 래퍼 안내 (공개 API 추가 없음): 도입 프로젝트가 Worker main 래퍼에서 `.mext/instrumentation.js` 를 import 하고 `ctx.waitUntil(flush())` 를 부른다 (PoC 방식). 문서 · examples/14-workers 예시.
+   - mext 가 `createFetchHandler` 에서 `findWaitUntil` 로 flush 를 넘긴다.
+     `InstrumentationModule` 에 선택 export (예: `flush`) 를 두면 공개 API 추가다.
+     전역 tracer provider 의 `forceFlush` 를 부르면 공개 API 추가는 없지만 SDK 내부 모양에 기댄다.
+     task (`waitUntil` 실행) · SSE 처럼 응답 뒤에 끝나는 span 의 flush 시점도 함께 정한다.
+5. 테스트
+   - workerd (tests/workerd.test.ts): OTel 설치 프로젝트에서 로컬 수신 서버로 span 이 오는지 확인한다 (traceparent 부모 · 예외 이벤트).
+   - OTel 미설치 (MCP SDK 2.4.x 고정) 프로젝트: 번들 정상 · 항목 없음.
+   - Node 회귀: 표 항목이 있는 새 handler.js · 예전 handler.js 모두 span 이 같다.
+6. (보류) Workers 내장 tracing 어댑터
+   - OtelApi 모양 → `cloudflare:workers` 의 `tracing` 으로 옮긴다. (a) 의 `otel` export 자리로 넘기므로 공개 API 추가다.
+   - Cloudflare 의 traceparent 전파와 배포 환경 검증이 가능해진 뒤에 다룬다.
