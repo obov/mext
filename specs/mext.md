@@ -814,6 +814,7 @@ Host           server.allowedHosts 가 있으면 요청 Host 가 목록 밖일 �
                비교 = 대소문자 무시 · 끝 "." 무시. Host = Host 헤더 (없으면 요청 URL 의 host). 형식 오류 = 403
                403 본문 = /mcp: JSON-RPC 오류 -32000 "Forbidden: host <host> is not allowed.", 그 외 경로: { "error": { code: "REQUEST_REJECTED", message, reason: "host" } }
                프록시 뒤 = 프록시가 mext 로 넘기는 Host 를 적는다 (X-Forwarded-Host 는 보지 않는다)
+               터널형 프록시 = Host 를 공개 이름 그대로 넘기면 (예: tailscale serve) 공개 이름과 로컬 접근용 "loopback" 을 함께 적는다: ["<기기>.<tailnet>.ts.net", "loopback"]
                함수 = (host) => boolean | Promise<boolean>. 요청마다 Host 원문 (포트 포함) 으로 호출, true 만 통과
                       예외 · reject · true 외 반환 = 403 (예외 = onerror 보고). 목록 규칙을 함께 쓰려면 hostAllowed(host, [...]) (@obov/mext)
                형식 검사 = 문자열 배열 (항목마다 위 형식) 또는 함수. 그 외 = 설정 오류
