@@ -1206,11 +1206,12 @@ memoryState      isolate 별 저장 → 다른 isolate 에서 URL 승인의 대�
 긴 Tasks         waitUntil 이 약 30초 뒤 끝난다 → 그보다 긴 task 는 중단. 외부 store = 마지막 heartbeat 30초 뒤 tasks/get failed (TASK_LOST),
                  레코드 TTL (ttlMs + 30초) 만료 뒤 = 없는 task (-32602). memoryState = 다른 isolate 조회부터 없는 task (-32602).
                  긴 작업 = 앱이 외부 job (Queues · Workflows 등) 에 맡긴다 (§12.6 재시작 규칙과 같다)
-자원 갱신 구독   bus 없음 = 같은 isolate 의 listen 만. 다른 isolate 미전달. bus 를 DO 로 주입해도 동작 안 함: 허브가 bus 구독 1개를 isolate 의
-                 첫 요청 컨텍스트에서 열고 (끝나지 않아 0건), 열리더라도 다른 요청의 listen 스트림에는 못 쓴다 (workerd "hung").
-                 조사 (researches/workers/subs-events.md, workerd PoC): listen 요청마다 자기 컨텍스트에서 구독 (DO 허브 WebSocket
-                 Hibernation · seq 커서 폴링) 하면 다른 isolate 발행이 동시 listen 모두에 전달된다 = 허브의 listen 별 구독 변경 필요
-                 (MextBus 타입 불변, subscribe 호출 수 · 수명 계약 변경)
+자원 갱신 구독   bus 없음 = 같은 isolate 의 listen 만. 다른 isolate 미전달. 조사 (researches/workers/subs-events.md, 로컬 workerd PoC):
+                 bus 를 DO 허브로 주입 (mext 그대로) = 조건부. bus 구독이 완료된 isolate 에서는 다른 isolate 발행이 동시 listen 모두에
+                 전달된다 (mext 직접 관찰). 한 isolate (s1) 에서는 원인 미확인으로 구독이 완료되지 않았고, HTTP 에 재구독 경로가 없어
+                 그 isolate 의 listen 은 전부 0건이다. 구독을 연 요청이 끝난 뒤의 WebSocket 수신 = 로컬 관찰 (실제 Workers 보장 = 검증 전).
+                 listen 요청마다 자기 컨텍스트에서 구독 (DO 허브 WebSocket Hibernation · seq 커서 폴링) 은 mext 없는 재현에서 동작한다
+                 → 권장 = 허브의 listen 별 구독 (MextBus 타입 불변. subscribe 호출 수 · 수명은 지금 계약에 없음 → 함께 명시)
 MCP Events       callback 전달 = pinnedPost (node:http(s) + lookup 주소 고정) 가 workerd 에서 예외 (lookup 미구현 · 이전 date = http.request 미구현).
                  fetch 대체 = 주소 고정 상실 (재해석 · 사설 대역 차단이 공식 문서에 없음) → 보안 정책 변경, 사용자 결정 대상.
                  cloudflare:sockets 주소 직접 연결 = 평문 동작, TLS 이름 검증 = 검증 전. 전달 worker = 첫 요청의 setInterval (응답 뒤 보장 없음)
