@@ -332,6 +332,7 @@ data: URL         로컬 파일 참조 = img · source · audio · track · inpu
                   이미지 · 글꼴 · 미디어 확장자 (png jpg jpeg gif webp avif svg ico bmp woff woff2 ttf otf mp3 wav mp4 webm). 크기 상한 없음.
                   그 외 확장자 = 번들 오류. srcset · style 속성 · a href 는 바꾸지 않는다
 출력              .mext/ui/<명령어 파일 경로>.html (예: commands/sales/report.ts → .mext/ui/sales/report.html). manifest commands[].ui.file = 그 경로
+                  + 짝 텍스트 모듈 .html.js (· 소스맵이 있으면 .html.map.js) = 내용 문자열 default export (handler.js 모듈 표, mext.md §10.1)
                   같은 entry 를 쓰는 명령어 = 번들 1번, 명령어마다 같은 파일
 검사              외부 URL 의 origin 이 csp.resourceDomains 에 없음 = 빌드 경고 UI_EXTERNAL_URL (명령어 · origin 당 1줄, 호스트가 막는다)
                   대상 = script src · link (stylesheet · icon) href · 미디어 src · CSS url() · @import
@@ -345,7 +346,8 @@ mext serve        시작 시 1회 번들 (메모리, rolldown 필요). 실패 = 
 결정적 번들       같은 소스 · 같은 의존성 = 바이트 단위로 같은 HTML. mext build · mext dev · mext serve · Node · Bun 모두 같은 출력
                   시각 · 절대 경로 · 임의 값 · 파일 순회 순서를 출력에 넣지 않는다 (정렬된 입력 · 상대 경로만)
                   근거 = UI 자원 캐시 (§4): 인스턴스 · 재시작마다 같은 내용이어야 호스트 캐시가 맞다
-handler.js        .mext/ui/ 를 manifest 경로로 읽는다 (server.js 와 같다)
+handler.js        모듈 표의 텍스트 모듈 (.mext/ui/<경로>.html.js = HTML 문자열) 우선, 없으면 .mext/ui/ 를 manifest 경로로 읽는다 (server.js 와 같다).
+                  폴더 URL 없는 런타임 (Workers) 도 화면 제공 (mext.md §10.1)
 build 출력        명령어 표에 UI 열 (화면 · app · model)
 ```
 

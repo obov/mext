@@ -4,7 +4,7 @@
 // 서비스 하나 = isolate 하나. 같은 번들을 서비스 여러 개로 띄워 isolate 사이의 MRTR · feedback ref 를 본다.
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -104,6 +104,8 @@ let rpcId = 0
 interface RpcOptions {
   token?: string | null
   headers?: Record<string, string>
+  /** _meta envelope 에 더할 값 (예: UI 확장 capability) */
+  meta?: Record<string, unknown>
 }
 
 /** 2026-07-28 요청 (_meta envelope · MCP-Protocol-Version · Mcp-Method · Mcp-Name · Mcp-Param-Command). token 기본 = 데모 토큰, null = 없음 */
@@ -122,7 +124,7 @@ function rpc(url: string, method: string, params: Record<string, unknown> = {}, 
   const token = options.token === undefined ? TOKEN : options.token
   if (token !== null) headers.Authorization = `Bearer ${token}`
   Object.assign(headers, options.headers)
-  const meta = { "io.modelcontextprotocol/protocolVersion": VERSION, "io.modelcontextprotocol/clientCapabilities": { elicitation: {} } }
+  const meta = { "io.modelcontextprotocol/protocolVersion": VERSION, "io.modelcontextprotocol/clientCapabilities": { elicitation: {} }, ...options.meta }
   return fetch(`${url}/mcp`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params: { ...params, _meta: meta } }) })
 }
 
@@ -188,6 +190,55 @@ async function feedbackAcross(from: string, to: string): Promise<string> {
   assert.equal(sent.isError, undefined, JSON.stringify(sent))
   assert.equal(sent.structuredContent.status, "recorded")
   return sent.structuredContent.id
+}
+
+/* ---------------------------------------------------------------- 화면 · 소스맵 (§10.1) */
+
+/** UI 지원 클라이언트 (feedback.view = visibility app, specs/apps.md §7) */
+const UI_CLIENT = {
+  "io.modelcontextprotocol/clientCapabilities": { elicitation: {}, extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } },
+}
+const BOARD_URI = "ui://mext/board.show"
+/** fixture 화면의 원본 위치 (commands/board/_views/explode.ts 의 throw) */
+const BOARD_FRAMES = [{ file: "commands/board/_views/explode.ts", line: 2, column: 3, function: "explode" }]
+
+/** 같은 .mext/handler.js 를 Node 의 createFetchHandler 로 띄운 기준 서버 (1회, 설치본 그대로 = 별도 프로세스) */
+let nodeServer: Promise<string> | undefined
+const nodeReference = (): Promise<string> =>
+  (nodeServer ??= new Promise<string>((done, fail) => {
+    // bun test 에서도 기준 = Node (PATH 의 node)
+    const child = spawn(process.versions.bun === undefined ? process.execPath : "node", [join(import.meta.dirname, "support/fetch-handler-server.mjs"), join(project, ".mext/handler.js")], {
+      cwd: project,
+      env: { ...cleanEnv, MEXT_SECRET: SECRET },
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    let err = ""
+    child.stderr!.setEncoding("utf8").on("data", (d: string) => (err += d))
+    child.stdout!.setEncoding("utf8").once("data", (d: string) => done(`http://127.0.0.1:${d.trim()}`))
+    child.once("exit", (code) => fail(new Error(`Node reference server exited (${String(code)})\n${err}`)))
+    // 시험 프로세스의 종료를 붙잡지 않는다 (종료 시 kill)
+    child.unref()
+    for (const stream of [child.stdout, child.stderr] as unknown as { unref(): void }[]) stream.unref()
+    process.once("exit", () => child.kill())
+  }))
+
+/** UI 자원 목록 · read · feedback.view (화면 오류 stack → 소스맵 해석 결과 = sink id) */
+async function observeUi(url: string): Promise<{ resources: unknown; read: unknown; view: unknown }> {
+  const html = readFileSync(join(project, ".mext/ui/board/show.html"), "utf8")
+  const list = await result(await rpc(url, "resources/list"))
+  const resources = list.resources.filter((r: { uri: string }) => r.uri.startsWith("ui://"))
+  const read = await result(await rpc(url, "resources/read", { uri: BOARD_URI }, { headers: { "Mcp-Name": BOARD_URI } }))
+  // viewHash = 포착기가 화면 HTML 에 심은 값 (build 가 주입한 <script> 의 문자열)
+  const viewHash = /window\.__mextFeedback=\{"v":"([0-9a-f]{16})"/.exec(html)
+  assert.ok(viewHash, "viewHash in built view")
+  const index = html.indexOf("throw new Error(`boom ${n}`)")
+  assert.ok(index >= 0)
+  const lines = html.slice(0, index).split("\n")
+  const stack = `Error: boom 42\n    at explode (about:srcdoc:${lines.length}:${lines.at(-1)!.length + 1})`
+  const input = { kind: "error", message: "boom 42", count: 1, stack, viewHash: viewHash[1], resourceUri: BOARD_URI }
+  const sent = await rpc(url, "tools/call", { name: "feedback.view", arguments: input }, { meta: UI_CLIENT }).then(result)
+  assert.equal(sent.isError, undefined, JSON.stringify(sent))
+  return { resources, read, view: sent.structuredContent }
 }
 
 /* ---------------------------------------------------------------- 시험 */
@@ -327,6 +378,15 @@ function suite(date: () => string, label: string): void {
       // 제약 고정: 다른 isolate 의 임의 키 = ref 무효 → status recorded, context.failure 없음 (specs/feedback.md §4)
       assert.equal(await feedbackAcross(urls.n1!, urls.n2!), "unlinked")
       assert.equal(await feedbackAcross(urls.n1!, urls.a!), "unlinked")
+    })
+
+    test("화면 · 소스맵: UI resources/read · feedback.view frames = Node createFetchHandler 결과 (폴더 URL 유무 무관)", async () => {
+      const node = await observeUi(await nodeReference())
+      const worker = await observeUi(urls.a!)
+      assert.deepEqual(worker, node)
+      const html = readFileSync(join(project, ".mext/ui/board/show.html"), "utf8")
+      assert.deepEqual((node.read as { contents: { uri: string; text: string }[] }).contents.map((c) => [c.uri, c.text]), [[BOARD_URI, html]])
+      assert.equal((node.view as { id: string }).id, `view:${JSON.stringify({ frames: BOARD_FRAMES, stale: false })}`)
     })
 
     test("workerd stderr: Disallowed · Uncaught · hung 없음", () => {

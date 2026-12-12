@@ -1141,8 +1141,13 @@ handler.js 는 Node 밖 런타임 (Workers · Deno · Bun 등) 에서 번들러�
                    import manifest from "./manifest.json" with { type: "json" }
                    export default createFetchHandler(<.mext 폴더 URL | undefined>, { manifest, modules: { "<manifest 모듈 경로>": () => import("./<경로>"), … } })
                  폴더 URL = import.meta.url 이 문자열일 때만 (없는 런타임 = undefined). 모듈 표 키 = manifest 가 쓰는 모듈 경로
-                 (commands · policies · resources · prompts · routes · versions · config · instrumentation · openapi)
+                 (commands · policies · resources · prompts · routes · versions · config · instrumentation · openapi · ui)
+                 ui = 화면 HTML · 소스맵 (키 "ui/<경로>.html" · "ui/<경로>.html.map") → () => import("./ui/<경로>.html.js" · ".html.map.js").
+                 mext build 가 .html · .html.map 옆에 내용 문자열을 default export 하는 JS 모듈을 함께 쓴다 (.html · .html.map 은 그대로).
+                 import attributes { type: "text" } 는 Node (22 · 24 · 26) 가 지원하지 않아 쓰지 않는다 (Bun · esbuild 는 지원, 실측 2026-12-12)
 모듈 로드        표에 있으면 표의 함수, 없으면 폴더 URL 기준 파일 import (지금 동작). 지연 로딩 유지 = 명령어 모듈은 실행할 때 import
+화면 · 소스맵    같은 규칙: 표 우선 (default export 문자열), 없으면 폴더 URL 기준 파일 읽기. 화면 제공 = 폴더 URL 이 있거나 모든 화면이 표에 있을 때.
+                 둘 다 없음 = 화면 없음 (UI 자원 목록에 없다, 예전 동작). 소스맵 표 항목 · 파일 없음 = 해석 없음 (지금 동작)
 manifest 검증    지금과 같다 (첫 요청 초기화, schemaVersion · mextVersion 비교). manifest.json 이 없으면 handler.js import 시점 실패
 버전             설치된 mext 버전 = 패키지에 묶인 상수 (package.json 을 읽지 않는다). 상수 = package.json version (테스트로 고정)
 전역 범위        런타임 경로 모듈은 import 시점에 난수 · 타이머 · I/O 를 하지 않는다 (처음 쓸 때 만든다).
@@ -1182,6 +1187,7 @@ MRTR             ctx.ask 2라운드 이상                                      
                  (없으면: 같은 isolate 안 = 성공, 다른 isolate 로 간 재시도 = INVALID_ARGUMENT, issues[0].path = requestState)
 Feedback         feedback 명령어 · ref 영수증                                                        지원, MEXT_SECRET 권장
                  (없으면 다른 isolate 의 ref = status recorded 이지만 실패 정보 연결 없음. 오류는 아니다. rate limit 은 isolate 별)
+화면 · 소스맵    UI 자원 (ui://) resources/read · feedback.view 소스맵 해석 (frames)                  지원 (handler.js 모듈 표, 폴더 URL 무관)
 검증 전 (공식 지원 아님, 동작할 수 있음)
                  progress SSE · listen ack · OpenAPI 문서 · approval ask/client (MRTR 과 같은 requestState 경로)
 
@@ -1192,13 +1198,13 @@ Tasks            waitUntil 이 약 30초 뒤 끝난다 → 긴 task 는 중단, 
 자원 갱신 구독   ctx.resourceUpdated · bus 가 다른 요청 (isolate) 의 listen 스트림에 닿지 않는다 (MYA-353)
 MCP Events       callback 전달이 node:https 의 lookup 고정 연결을 쓴다 (workerd 미구현) · 상주 전달 worker 필요 (MYA-353)
 OTel span        자동 연결이 변수 specifier 동적 import 라 번들되지 않는다 = span 없음 (no-op, MYA-354)
-화면 · 소스맵    .mext/ui/*.html · feedback view 소스맵 = 파일 읽기. 폴더 URL 이 없으면 (compatibility_date < 2026-11-17) 제공하지 않고,
-                 2026-11-17 이후는 폴더 URL = file:///bundle/ 이라 읽기가 실패한다 (MYA-355)
 대상 아님        stdio · mext start · dev · inspect · server.js (Node 전용)
 ```
 
 시험: tests/workerd.test.ts = 실제 `mext build` 산출물 (npm pack 한 패키지 설치) 을 wrangler 와 같은 설정으로 번들해 workerd 바이너리
 (devDependency, 버전 고정) 로 실행. 서비스 하나 = isolate 하나 (secret 공유 · 미공유 서비스로 isolate 간 동작 검증). examples/14-workers 도 같은 경로.
+화면 · 소스맵 = 같은 .mext 의 handler.js 를 Node 에서 띄운 결과 (UI 자원 목록 · read · feedback.view frames) 와 같아야 한다.
+workerd 비교 기준 = 새 handler.js (표 경로). 폴더 URL 경로 (예전 handler.js · server.js) 와의 동일성 = tests/feedback-view.test.ts.
 npm run check 에 포함, 단독 실행 = npm run test:workerd. CI = setup-node npm 캐시. 예전 · 새 handler.js 산출물 모두 Node 회귀 테스트.
 
 app 시작 · 종료 hook. `mext.config.ts` 의 `onStart` · `onClose`
