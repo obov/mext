@@ -1204,6 +1204,7 @@ OTel span        자동 연결이 변수 specifier 동적 import 라 번들되�
 시험: tests/workerd.test.ts = 실제 `mext build` 산출물 (npm pack 한 패키지 설치) 을 wrangler 와 같은 설정으로 번들해 workerd 바이너리
 (devDependency, 버전 고정) 로 실행. 서비스 하나 = isolate 하나 (secret 공유 · 미공유 서비스로 isolate 간 동작 검증). examples/14-workers 도 같은 경로.
 화면 · 소스맵 = 같은 .mext 의 handler.js 를 Node 에서 띄운 결과 (UI 자원 목록 · read · feedback.view frames) 와 같아야 한다.
+workerd 비교 기준 = 새 handler.js (표 경로). 폴더 URL 경로 (예전 handler.js · server.js) 와의 동일성 = tests/feedback-view.test.ts.
 npm run check 에 포함, 단독 실행 = npm run test:workerd. CI = setup-node npm 캐시. 예전 · 새 handler.js 산출물 모두 Node 회귀 테스트.
 
 app 시작 · 종료 hook. `mext.config.ts` 의 `onStart` · `onClose`
