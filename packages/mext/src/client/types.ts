@@ -274,17 +274,54 @@ export interface SubscribeOptions extends RequestOptions {
    * closed = error (REMOTE_ERROR · details.transport.kind "stream"), ack 전 = subscribe reject. 양수, 최대 2^31-1 (초과 · 무효 = TypeError). 미지정 = 제한 없음
    */
   idleTimeoutMs?: number
+  /**
+   * 자동 재연결 (opt-in, specs/client.md §2.4 reconnect). true = 기본값 전부. 미지정 · false = 재연결 없음 (closed 3 reason 그대로).
+   * 첫 ack 뒤 끊김 (server · 재시도 대상 error) 마다 백오프 뒤 처음 URI 전체를 다시 구독한다. 무효 값 = TypeError (요청 전)
+   */
+  reconnect?: boolean | ReconnectOptions
+}
+
+/** 재연결 상태 알림. 최종 종료는 status 가 아니라 closed 로만 알린다 */
+export type ReconnectStatus =
+  | { state: "connected" }
+  | { state: "reconnecting"; attempt: number; delayMs: number; cause: SubscriptionEnd }
+
+/** 재구독 시도 한 번에만 쓰는 연결 대상 덮어쓰기 (headers 는 client headers 위에 덮어씀) */
+export interface ReconnectTarget {
+  url?: string
+  headers?: Record<string, string>
+}
+
+export interface ReconnectOptions {
+  /** 첫 재시도 전 대기 (ms). 기본 500. 양의 유한수, 최대 2^31-1 */
+  initialDelayMs?: number
+  /** 대기 상한 (ms). 기본 30_000. 양의 유한수, 최대 2^31-1, initialDelayMs 이상 */
+  maxDelayMs?: number
+  /** 시도마다 곱하는 배수. 기본 2. 1 이상 유한수 */
+  multiplier?: number
+  /** 대기를 50~100% 로 무작위화 (equal jitter). 기본 true */
+  jitter?: boolean
+  /** 연속 재구독 시도 상한. 기본 Infinity. 0 이상 정수 또는 Infinity (0 = 재시도 안 함). ack 성공 시 초기화 */
+  maxAttempts?: number
+  /** 재시도 판정. 주면 기본 규칙 대신 쓴다 (server 종료는 항상 재시도). 예외 = false */
+  shouldRetry?: (error: CallError) => boolean
+  /** 각 재구독 시도 직전에 불러 그 시도의 url · headers 를 덮어쓴다. 첫 subscribe 에는 부르지 않는다. 예외 = 재시도 중단 (closed error, details.reconnect.phase "target") */
+  target?: (info: { attempt: number }) => ReconnectTarget | Promise<ReconnectTarget>
+  /** 재구독 ack 마다 (첫 ack 제외). "이 자원들은 갱신을 놓쳤을 수 있다, 다시 읽어라" 신호. attempt = 성공한 시도 번호 */
+  onResubscribe?: (info: { resources: string[]; attempt: number }) => void
+  /** connected (재구독 ack) · reconnecting (대기 시작) */
+  onStatus?: (status: ReconnectStatus) => void
 }
 
 /** 스트림 종료. client = close() · signal abort, server = 서버 완료 · 스트림 종료 (재시작 · 배포), error = ack 뒤 연결 오류 */
 export type SubscriptionEnd = { reason: "client" } | { reason: "server" } | { reason: "error"; error: CallError }
 
 export interface Subscription {
-  /** 서버가 받아들인 URI (ack). subscribe 자원이 아니거나 scopes 가 없는 URI 는 빠진다 */
+  /** 서버가 받아들인 URI (ack. reconnect 사용 시 최신 ack). subscribe 자원이 아니거나 scopes 가 없는 URI 는 빠진다 */
   readonly resources: string[]
   /** 마지막 수신 시각 (epoch ms, Date.now() 와 같은 기준). 알림 · keepalive 주석 포함 모든 수신. ack 시점부터 */
   readonly lastActivityAt: number
-  /** 스트림이 끝나면 resolve (reject 하지 않는다). 자동 재연결 없음 */
+  /** 스트림이 끝나면 resolve (reject 하지 않는다). reconnect 미사용 = 자동 재연결 없음, 사용 시 = 최종 종료만 (중간 끊김은 onStatus) */
   readonly closed: Promise<SubscriptionEnd>
   close(): void
 }

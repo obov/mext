@@ -3,6 +3,7 @@ import { MextError } from "../errors.ts"
 import { APPROVAL_META_KEY, COMMAND_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import type { Help } from "../mcp/help.ts"
+import { resolveReconnect } from "./reconnect.ts"
 import {
   createRemoteClient,
   isRecord,
@@ -486,6 +487,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
 
   /** subscriptions/listen (specs/client.md §2.4). 알림 중 notifications/resources/updated 만 onUpdate */
   const subscribe = async (uris: readonly string[], o: SubscribeOptions): Promise<Subscription> => {
+    resolveReconnect(o.reconnect) // 무효 값 = 요청 전 TypeError
     let open = true
     const onUpdate = o.onUpdate
     const stream = await guarded("", o, () =>
