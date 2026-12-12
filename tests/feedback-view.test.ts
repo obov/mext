@@ -328,7 +328,19 @@ describe("handler.js 모듈 표: 화면 HTML · 소스맵 (예전 · 새 · 폴�
   let out: string
   let manifest: BuildManifest
   before(async () => {
-    ;({ dir, html } = await built("handlers", `${SINK}, view: {}, rateLimit: false`, `, auth: () => (${JSON.stringify(USER)})`))
+    // 화면 두 개 (board.show · board.mini, 같은 entry): 표에 일부 화면만 있는 경우를 본다
+    dir = project("handlers", `${SINK}, view: {}, rateLimit: false`, `, auth: () => (${JSON.stringify(USER)})`)
+    writeFileSync(
+      join(dir, "commands/board/mini.ts"),
+      [
+        'import { z } from "zod"',
+        'import { defineCommand } from "@obov/mext"',
+        'export default defineCommand({ description: "Mini board", input: z.object({}), readOnly: true, ui: "./_views/board.html", execute: () => ({ ok: true }) })',
+        "",
+      ].join("\n"),
+    )
+    await buildProject({ cwd: dir })
+    html = readFileSync(join(dir, VIEW_FILE), "utf8")
     out = join(dir, ".mext")
     manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")) as BuildManifest
   })
@@ -403,7 +415,7 @@ describe("handler.js 모듈 표: 화면 HTML · 소스맵 (예전 · 새 · 폴�
     }
     assert.equal(await exited, 0, stderr)
     const expected = results.old
-    assert.deepEqual(expected.uris, ["ui://acme/board.show"])
+    assert.deepEqual(expected.uris, ["ui://acme/board.mini", "ui://acme/board.show"])
     assert.equal((expected.read as { contents: { text: string }[] }).contents[0]!.text, html)
     assert.deepEqual(expected.frames, [{ file: "commands/board/_views/explode.ts", line: 2, column: 3, function: "explode" }])
     assert.equal(expected.stale, undefined)
@@ -418,6 +430,29 @@ describe("handler.js 모듈 표: 화면 HTML · 소스맵 (예전 · 새 · 폴�
     const none = await load("handler-none.js", NO_URL(withoutUi))
     assert.deepEqual(await observe(none), { uris: [] })
     assert.equal((await fetchRpc(none, "resources/read", { uri: "ui://acme/board.show" }, "ui://acme/board.show", true)).error?.code !== undefined, true)
+  })
+
+  test("폴더 URL 없음 + 표에 일부 화면만 = 화면 비활성 · 소스맵 항목 없음 = frames 해석 없음 (§10.1)", async () => {
+    const all = files()
+    // (a) board.mini 의 텍스트 모듈이 표에 없다 → UI 자원 목록 비어 있음 (read 도 실패)
+    const partial = await load("handler-partial.js", NO_URL(handlerJs(manifest, all.filter((f) => !f.startsWith("ui/board/mini.html")))))
+    assert.deepEqual(await observe(partial), { uris: [] })
+    assert.notEqual((await fetchRpc(partial, "resources/read", { uri: "ui://acme/board.show" }, "ui://acme/board.show", true)).error, undefined)
+
+    // (b) HTML 항목만 (소스맵 항목 없음) → 화면은 같고 frames 없음 = 소스맵 파일이 없는 폴더 URL 경로와 같은 형태
+    const htmlOnly = await observe(await load("handler-html-only.js", NO_URL(handlerJs(manifest, all.filter((f) => !f.endsWith(".html.map.js"))))))
+    const reference = await observe(await load("handler.js", readFileSync(join(out, "handler.js"), "utf8")))
+    assert.deepEqual(htmlOnly.uris, reference.uris)
+    assert.deepEqual(htmlOnly.read, reference.read)
+    assert.equal(htmlOnly.frames, undefined)
+    assert.equal(htmlOnly.stale, undefined)
+    rmSync(join(out, "ui/board/show.html.map"))
+    try {
+      const noMapFile = await observe(await load("handler-old-no-map.js", HANDLER_JS))
+      assert.deepEqual(noMapFile, htmlOnly)
+    } finally {
+      writeFileSync(join(out, "ui/board/show.html.map"), (await import(pathToFileURL(join(out, "ui/board/show.html.map.js")).href) as { default: string }).default)
+    }
   })
 })
 

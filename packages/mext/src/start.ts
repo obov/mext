@@ -381,7 +381,7 @@ function linked(command: Command, runtime: FeedbackRuntime): Command {
 }
 
 /**
- * manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). 번들하지 않는다 (specs/apps.md §9).
+ * manifest commands[].ui.file → 화면 HTML (.mext/ui/ 파일, 첫 요청에서 읽고 보관). mext start · server.js · handler.js 는 화면을 번들하지 않는다 (specs/apps.md §9).
  * handler.js 모듈 표 (options.modules 의 "ui/<경로>.html" · ".html.map" = 문자열 default export) 우선, 없으면 폴더 URL 기준 파일 읽기.
  * 화면 제공 = 폴더 URL 이 있거나 모든 화면이 표에 있을 때 (specs/mext.md §10.1)
  */
