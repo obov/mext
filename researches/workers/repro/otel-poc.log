@@ -1,0 +1,171 @@
+{"workerd":"1.20261209.1","dates":["2026-12-09","2025-04-01"],"otel":{"api":"1.9.1","sdk":"2.12.0","exporter":"@opentelemetry/exporter-trace-otlp-http@0.223.2","context":"@opentelemetry/context-async-hooks@2.12.0"},"mcpServer":"2.4.0"}
+
+[2026-12-09] S0 current (variable specifier)
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError · nested 200 ok
+  spans: (none)
+  log: POC register simple fetch no-context-manager
+
+[2026-12-09] B1 table entry, simple, no flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: (none)
+  log: POC register simple fetch no-context-manager
+
+[2026-12-09] B2 table entry, simple, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+  log: POC register simple fetch no-context-manager
+
+[2026-12-09] B3 table entry, batch, no flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: (none)
+  log: POC register batch fetch no-context-manager
+
+[2026-12-09] B4 table entry, batch, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError · nested 200 ok
+  spans: 
+    fetch:app.child parent=root (new trace) status=0 events=[]
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+    fetch:mext.command nested parent=remote status=0 events=[]
+  log: POC register batch fetch no-context-manager
+
+[2026-12-09] B5 table entry, batch, waitUntil flush, AsyncLocalStorage context
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError · nested 200 ok
+  spans: 
+    fetch:app.child parent=mext.command nested status=0 events=[]
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+    fetch:mext.command nested parent=remote status=0 events=[]
+  log: POC register batch fetch als
+
+[2026-12-09] B6 table entry, batch, OTLP http exporter, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    otlp:mext.command boom parent=remote status=2 events=[exception]
+    otlp:mext.command hello parent=remote status=0 events=[]
+  log: POC register batch otlp no-context-manager
+
+[2026-12-09] A1 export otel, batch, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+  log: POC register batch fetch no-context-manager
+
+[2026-12-09] L1 literal specifier in mext, OTel installed, batch, flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+  log: POC register batch fetch no-context-manager
+
+[2026-12-09] L2 literal specifier in mext, OTel NOT installed
+  bundle: FAIL node_modules/@obov/mext/dist/instrumentation.js:80:45: ERROR: Could not resolve "@opentelemetry/api"
+
+[2026-12-09] B7 table entry unconditional, OTel NOT installed
+  bundle: FAIL .mext/handler.js:9:39: ERROR: Could not resolve "@opentelemetry/api"
+
+[2026-12-09] N1 no OTel, current output
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: (none)
+
+[2026-12-09] C1 native tracing (cloudflare:workers)
+  bundle: ok
+  native: {"exports":["DurableObject","RpcPromise","RpcProperty","RpcStub","RpcTarget","ServiceStub","WorkerEntrypoint","WorkflowEntrypoint","abortIsolate","cache","env","exports","restore","tracing","waitUntil","withEnv","withEnvAndExports","withExports"],"tracing":["Span","constructor","enterSpan","getActiveSpan","startActiveSpan","startSpan","withActiveSpan"],"ctxTracing":"object","enterSpan":{"span":["addLink","addLinks","constructor","end","isTraced","recordException","setAttribute","setAttributes","setStatus","spanContext","updateName"],"isTraced":false,"spanContext":{"traceId":"00000000000000000000000000000000","spanId":"0000000000000000","traceFlags":0}}}
+
+[2025-04-01] S0 current (variable specifier)
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError · nested 200 ok
+  spans: (none)
+  log: POC register simple fetch no-context-manager
+
+[2025-04-01] B1 table entry, simple, no flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: (none)
+  log: POC register simple fetch no-context-manager
+
+[2025-04-01] B2 table entry, simple, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+  log: POC register simple fetch no-context-manager
+
+[2025-04-01] B3 table entry, batch, no flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: (none)
+  log: POC register batch fetch no-context-manager
+
+[2025-04-01] B4 table entry, batch, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError · nested 200 ok
+  spans: 
+    fetch:app.child parent=root (new trace) status=0 events=[]
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+    fetch:mext.command nested parent=remote status=0 events=[]
+  log: POC register batch fetch no-context-manager
+
+[2025-04-01] B5 table entry, batch, waitUntil flush, AsyncLocalStorage context
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError · nested 200 ok
+  spans: 
+    fetch:app.child parent=mext.command nested status=0 events=[]
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+    fetch:mext.command nested parent=remote status=0 events=[]
+  log: POC register batch fetch als
+
+[2025-04-01] B6 table entry, batch, OTLP http exporter, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    otlp:mext.command boom parent=remote status=2 events=[exception]
+    otlp:mext.command hello parent=remote status=0 events=[]
+  log: POC register batch otlp no-context-manager
+
+[2025-04-01] A1 export otel, batch, waitUntil flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+  log: POC register batch fetch no-context-manager
+
+[2025-04-01] L1 literal specifier in mext, OTel installed, batch, flush
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: 
+    fetch:mext.command boom parent=remote status=2 events=[exception]
+    fetch:mext.command hello parent=remote status=0 events=[]
+  log: POC register batch fetch no-context-manager
+
+[2025-04-01] L2 literal specifier in mext, OTel NOT installed
+  bundle: FAIL node_modules/@obov/mext/dist/instrumentation.js:80:45: ERROR: Could not resolve "@opentelemetry/api"
+
+[2025-04-01] B7 table entry unconditional, OTel NOT installed
+  bundle: FAIL .mext/handler.js:9:39: ERROR: Could not resolve "@opentelemetry/api"
+
+[2025-04-01] N1 no OTel, current output
+  bundle: ok
+  calls: hello 200 ok · boom 200 isError
+  spans: (none)
+
+[2025-04-01] C1 native tracing (cloudflare:workers)
+  bundle: ok
+  native: {"exports":["DurableObject","RpcPromise","RpcProperty","RpcStub","RpcTarget","ServiceStub","WorkerEntrypoint","WorkflowEntrypoint","abortIsolate","cache","env","exports","restore","tracing","waitUntil","withEnv","withEnvAndExports","withExports"],"tracing":["Span","constructor","enterSpan","getActiveSpan","startActiveSpan","startSpan","withActiveSpan"],"ctxTracing":"object","enterSpan":{"span":["addLink","addLinks","constructor","end","isTraced","recordException","setAttribute","setAttributes","setStatus","spanContext","updateName"],"isTraced":false,"spanContext":{"traceId":"00000000000000000000000000000000","spanId":"0000000000000000","traceFlags":0}}}

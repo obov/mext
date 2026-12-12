@@ -7,9 +7,10 @@
 | -- | -- |
 | docs-facts.md | Workers 공식 문서 · workerd 소스 기준 사실 (compat date · flags · 전역 범위 · import.meta.url · node:fs · 동적 import · 한도 · isolate · 로컬 시험) |
 | compat.md | 기능별 호환 매트릭스 · 시험 하네스 (workerd 바이너리) · CI 설계 |
+| otel.md | OpenTelemetry span 내보내기 조사 (MYA-354): 원인 · 후보 (a) (b) (c) 비교 · flush · 권장안 · PoC 결과 |
 | prototype.diff | 최소 변경 프로토타입 (HEAD 대비 +139/−71, 9개 파일). 구현의 출발점 |
-| repro/ | B1 ~ B4 재현 로그 (wrangler dev --local, 01-minimal) · 번들 분석 스크립트 · wrangler 설정 |
-| scripts/ | workerd 직접 실행 실험 (포트 0 · control-fd · 전역 난수 · 요청 간 스트림) · MCP 시험 클라이언트 |
+| repro/ | B1 ~ B4 재현 로그 (wrangler dev --local, 01-minimal) · 번들 분석 스크립트 · wrangler 설정 · otel-poc.log (MYA-354 원본 출력) |
+| scripts/ | workerd 직접 실행 실험 (포트 0 · control-fd · 전역 난수 · 요청 간 스트림) · MCP 시험 클라이언트 · otel-poc.mjs (MYA-354 재현) |
 
 ## 최소 변경 설계 조사 결과 (요약)
 
