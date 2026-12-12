@@ -493,6 +493,7 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
         { resourceSubscriptions: [...uris] },
         {
           ...sig(o),
+          ...(o.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: o.idleTimeoutMs }),
           onNotification: (method, params) => {
             if (open && method === "notifications/resources/updated" && typeof params.uri === "string") onUpdate?.({ uri: params.uri })
           },
@@ -508,6 +509,9 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
     })
     return {
       resources: Array.isArray(acked) ? acked.filter((u): u is string => typeof u === "string") : [],
+      get lastActivityAt() {
+        return stream.lastActivityAt
+      },
       closed,
       close: () => {
         open = false

@@ -23,6 +23,7 @@ export type {
   RemoteClientOptions,
   RemoteTool,
   ToolsListResult,
+  ListenOptions,
   RequestOptions,
 } from "./client.ts"
 export { browserDecision, systemBrowserOpener } from "./browser.ts"

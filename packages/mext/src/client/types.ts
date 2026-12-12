@@ -269,6 +269,11 @@ export interface ResourceUpdate {
 export interface SubscribeOptions extends RequestOptions {
   /** 갱신 알림마다. close · abort 뒤에는 부르지 않는다. 예외는 스트림에 영향 없음 */
   onUpdate?: (update: ResourceUpdate) => void
+  /**
+   * 이 시간 (ms) 동안 아무것도 수신하지 않으면 스트림을 닫는다 (서버 keepalive 주석도 수신으로 센다).
+   * closed = error (REMOTE_ERROR · details.transport.kind "stream"), ack 전 = subscribe reject. 양의 유한수. 미지정 = 제한 없음
+   */
+  idleTimeoutMs?: number
 }
 
 /** 스트림 종료. client = close() · signal abort, server = 서버 완료 · 스트림 종료 (재시작 · 배포), error = ack 뒤 연결 오류 */
@@ -277,6 +282,8 @@ export type SubscriptionEnd = { reason: "client" } | { reason: "server" } | { re
 export interface Subscription {
   /** 서버가 받아들인 URI (ack). subscribe 자원이 아니거나 scopes 가 없는 URI 는 빠진다 */
   readonly resources: string[]
+  /** 마지막 수신 시각 (epoch ms, Date.now() 와 같은 기준). 알림 · keepalive 주석 포함 모든 수신. ack 시점부터 */
+  readonly lastActivityAt: number
   /** 스트림이 끝나면 resolve (reject 하지 않는다). 자동 재연결 없음 */
   readonly closed: Promise<SubscriptionEnd>
   close(): void
