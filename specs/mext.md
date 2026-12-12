@@ -1188,13 +1188,24 @@ MRTR             ctx.ask 2라운드 이상                                      
 Feedback         feedback 명령어 · ref 영수증                                                        지원, MEXT_SECRET 권장
                  (없으면 다른 isolate 의 ref = status recorded 이지만 실패 정보 연결 없음. 오류는 아니다. rate limit 은 isolate 별)
 화면 · 소스맵    UI 자원 (ui://) resources/read · feedback.view 소스맵 해석 (frames)                  지원 (handler.js 모듈 표, 폴더 URL 무관)
+URL 승인         isolate A 의 대기 요청 → isolate B 승인 페이지 grant → 재시도 실행. grant 는 1회만 소비   지원, 원자적 take 를 가진 외부 store 필수
+                 (같은 grant 를 노린 동시 재시도 = 하나만 실행, 나머지 = 다시 승인 요청)
+Tasks            짧은 task (waitUntil 안에서 끝남): isolate A 에서 생성 → isolate B 의 tasks/get · 결과       지원, 외부 store 필수
+외부 store       state.store = 도입 프로젝트의 MextStore (§12.1). Workers 예 = Durable Objects (RPC 메서드 get · set · delete · take,
+                 DO 안 저장 = 단일 스레드라 take 가 원자적). 바인딩 = mext.config.ts 에서 import("cloudflare:workers") 의 env
+                 (mext 코드 분기 없음. Node 등 다른 런타임 = import 실패 → store 없음). 시험 = tests/fixtures/workerd/do-store.ts
+                 (DO 클래스 = state-object.ts, 별도 서비스 + cross-script 바인딩. main 모듈에서 export 하는 배치 = 검증 전)
+                 mext build = "cloudflare:workers" 에 UNDECLARED_DEPENDENCY 경고 1줄 (외부로 남아 wrangler 가 처리, 동작 무관)
 검증 전 (공식 지원 아님, 동작할 수 있음)
                  progress SSE · listen ack · OpenAPI 문서 · approval ask/client (MRTR 과 같은 requestState 경로)
 
 초기 미지원 (동작 · 제약)
-URL 승인 · state memoryState 는 isolate 별 → 다른 isolate 에서 대기 요청 · grant 를 못 찾는다. 원자적 take 를 가진
-                 외부 store (Durable Objects · D1) 를 MextStore 로 넣으면 동작 가능 (검증 전, MYA-352). KV 는 부적합 (최종 일관성 · take 없음)
-Tasks            waitUntil 이 약 30초 뒤 끝난다 → 긴 task 는 중단, 상태가 isolate 메모리면 다른 isolate 에서 TASK_LOST (MYA-352)
+state 없음       tasks 확장 미선언 → task 명령어 = 동기 실행 (§12.6). URL 승인 = 설정 오류 (store.take 필요, §4)
+memoryState      isolate 별 저장 → 다른 isolate 에서 URL 승인의 대기 요청 · grant 를 못 찾고 (다시 승인 요청), task 조회 = 없는 task (-32602).
+                 위 외부 store 로 해결. KV 는 부적합 (최종 일관성 · take 없음). D1 = 검증 전
+긴 Tasks         waitUntil 이 약 30초 뒤 끝난다 → 그보다 긴 task 는 중단. 외부 store = 마지막 heartbeat 30초 뒤 tasks/get failed (TASK_LOST),
+                 레코드 TTL (ttlMs + 30초) 만료 뒤 = 없는 task (-32602). memoryState = 다른 isolate 조회부터 없는 task (-32602).
+                 긴 작업 = 앱이 외부 job (Queues · Workflows 등) 에 맡긴다 (§12.6 재시작 규칙과 같다)
 자원 갱신 구독   ctx.resourceUpdated · bus 가 다른 요청 (isolate) 의 listen 스트림에 닿지 않는다 (MYA-353)
 MCP Events       callback 전달이 node:https 의 lookup 고정 연결을 쓴다 (workerd 미구현) · 상주 전달 worker 필요 (MYA-353)
 OTel span        자동 연결이 변수 specifier 동적 import 라 번들되지 않는다 = span 없음 (no-op, MYA-354)
@@ -1825,6 +1836,8 @@ secret      config.secret > MEXT_SECRET 환경변수 > 프로세스별 임의 �
 take        선택. URL 승인 (§4) 의 grant 소비 = 같은 키를 여러 호출이 노린다 → 원자적 get + delete 가 필요. memoryState() 는 구현
             approval.surfaces 에 "url" 이 있는데 take 없음 = 설정 오류
 bus 없음    인스턴스 간 즉시 전달 대신 store 폴링 (1초). resourceSubscriptions = 같은 프로세스 스트림만
+Workers     isolate 간 공유 = 외부 store (Durable Objects 등, 도입 프로젝트 구현). Tasks = get · set · delete 로 충분,
+            URL 승인 = 원자적 take 추가 필수. 바인딩 · 검증 범위 = §10.1
 검증        state 형식 (store 의 get · set · delete, bus 의 publish · subscribe 함수) = 설정 로드 시 검사, 틀리면 설정 오류
 store 예외  그 요청 실패 (JSON-RPC -32603) + stderr 1줄
 ```
