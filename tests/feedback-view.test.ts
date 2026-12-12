@@ -6,7 +6,7 @@ import { join, relative, sep } from "node:path"
 import { pathToFileURL } from "node:url"
 import { chromium } from "playwright-core"
 import { buildProject, handlerJs, HANDLER_JS, invoke, loadConfig, MextError, type BuildManifest, type FeedbackReport, type Principal, type Registry } from "@obov/mext"
-import { loadBuild, type FetchHandler } from "@obov/mext/start"
+import { loadBuild, startFromBuild, type FetchHandler } from "@obov/mext/start"
 import { resolveFrames, sanitizeStack, viewHashOf } from "../packages/mext/src/feedback-view.ts"
 import { CLIENT_CAPABILITIES_KEY, envelope, errorOf, exec, rpc, result, VERSION, withHttp } from "./support/boundary.ts"
 
@@ -368,7 +368,7 @@ describe("handler.js 모듈 표: 화면 HTML · 소스맵 (예전 · 새 · 폴�
     return { uris, read, frames: g.__viewReports[0]!.report.frames, stale: g.__viewReports[0]!.context.view?.stale }
   }
 
-  test("Node · Bun: server.js (loadBuild) · 예전 HANDLER_JS · 새 handler.js · 폴더 URL 없는 handler.js · ui 항목 없는 handler.js = 같은 화면 · frames", async () => {
+  test("Node · Bun: server.js (startFromBuild · loadBuild) · 예전 HANDLER_JS · 새 handler.js · 폴더 URL 없는 handler.js · ui 항목 없는 handler.js = 같은 화면 · frames", async () => {
     const all = files()
     const withoutUi = handlerJs(manifest, all.filter((f) => !f.endsWith(".html.js") && !f.endsWith(".html.map.js")))
     const results = {
@@ -377,6 +377,31 @@ describe("handler.js 모듈 표: 화면 HTML · 소스맵 (예전 · 새 · 폴�
       noUrl: await observe(await load("handler-no-url.js", NO_URL(readFileSync(join(out, "handler.js"), "utf8")))),
       filesOnly: await observe(await load("handler-files-only.js", withoutUi)),
     }
+    // server.js (startFromBuild, Node HTTP) = 같은 요청을 실제 서버로
+    const controller = new AbortController()
+    let stderr = ""
+    let listening!: (url: string) => void
+    const ready = new Promise<string>((resolve) => (listening = resolve))
+    const exited = startFromBuild(out, {
+      argv: ["--port", "0"],
+      env: {},
+      signal: controller.signal,
+      stderr: {
+        write(chunk: string) {
+          stderr += chunk
+          const url = /listening on (\S+)/.exec(stderr)?.[1]
+          if (url) listening(url)
+        },
+      },
+    })
+    const origin = new URL(await ready).origin
+    try {
+      const viaServer: FetchHandler = { fetch: (req) => fetch(new Request(`${origin}${new URL(req.url).pathname}`, req)) }
+      Object.assign(results, { serverJs: await observe(viaServer) })
+    } finally {
+      controller.abort()
+    }
+    assert.equal(await exited, 0, stderr)
     const expected = results.old
     assert.deepEqual(expected.uris, ["ui://acme/board.show"])
     assert.equal((expected.read as { contents: { text: string }[] }).contents[0]!.text, html)
