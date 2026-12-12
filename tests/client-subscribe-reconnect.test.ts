@@ -140,4 +140,28 @@ describe("subscribe reconnect (서버 재시작)", () => {
     await server.close()
     assert.equal((await sub.closed).reason, "server")
   })
+
+  test("재연결 대기 중 signal abort = closed client, 이후 요청 · 콜백 없음 (서버가 돌아와도 재구독 안 함)", async () => {
+    let server = await start(0)
+    const port = Number(new URL(server.url).port)
+    let requests = 0
+    const base = globalThis.fetch
+    const client = createClient({ url: server.url, fetch: ((i, init) => (requests++, base(i, init))) as typeof fetch })
+    const ctrl = new AbortController()
+    const statuses: ReconnectStatus[] = []
+    const sub = await client.subscribe(["docs://readme"], {
+      signal: ctrl.signal,
+      reconnect: { initialDelayMs: 100, maxDelayMs: 100, onStatus: (s) => statuses.push(s) },
+    })
+    await server.close()
+    await until(() => statuses.some((s) => s.state === "reconnecting"))
+    ctrl.abort()
+    assert.deepEqual(await sub.closed, { reason: "client" })
+    const seen = requests
+    server = await start(port)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(requests, seen)
+    assert.equal(statuses.filter((s) => s.state === "connected").length, 0)
+    await server.close()
+  })
 })
