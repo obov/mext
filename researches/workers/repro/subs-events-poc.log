@@ -1,0 +1,301 @@
+{"workerd":"1.20261209.1","dates":["2026-12-09","2025-04-01"],"mcpServer":"2.4.0"}
+
+[2026-12-09] M0 mext 그대로 + DO store, bus 없음
+  s1 첫 요청 = server/discover: resources.subscribe = true
+  A = s1 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+    A updates = 1
+  touch via s2 (다른 isolate): 200 ok
+    A updates = 1
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+    A updates = 2 · B updates = 1
+  touch via s2: 200 ok
+    A updates = 2 · B updates = 1
+  A 닫음
+  touch via s2: 200 ok
+    B updates = 1
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+    C updates = 0
+
+[2026-12-09] M1 mext 그대로 + DO store + MextBus = DO 허브 (WebSocket), s1 첫 요청 = discover
+  s1 첫 요청 = server/discover: resources.subscribe = true
+      workerd: poc[s1]: bus.subscribe 시작
+  A = s1 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2026-12-09] M2 M1 과 같고 s1 첫 요청 = listen
+  A = s1 listen (s1 의 첫 요청)
+      workerd: poc[s1]: bus.subscribe 시작
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2026-12-09] M3 M1 과 같고 s1 첫 요청 = touch
+  s1 첫 요청 = touch (tools/call): 200 ok
+      workerd: poc[s1]: bus.subscribe 시작 · poc[s1]: bus.publish → 허브 소켓 0
+  A = s1 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2026-12-09] R1 mext 없음: listen 요청마다 자기 컨텍스트에서 구독
+  ws: A · B (r1, 동시) ← publish via r2 (허브 소켓 2): A = [ws-1] · B = [ws-1]
+  ws: A 닫음 → publish (허브 소켓 2): B = [ws-1,ws-2]
+  ws: B 닫음 → 허브 소켓 1 (+3초 뒤 1)
+  poll: A · B (r1, 동시) ← publish via r2 (허브 소켓 0): A = [poll-1] · B = [poll-1]
+  poll: A 닫음 → publish (허브 소켓 0): B = [poll-1,poll-2]
+  poll: B 닫음 → 허브 소켓 0 (+3초 뒤 0)
+      workerd: poc[r1]: 공유 구독 시작 · poc[r1]: 공유 구독 완료 · poc[r1]: 공유 구독 재사용
+  shared-await: A · B (r1, 동시) ← publish via r2 (허브 소켓 1): A = [shared-await-1] · B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-await: A 닫음 → publish (허브 소켓 1): B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-await: B 닫음 → 허브 소켓 1 (+3초 뒤 1)
+  shared-await: log: workerd/server/server/listen/mod.rs:393: error: Uncaught exception: workerd/io/io-context.c++:2121: failed: remote.jsg.Error: The Workers runtime canceled this request because it detected that your Worker's code had hung and would never generate a response. Refer to: https://developers.cloudflare.com/workers/observability/errors/
+  shared-await: log: Warning: A promise was resolved or rejected from a different request context than the one it was created in. However, the creating request has already been completed or canceled. Continuations for that request are unlikely to run safely and have been canceled. If this behavior breaks your worker, consider setting the `no_handle_cross_request_promise_resolution` compatibility flag for your worker.
+      workerd: poc[r1]: 공유 구독 시작 · poc[r1]: 공유 구독 완료 · poc[r1]: 공유 구독 재사용
+  shared-nowait: A · B (r1, 동시) ← publish via r2 (허브 소켓 1): A = [shared-nowait-1] · B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-nowait: A 닫음 → publish (허브 소켓 1): B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-nowait: B 닫음 → 허브 소켓 1 (+3초 뒤 1)
+  shared-nowait: log: workerd/server/server/listen/mod.rs:393: error: Uncaught exception: workerd/io/io-context.c++:2121: failed: remote.jsg.Error: The Workers runtime canceled this request because it detected that your Worker's code had hung and would never generate a response. Refer to: https://developers.cloudflare.com/workers/observability/errors/
+  shared-nowait: log: Warning: A promise was resolved or rejected from a different request context than the one it was created in. However, the creating request has already been completed or canceled. Continuations for that request are unlikely to run safely and have been canceled. If this behavior breaks your worker, consider setting the `no_handle_cross_request_promise_resolution` compatibility flag for your worker.
+
+[2026-12-09] E1 Events 전달 부품
+  [loopback 허용] pinnedPost http://pinned.invalid (lookup → 127.0.0.1): {"error":"Error: The options.lookup option is not implemented"}
+  [loopback 허용] pinnedPost https://pinned.invalid: {"error":"Error: The options.lookup option is not implemented"}
+  [loopback 허용] pinnedPost http://127.0.0.1 (주소 그대로): {"error":"Error: The options.lookup option is not implemented"}
+  [loopback 허용] fetch POST /redirect (redirect manual): {"status":302,"location":"http://127.0.0.1:<port>/hook","text":""}
+  [loopback 허용] cloudflare:sockets connect 127.0.0.1 + Host: pinned.invalid: {"statusLine":"HTTP/1.1 200 OK"}
+  [loopback 허용] receiver hits: POST /redirect host=127.0.0.1:<port> · POST /hook host=pinned.invalid
+  [loopback 허용] DO alarm (300ms 간격, 요청 없이 2.5초): 시작 직후 {"count":0} → {"count":5}
+  [loopback 허용] mext events.mcp: server/discover extensions = ["io.modelcontextprotocol/events"]
+  [loopback 허용] events/list = ["doc.updated"]
+  [loopback 허용] events/subscribe (allowlist 호스트, 이름 해석 = node:dns → DoH): {"code":-32602,"message":"delivery.url host does not resolve"}
+  [workerd 기본 (public 만)] pinnedPost http://pinned.invalid (lookup → 127.0.0.1): {"error":"Error: The options.lookup option is not implemented"}
+  [workerd 기본 (public 만)] pinnedPost https://pinned.invalid: {"error":"Error: The options.lookup option is not implemented"}
+  [workerd 기본 (public 만)] pinnedPost http://127.0.0.1 (주소 그대로): {"error":"Error: The options.lookup option is not implemented"}
+  [workerd 기본 (public 만)] fetch POST /redirect (redirect manual): {"error":"Error: Network connection failed: connecting to 127.0.0.1:<port> is not allowed"}
+  [workerd 기본 (public 만)] cloudflare:sockets connect 127.0.0.1 + Host: pinned.invalid: {"error":"Error: jsg.Error: proxy request failed, cannot connect to the specified address"}
+  [workerd 기본 (public 만)] receiver hits: (none)
+
+[2025-04-01] M0 mext 그대로 + DO store, bus 없음
+  s1 첫 요청 = server/discover: resources.subscribe = true
+  A = s1 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+    A updates = 1
+  touch via s2 (다른 isolate): 200 ok
+    A updates = 1
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+    A updates = 2 · B updates = 1
+  touch via s2: 200 ok
+    A updates = 2 · B updates = 1
+  A 닫음
+  touch via s2: 200 ok
+    B updates = 1
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+    C updates = 0
+
+[2025-04-01] M1 mext 그대로 + DO store + MextBus = DO 허브 (WebSocket), s1 첫 요청 = discover
+  s1 첫 요청 = server/discover: resources.subscribe = true
+      workerd: poc[s1]: bus.subscribe 시작
+  A = s1 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2025-04-01] M2 M1 과 같고 s1 첫 요청 = listen
+  A = s1 listen (s1 의 첫 요청)
+      workerd: poc[s1]: bus.subscribe 시작
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2025-04-01] M3 M1 과 같고 s1 첫 요청 = touch
+  s1 첫 요청 = touch (tools/call): 200 ok
+      workerd: poc[s1]: bus.subscribe 시작 · poc[s1]: bus.publish → 허브 소켓 0
+  A = s1 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2025-04-01] R1 mext 없음: listen 요청마다 자기 컨텍스트에서 구독
+  ws: A · B (r1, 동시) ← publish via r2 (허브 소켓 2): A = [ws-1] · B = [ws-1]
+  ws: A 닫음 → publish (허브 소켓 2): B = [ws-1,ws-2]
+  ws: B 닫음 → 허브 소켓 1 (+3초 뒤 1)
+  poll: A · B (r1, 동시) ← publish via r2 (허브 소켓 0): A = [poll-1] · B = [poll-1]
+  poll: A 닫음 → publish (허브 소켓 0): B = [poll-1,poll-2]
+  poll: B 닫음 → 허브 소켓 0 (+3초 뒤 0)
+      workerd: poc[r1]: 공유 구독 시작 · poc[r1]: 공유 구독 완료 · poc[r1]: 공유 구독 재사용
+  shared-await: A · B (r1, 동시) ← publish via r2 (허브 소켓 1): A = [shared-await-1] · B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-await: A 닫음 → publish (허브 소켓 1): B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-await: B 닫음 → 허브 소켓 1 (+3초 뒤 1)
+  shared-await: log: workerd/server/server/listen/mod.rs:393: error: Uncaught exception: workerd/io/io-context.c++:2121: failed: remote.jsg.Error: The Workers runtime canceled this request because it detected that your Worker's code had hung and would never generate a response. Refer to: https://developers.cloudflare.com/workers/observability/errors/
+  shared-await: log: Warning: A promise was resolved or rejected from a different request context than the one it was created in. However, the creating request has already been completed or canceled. Continuations for that request are unlikely to run safely and have been canceled. If this behavior breaks your worker, consider setting the `no_handle_cross_request_promise_resolution` compatibility flag for your worker.
+      workerd: poc[r1]: 공유 구독 시작 · poc[r1]: 공유 구독 완료 · poc[r1]: 공유 구독 재사용
+  shared-nowait: A · B (r1, 동시) ← publish via r2 (허브 소켓 1): A = [shared-nowait-1] · B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-nowait: A 닫음 → publish (허브 소켓 1): B = []
+      workerd: poc[r1]: 공유 구독 메시지 → 수신자 2
+  shared-nowait: B 닫음 → 허브 소켓 1 (+3초 뒤 1)
+  shared-nowait: log: workerd/server/server/listen/mod.rs:393: error: Uncaught exception: workerd/io/io-context.c++:2121: failed: remote.jsg.Error: The Workers runtime canceled this request because it detected that your Worker's code had hung and would never generate a response. Refer to: https://developers.cloudflare.com/workers/observability/errors/
+  shared-nowait: log: Warning: A promise was resolved or rejected from a different request context than the one it was created in. However, the creating request has already been completed or canceled. Continuations for that request are unlikely to run safely and have been canceled. If this behavior breaks your worker, consider setting the `no_handle_cross_request_promise_resolution` compatibility flag for your worker.
+
+[2025-04-01] E1 Events 전달 부품
+  [loopback 허용] pinnedPost http://pinned.invalid (lookup → 127.0.0.1): {"error":"Error: [unenv] http.request is not implemented yet!"}
+  [loopback 허용] pinnedPost https://pinned.invalid: {"error":"Error: [unenv] https.request is not implemented yet!"}
+  [loopback 허용] pinnedPost http://127.0.0.1 (주소 그대로): {"error":"Error: [unenv] http.request is not implemented yet!"}
+  [loopback 허용] fetch POST /redirect (redirect manual): {"status":302,"location":"http://127.0.0.1:<port>/hook","text":""}
+  [loopback 허용] cloudflare:sockets connect 127.0.0.1 + Host: pinned.invalid: {"statusLine":"HTTP/1.1 200 OK"}
+  [loopback 허용] receiver hits: POST /redirect host=127.0.0.1:<port> · POST /hook host=pinned.invalid
+  [loopback 허용] DO alarm (300ms 간격, 요청 없이 2.5초): 시작 직후 {"count":0} → {"count":5}
+  [loopback 허용] mext events.mcp: server/discover extensions = ["io.modelcontextprotocol/events"]
+  [loopback 허용] events/list = ["doc.updated"]
+  [loopback 허용] events/subscribe (allowlist 호스트, 이름 해석 = node:dns → DoH): {"code":-32602,"message":"delivery.url host does not resolve"}
+  [workerd 기본 (public 만)] pinnedPost http://pinned.invalid (lookup → 127.0.0.1): {"error":"Error: [unenv] http.request is not implemented yet!"}
+  [workerd 기본 (public 만)] pinnedPost https://pinned.invalid: {"error":"Error: [unenv] https.request is not implemented yet!"}
+  [workerd 기본 (public 만)] pinnedPost http://127.0.0.1 (주소 그대로): {"error":"Error: [unenv] http.request is not implemented yet!"}
+  [workerd 기본 (public 만)] fetch POST /redirect (redirect manual): {"error":"Error: Network connection failed: connecting to 127.0.0.1:<port> is not allowed"}
+  [workerd 기본 (public 만)] cloudflare:sockets connect 127.0.0.1 + Host: pinned.invalid: {"error":"Error: jsg.Error: proxy request failed, cannot connect to the specified address"}
+  [workerd 기본 (public 만)] receiver hits: (none)
