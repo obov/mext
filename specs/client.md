@@ -164,6 +164,11 @@ isCallError(error, "PERMISSION_DENIED")   // code 로 좁히는 타입 가드
               INPUT_DECLINED · APPROVAL_REQUIRED · EXECUTION_ERROR · CommandError code. client 가 모르는 code 도 같은 방식으로 전달
 UNAUTHENTICATED   HTTP 401. details.reason = missing_token · invalid_token. client 는 토큰을 갱신하지 않는다 (호출 코드가 token 함수에서)
 REMOTE_ERROR   연결 실패 · JSON-RPC 오류 (details.rpc = { code, status, data }) · task failed · cancelled (details.task) · 형식이 다른 응답
+              전송 실패 = details.transport = { kind, status? }. code 는 REMOTE_ERROR 그대로 (새 code 없음), 호출 코드가 메시지 문자열 없이 구분한다
+                connect  연결 자체 실패 (연결 거부 · DNS · TLS). HTTP 응답 없음 → status 없음
+                http     JSON-RPC 가 아닌 HTTP 응답 (예: 502 HTML) · 형식이 다른 응답. status = HTTP 상태, CallError.status 도 같은 값
+                stream   응답 스트림 (SSE) 이 끝났거나 끊김 (ack 전 종료 · 응답 없이 종료 · ack 뒤 읽기 오류). 응답을 받은 뒤라 status = 그 응답의 HTTP 상태
+              호출 · 구독 ack 전 reject · ack 뒤 closed error 모두 같다. details.rpc · details.task 는 이 필드와 따로 (전송 실패에는 없다)
 INPUT_UNAVAILABLE   client 생성: onInput 없이 입력 요청을 받음 · 라운드 상한 초과. details.requests = 받은 요청
 INVALID_ARGUMENT    schemas 입력 검사 실패 (보내기 전). 서버와 같은 details + details.source "client" (http.md §11)
 RESPONSE_MISMATCH   schemas 출력 검사 실패 (받은 뒤). details.issues. 원인 = 서버 · 생성 파일 불일치 (http.md §11)
