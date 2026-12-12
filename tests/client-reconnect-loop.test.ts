@@ -303,3 +303,84 @@ describe("closed 의미 · 취소 (경합)", () => {
     assert.deepEqual(await s.session.closed, { reason: "server" })
   })
 })
+
+describe("재시도 판정", () => {
+  beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }))
+  afterEach(() => mock.timers.reset())
+
+  /** 끊김 error 한 번 뒤 재시도(open) 가 일어나는지 */
+  async function retried(error: CallError, reconnect: ReconnectOptions | true = true): Promise<boolean> {
+    const h = harness(reconnect === true ? { maxAttempts: 1 } : { maxAttempts: 1, ...reconnect }, [fake()])
+    h.first.end({ reason: "error", error })
+    await flush()
+    mock.timers.tick(500)
+    await flush()
+    h.session.close()
+    return h.opens.length === 1
+  }
+
+  test("기본: connect · stream · http 408 · 429 · 5xx 는 재시도", async () => {
+    for (const e of [transportError("connect"), transportError("stream", 200), transportError("http", 408), transportError("http", 429), transportError("http", 500), transportError("http", 503)]) {
+      assert.equal(await retried(e), true, JSON.stringify(e.details))
+    }
+  })
+
+  test("기본: 401 · http 4xx · rpc 오류 · transport 없는 REMOTE_ERROR · 그 밖의 code 는 재시도 안 함 → closed 가 그 오류", async () => {
+    const cases = [
+      new CallError({ code: "UNAUTHENTICATED", message: "no" }, "", { status: 401 }),
+      transportError("http", 400),
+      transportError("http", 404),
+      new CallError({ code: "REMOTE_ERROR", message: "rpc", rpc: { code: -32601, status: 200 } }, ""),
+      new CallError({ code: "REMOTE_ERROR", message: "task", task: { taskId: "t" } }, ""),
+      new CallError({ code: "REMOTE_ERROR", message: "plain" }, ""),
+      new CallError({ code: "PERMISSION_DENIED", message: "x" }, ""),
+    ]
+    for (const e of cases) {
+      assert.equal(await retried(e), false, JSON.stringify(e.body))
+      const h = harness(true, [])
+      h.first.end({ reason: "error", error: e })
+      assert.deepEqual(await h.session.closed, { reason: "error", error: e })
+    }
+  })
+
+  test("재구독 시도의 ack 전 실패에도 같은 판정: 401 = 그 시도에서 종료 (closed error), connect = 다음 시도", async () => {
+    const auth = new CallError({ code: "UNAUTHENTICATED", message: "no" }, "", { status: 401 })
+    const h = harness(true, [transportError("connect"), auth, fake()])
+    h.first.end({ reason: "server" })
+    await flush()
+    mock.timers.tick(500)
+    await flush()
+    mock.timers.tick(1_000)
+    await flush()
+    assert.deepEqual(await h.session.closed, { reason: "error", error: auth })
+    assert.equal(h.opens.length, 2)
+  })
+
+  test("shouldRetry 는 기본 판정을 대체: 401 도 true 면 재시도, 기본 재시도 대상도 false 면 종료", async () => {
+    const auth = new CallError({ code: "UNAUTHENTICATED", message: "no" }, "", { status: 401 })
+    assert.equal(await retried(auth, { shouldRetry: () => true }), true)
+    assert.equal(await retried(transportError("connect"), { shouldRetry: () => false }), false)
+  })
+
+  test("shouldRetry 는 error 끊김의 CallError 를 받는다. server 종료는 항상 재시도 (호출 안 함)", async () => {
+    const seen: CallError[] = []
+    const e = transportError("stream", 200)
+    await retried(e, { shouldRetry: (x) => (seen.push(x), true) })
+    assert.deepEqual(seen, [e])
+    const h = harness({ maxAttempts: 1, shouldRetry: () => assert.fail("server 종료는 판정 안 함") }, [fake()])
+    h.first.end({ reason: "server" })
+    await flush()
+    mock.timers.tick(500)
+    await flush()
+    assert.equal(h.opens.length, 1)
+    h.session.close()
+  })
+
+  test("shouldRetry 예외 = false 취급 (재시도 안 함, closed = 그 끊김)", async () => {
+    const e = transportError("connect")
+    const h = harness({ shouldRetry: () => { throw new Error("boom") } }, [fake()])
+    h.first.end({ reason: "error", error: e })
+    assert.deepEqual(await h.session.closed, { reason: "error", error: e })
+    assert.equal(h.opens.length, 0)
+  })
+})

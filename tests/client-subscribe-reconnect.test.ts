@@ -8,10 +8,11 @@ import {
   defineResource,
   memoryState,
   startMcpHttpServer,
+  unauthenticated,
   withResources,
   type McpHttpServer,
 } from "@obov/mext"
-import { createClient, type ReconnectStatus, type ResourceUpdate } from "@obov/mext/client"
+import { createClient, isCallError, type ReconnectStatus, type ResourceUpdate } from "@obov/mext/client"
 
 // 구독 선택적 재연결 (specs/client.md §2.4 reconnect) — 옵션 검증 (요청 전 TypeError)
 
@@ -163,5 +164,29 @@ describe("subscribe reconnect (서버 재시작)", () => {
     assert.equal(requests, seen)
     assert.equal(statuses.filter((s) => s.state === "connected").length, 0)
     await server.close()
+  })
+
+  test("첫 subscribe 의 ack 전 실패는 reconnect 여도 reject 유지 (재시도 없음): 401 = UNAUTHENTICATED, 연결 실패 = REMOTE_ERROR", async () => {
+    const server = await startMcpHttpServer({
+      registry,
+      auth: ({ authorization }) => {
+        if (authorization !== "Bearer ok") throw unauthenticated("invalid_token")
+        return { id: "u", kind: "token", scopes: [] }
+      },
+      state: memoryState(),
+      server: { port: 0 },
+    })
+    let requests = 0
+    const base = globalThis.fetch
+    const counting = ((i, init) => (requests++, base(i, init))) as typeof fetch
+    const denied = createClient({ url: server.url, token: "bad", fetch: counting })
+    await assert.rejects(denied.subscribe(["docs://readme"], { reconnect: true }), (e: unknown) => isCallError(e, "UNAUTHENTICATED"))
+    assert.equal(requests, 1)
+    const url = server.url
+    await server.close()
+    requests = 0
+    const down = createClient({ url, token: "ok", fetch: counting })
+    await assert.rejects(down.subscribe(["docs://readme"], { reconnect: true }), (e: unknown) => isCallError(e, "REMOTE_ERROR"))
+    assert.equal(requests, 1)
   })
 })
