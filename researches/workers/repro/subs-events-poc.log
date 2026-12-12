@@ -108,6 +108,75 @@
       workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
     C updates = 0
 
+[2026-12-09] M6 M2 와 같고 doBus 가 구독 연결을 2초 제한 · 재시도 (bus 쪽 우회, mext 그대로)
+  A = s1 listen (s1 의 첫 요청)
+      workerd: poc[s1]: bus.subscribe 시작
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2026-12-09] M4 mext 그대로 + DO 허브, 허브를 깨운 뒤 s2 의 첫 요청 = touch 가 bus 구독을 연다
+  s1 첫 요청 = touch (허브 DO 깨우기): 200 ok
+      workerd: poc[s1]: bus.subscribe 시작 · poc[s1]: bus.publish → 허브 소켓 0
+  s2 첫 요청 = touch (s2 bus 구독을 연다, 요청은 곧 끝남): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    s2 bus 구독 완료 = true
+  A = s2 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  B = s2 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 1 · B updates = 1
+  touch via s2 (같은 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 2 · B updates = 2
+  A 닫음
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    B updates = 3
+
+[2026-12-09] M5 M4 와 같고 s2 의 첫 요청 = listen A (구독을 연 요청이 열린 채)
+  s1 첫 요청 = touch (허브 DO 깨우기): 200 ok
+      workerd: poc[s1]: bus.subscribe 시작 · poc[s1]: bus.publish → 허브 소켓 0
+  A = s2 첫 요청 = listen (s2 bus 구독을 연다, 요청은 열린 채)
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept)
+    s2 bus 구독 완료 = true
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  B = s2 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 1 · B updates = 1
+  touch via s2 (같은 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 2 · B updates = 2
+  A 닫음
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    B updates = 3
+
 [2026-12-09] R1 mext 없음: listen 요청마다 자기 컨텍스트에서 구독
   ws: A · B (r1, 동시) ← publish via r2 (허브 소켓 2): A = [ws-1] · B = [ws-1]
   ws: A 닫음 → publish (허브 소켓 2): B = [ws-1,ws-2]
@@ -257,6 +326,75 @@
   touch via s2: 200 ok
       workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
     C updates = 0
+
+[2025-04-01] M6 M2 와 같고 doBus 가 구독 연결을 2초 제한 · 재시도 (bus 쪽 우회, mext 그대로)
+  A = s1 listen (s1 의 첫 요청)
+      workerd: poc[s1]: bus.subscribe 시작
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (A 와 같은 isolate, 다른 요청): 200 ok
+      workerd: poc[s1]: bus.publish → 허브 소켓 0
+    A updates = 0
+  touch via s2 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0
+  B = s1 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 0 · B updates = 0
+  A 닫음
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    B updates = 0
+  B 닫음
+  C = s1 listen (A · B 닫은 뒤)
+  touch via s2: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    C updates = 0
+
+[2025-04-01] M4 mext 그대로 + DO 허브, 허브를 깨운 뒤 s2 의 첫 요청 = touch 가 bus 구독을 연다
+  s1 첫 요청 = touch (허브 DO 깨우기): 200 ok
+      workerd: poc[s1]: bus.subscribe 시작 · poc[s1]: bus.publish → 허브 소켓 0
+  s2 첫 요청 = touch (s2 bus 구독을 연다, 요청은 곧 끝남): 200 ok
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept) · poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    s2 bus 구독 완료 = true
+  A = s2 listen
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  B = s2 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 1 · B updates = 1
+  touch via s2 (같은 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 2 · B updates = 2
+  A 닫음
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    B updates = 3
+
+[2025-04-01] M5 M4 와 같고 s2 의 첫 요청 = listen A (구독을 연 요청이 열린 채)
+  s1 첫 요청 = touch (허브 DO 깨우기): 200 ok
+      workerd: poc[s1]: bus.subscribe 시작 · poc[s1]: bus.publish → 허브 소켓 0
+  A = s2 첫 요청 = listen (s2 bus 구독을 연다, 요청은 열린 채)
+      workerd: poc[s2]: bus.subscribe 시작 · poc[s2]: bus.subscribe 완료 (WebSocket accept)
+    s2 bus 구독 완료 = true
+    A ack = {"resourceSubscriptions":["docs://readme"]}
+  B = s2 listen (A 와 동시)
+    B ack = {"resourceSubscriptions":["docs://readme"]}
+  touch via s1 (다른 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    A updates = 1 · B updates = 1
+  touch via s2 (같은 isolate): 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s2]: bus.publish → 허브 소켓 1
+    A updates = 2 · B updates = 2
+  A 닫음
+  touch via s1: 200 ok
+      workerd: poc[s2]: bus 메시지 수신 · poc[s1]: bus.publish → 허브 소켓 1
+    B updates = 3
 
 [2025-04-01] R1 mext 없음: listen 요청마다 자기 컨텍스트에서 구독
   ws: A · B (r1, 동시) ← publish via r2 (허브 소켓 2): A = [ws-1] · B = [ws-1]

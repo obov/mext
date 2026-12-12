@@ -1,12 +1,14 @@
 // MYA-353 자원 갱신 구독 · MCP Events 전달 PoC (researches/workers/subs-events.md). 제품 코드 · 저장소 package.json 은 바꾸지 않는다.
 // 실행 (저장소 루트, npm install 뒤): node researches/workers/scripts/subs-events-poc.mjs
-//   ONLY=<시나리오 이름 일부 (M0 · M1 · M2 · M3 · R1 · E1)> · KEEP=1 = 임시 폴더 남김 · DEBUG=1 = workerd 출력 전체를 stderr 로
+//   ONLY=<시나리오 이름 일부 (M0 · M1 · M2 · M3 · M4 · M5 · M6 · R1 · E1)> · KEEP=1 = 임시 폴더 남김 · DEBUG=1 = workerd 출력 전체를 stderr 로
 // 1. packages/mext 를 임시 폴더에서 npm pack → 임시 프로젝트 (구독 자원 · touch 명령어 · events.mcp) 에 설치 → mext build
 //    MYA-352 fixture (tests/fixtures/workerd/state-object.ts · do-store.ts) 를 그대로 복사해 state.store 로 쓴다
 // 2. tests/support/workerd.ts 의 bundleWorker (wrangler 설정) 로 번들 → workerd 실행. 서비스 = isolate (s1 · s2 · r1 · r2 = 같은 코드, 다른 isolate)
 // 3. 시나리오
 //    M0     mext 그대로, bus 없음 (기준선)
 //    M1-M3  mext 그대로 + MextBus = DO 허브 WebSocket (do-bus.ts). s1 의 첫 요청만 다르다 (discover · listen · touch)
+//    M6     M2 와 같고 doBus 가 구독 연결을 2초 제한 · 최대 3회 재시도 (bus 쪽 우회 시험)
+//    M4-M5  M1 과 같은 구성. 허브를 깨운 뒤 s2 의 첫 요청 (touch · listen) 이 bus 구독을 열고, s2 의 listen A · B 에 다른 isolate · 같은 isolate 발행
 //    R1     mext 없음, 같은 허브: listen 요청마다 자기 구독 (ws · poll) 과 mext 허브 모양 (isolate 당 공유 구독, shared-*)
 //    E1     Events 전달 부품: mext 의 pinnedPost (node:http(s) + lookup) · fetch (redirect manual · 기본 네트워크 정책) · cloudflare:sockets 주소 연결 · DO alarm · events.mcp 기동
 // 출력 = 관찰 요약 (판정은 출력을 읽어서 한다. 시각 · 포트 · 임시 경로 · id 는 싣지 않는다). "workerd:" 줄 = 그 단계 동안 PoC 코드가 찍은 console.log
@@ -39,11 +41,11 @@ import { durableObjectStore, type StateNamespace } from "./do-store.ts"
 import { doBus } from "./do-bus.ts"
 import { docUpdated } from "./events/doc-updated.ts"
 
-// 바인딩 (cloudflare:workers 의 env): MEXT_STATE = MYA-352 DO store, MEXT_HUB = PoC bus 허브, BUS = "do-ws" | "none", EVENTS = "1"
+// 바인딩 (cloudflare:workers 의 env): MEXT_STATE = MYA-352 DO store, MEXT_HUB = PoC bus 허브, BUS = "do-ws" | "none", BUS_RETRY = "1", EVENTS = "1"
 const workers = await import("cloudflare:workers").catch(() => undefined)
 const env = (workers?.env ?? {}) as Record<string, any>
 const state: MextState | undefined = env.MEXT_STATE
-  ? { store: durableObjectStore(env.MEXT_STATE as StateNamespace), ...(env.BUS === "do-ws" ? { bus: doBus(env.MEXT_HUB, env.NAME) } : {}) }
+  ? { store: durableObjectStore(env.MEXT_STATE as StateNamespace), ...(env.BUS === "do-ws" ? { bus: doBus(env.MEXT_HUB, env.NAME, env.BUS_RETRY === "1") } : {}) }
   : undefined
 
 export default defineConfig({
@@ -57,9 +59,25 @@ export default defineConfig({
 `,
   // MextBus = DO 허브 (WebSocket Hibernation). subscribe = 이 isolate 에서 허브로 WebSocket 1개 (그 호출의 요청 컨텍스트에서 연다)
   "do-bus.ts": `import type { MextBus } from "@obov/mext"
-export function doBus(namespace: any, name = "?"): MextBus {
+// retry = bus 쪽 우회 시험 (mext 변경 없음): 구독 연결이 2초 안에 끝나지 않으면 새로 시도 (최대 3회)
+export function doBus(namespace: any, name = "?", retry = false): MextBus {
   const log = (m: string) => console.log("poc[" + name + "]: " + m)
   const stub = () => namespace.get(namespace.idFromName("bus"))
+  const open = (channel: string): Promise<any> =>
+    stub()
+      .fetch("http://hub/subscribe?channel=" + encodeURIComponent(channel), { headers: { Upgrade: "websocket" } })
+      .catch((error: Error) => {
+        log("bus.subscribe 실패 " + error.message)
+        throw error
+      })
+  const withRetry = async (attempt: () => Promise<any>): Promise<any> => {
+    for (let i = 1; ; i++) {
+      const result = await Promise.race([attempt(), new Promise((done) => setTimeout(() => done(undefined), 2000))])
+      if (result !== undefined) return result
+      log("bus.subscribe 2초 초과 (" + i + "회)")
+      if (i === 3) throw new Error("bus.subscribe timed out")
+    }
+  }
   return {
     async publish(channel, message) {
       const r = await stub().publish(channel, message)
@@ -67,12 +85,7 @@ export function doBus(namespace: any, name = "?"): MextBus {
     },
     async subscribe(channel, onMessage) {
       log("bus.subscribe 시작")
-      const response = await stub()
-        .fetch("http://hub/subscribe?channel=" + encodeURIComponent(channel), { headers: { Upgrade: "websocket" } })
-        .catch((error: Error) => {
-          log("bus.subscribe 실패 " + error.message)
-          throw error
-        })
+      const response = await (retry ? withRetry(() => open(channel)) : open(channel))
       const ws = response.webSocket
       if (!ws) throw new Error("hub did not upgrade: " + response.status)
       ws.accept()
@@ -448,13 +461,13 @@ const logLines = (w) =>
 const WAIT = 1200
 
 /** mext (변경 없음) · BUS = none | do-ws. s1 · s2 = 서로 다른 isolate. first = s1 의 첫 요청 (discover | listen) */
-async function mextScenario(work, dir, date, bus, first) {
+async function mextScenario(work, dir, date, bus, first, retry = false) {
   const module = join(work, `handler-${date}.mjs`)
   const stateModule = join(work, `state-${date}.mjs`)
   await bundleWorker(join(dir, ".mext/handler.js"), module, { compatibilityDate: date, projectRoot: dir })
   await bundleWorker(join(dir, "state-entry.ts"), stateModule, { compatibilityDate: date, projectRoot: dir })
   const dos = { MEXT_STATE: { className: "MextStateObject", serviceName: "state" }, MEXT_HUB: { className: "Hub", serviceName: "state" } }
-  const svc = (name) => ({ name, module, compatibilityDate: date, bindings: { MEXT_SECRET: "s".repeat(40), BUS: bus, NAME: name }, durableObjectBindings: dos })
+  const svc = (name) => ({ name, module, compatibilityDate: date, bindings: { MEXT_SECRET: "s".repeat(40), BUS: bus, BUS_RETRY: retry ? "1" : "0", NAME: name }, durableObjectBindings: dos })
   const w = await startWorkerd([svc("s1"), svc("s2"), { name: "state", module: stateModule, compatibilityDate: date, durableObjects: ["MextStateObject", "Hub", "Ticker"] }])
   const out = []
   let seen = 0
@@ -498,6 +511,67 @@ async function mextScenario(work, dir, date, bus, first) {
     await step("touch via s2", () => touch(s2))
     out.push(`  C updates = ${updates(c)}`)
     await c.close()
+    await sleep(300)
+    trace()
+    out.push(...logLines(w).map((l) => `log: ${l}`))
+  } finally {
+    await w.close()
+  }
+  return out
+}
+
+/**
+ * M4: bus 구독이 완료되는 isolate 에서 mext 허브를 직접 본다.
+ * s1 이 먼저 허브를 깨운 뒤 (touch), s2 의 첫 요청 (opener = touch | listen A) 이 bus 구독을 연다 → 완료 로그 확인 → s2 에 listen A · B → 다른 isolate (s1) · 같은 isolate (s2) 발행
+ */
+async function mextOpenedScenario(work, dir, date, opener) {
+  const module = join(work, `handler-${date}.mjs`)
+  const stateModule = join(work, `state-${date}.mjs`)
+  await bundleWorker(join(dir, ".mext/handler.js"), module, { compatibilityDate: date, projectRoot: dir })
+  await bundleWorker(join(dir, "state-entry.ts"), stateModule, { compatibilityDate: date, projectRoot: dir })
+  const dos = { MEXT_STATE: { className: "MextStateObject", serviceName: "state" }, MEXT_HUB: { className: "Hub", serviceName: "state" } }
+  const svc = (name) => ({ name, module, compatibilityDate: date, bindings: { MEXT_SECRET: "s".repeat(40), BUS: "do-ws", NAME: name }, durableObjectBindings: dos })
+  const w = await startWorkerd([svc("s1"), svc("s2"), { name: "state", module: stateModule, compatibilityDate: date, durableObjects: ["MextStateObject", "Hub", "Ticker"] }])
+  const out = []
+  let seen = 0
+  const trace = () => {
+    const lines = w.output().split("\n").filter((l) => l.startsWith("poc["))
+    const fresh = lines.slice(seen)
+    seen = lines.length
+    if (fresh.length > 0) out.push(`    workerd: ${fresh.join(" · ")}`)
+  }
+  const step = async (label, action) => {
+    const result = action ? await action() : undefined
+    await sleep(WAIT)
+    out.push(result === undefined ? label : `${label}: ${result}`)
+    trace()
+  }
+  try {
+    const { s1, s2 } = w.urls
+    await step("s1 첫 요청 = touch (허브 DO 깨우기)", () => touch(s1))
+    let a
+    if (opener === "touch") {
+      await step("s2 첫 요청 = touch (s2 bus 구독을 연다, 요청은 곧 끝남)", () => touch(s2))
+      out.push(`  s2 bus 구독 완료 = ${w.output().includes("poc[s2]: bus.subscribe 완료")}`)
+      a = listen(s2)
+      await step("A = s2 listen")
+    } else {
+      a = listen(s2)
+      await step("A = s2 첫 요청 = listen (s2 bus 구독을 연다, 요청은 열린 채)")
+      out.push(`  s2 bus 구독 완료 = ${w.output().includes("poc[s2]: bus.subscribe 완료")}`)
+    }
+    out.push(`  A ack = ${ackOf(a)}`)
+    const b = listen(s2)
+    await step("B = s2 listen (A 와 동시)")
+    out.push(`  B ack = ${ackOf(b)}`)
+    await step("touch via s1 (다른 isolate)", () => touch(s1))
+    out.push(`  A updates = ${updates(a)} · B updates = ${updates(b)}`)
+    await step("touch via s2 (같은 isolate)", () => touch(s2))
+    out.push(`  A updates = ${updates(a)} · B updates = ${updates(b)}`)
+    await step("A 닫음", () => a.close())
+    await step("touch via s1", () => touch(s1))
+    out.push(`  B updates = ${updates(b)}`)
+    await b.close()
     await sleep(300)
     trace()
     out.push(...logLines(w).map((l) => `log: ${l}`))
@@ -631,6 +705,9 @@ try {
     if (want("M1")) sections.push([`[${date}] M1 mext 그대로 + DO store + MextBus = DO 허브 (WebSocket), s1 첫 요청 = discover`, await mextScenario(work, dir, date, "do-ws", "discover")])
     if (want("M2")) sections.push([`[${date}] M2 M1 과 같고 s1 첫 요청 = listen`, await mextScenario(work, dir, date, "do-ws", "listen")])
     if (want("M3")) sections.push([`[${date}] M3 M1 과 같고 s1 첫 요청 = touch`, await mextScenario(work, dir, date, "do-ws", "touch")])
+    if (want("M6")) sections.push([`[${date}] M6 M2 와 같고 doBus 가 구독 연결을 2초 제한 · 재시도 (bus 쪽 우회, mext 그대로)`, await mextScenario(work, dir, date, "do-ws", "listen", true)])
+    if (want("M4")) sections.push([`[${date}] M4 mext 그대로 + DO 허브, 허브를 깨운 뒤 s2 의 첫 요청 = touch 가 bus 구독을 연다`, await mextOpenedScenario(work, dir, date, "touch")])
+    if (want("M5")) sections.push([`[${date}] M5 M4 와 같고 s2 의 첫 요청 = listen A (구독을 연 요청이 열린 채)`, await mextOpenedScenario(work, dir, date, "listen")])
     if (want("R1")) sections.push([`[${date}] R1 mext 없음: listen 요청마다 자기 컨텍스트에서 구독`, await rawScenario(work, dir, date)])
     if (want("E1")) sections.push([`[${date}] E1 Events 전달 부품`, await eventsScenario(work, dir, date, receiver)])
   }
