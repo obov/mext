@@ -1,6 +1,17 @@
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
-import { createClient } from "@obov/mext/client"
+import { z } from "zod"
+import {
+  createRegistry,
+  createResourceSet,
+  defineCommand,
+  defineResource,
+  memoryState,
+  startMcpHttpServer,
+  withResources,
+  type McpHttpServer,
+} from "@obov/mext"
+import { createClient, type ReconnectStatus, type ResourceUpdate } from "@obov/mext/client"
 
 // 구독 선택적 재연결 (specs/client.md §2.4 reconnect) — 옵션 검증 (요청 전 TypeError)
 
@@ -62,5 +73,71 @@ describe("subscribe reconnect 옵션 검증", () => {
       await assert.rejects(client.subscribe(["docs://readme"], { reconnect: reconnect as never }), (e: unknown) => !(e instanceof TypeError))
       assert.equal(requested, before + 1)
     }
+  })
+})
+
+// 통합: 실제 서버 재시작 · 강제 끊김 뒤 재구독
+
+const touch = defineCommand({
+  description: "Mark a resource as updated",
+  input: z.object({ uri: z.string() }),
+  readOnly: true,
+  async execute({ uri }, ctx) {
+    await ctx.resourceUpdated(uri)
+    return { ok: true }
+  },
+})
+const resources = createResourceSet([
+  { resource: defineResource({ uri: "docs://readme", description: "Readme", subscribe: true, read: () => "x" }) },
+])
+const registry = withResources(createRegistry({ commands: [{ id: "touch", command: touch }] }), resources)
+const auth = () => ({ id: "u", kind: "token" as const, scopes: [] })
+
+const start = (port: number): Promise<McpHttpServer> =>
+  startMcpHttpServer({ registry, auth, state: memoryState(), server: { port } })
+
+async function until(check: () => boolean, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timeout")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+describe("subscribe reconnect (서버 재시작)", () => {
+  test("서버가 내려갔다 올라오면 자동 재구독 → 새 서버의 알림을 받는다. 중간 끊김은 closed 가 아니라 onStatus", async () => {
+    let server = await start(0)
+    const port = new URL(server.url).port
+    const client = createClient({ url: server.url })
+    const updates: ResourceUpdate[] = []
+    const statuses: ReconnectStatus[] = []
+    const resubs: Array<{ resources: string[]; attempt: number }> = []
+    const sub = await client.subscribe(["docs://readme"], {
+      onUpdate: (u) => updates.push(u),
+      reconnect: { initialDelayMs: 20, maxDelayMs: 50, onStatus: (s) => statuses.push(s), onResubscribe: (i) => resubs.push(i) },
+    })
+    let ended = false
+    void sub.closed.then(() => (ended = true))
+    await server.close()
+    await until(() => statuses.some((s) => s.state === "reconnecting"))
+    server = await start(Number(port))
+    await until(() => resubs.length === 1)
+    assert.deepEqual(sub.resources, ["docs://readme"])
+    assert.ok((resubs[0]?.attempt ?? 0) >= 1)
+    assert.equal(statuses.at(-1)?.state, "connected")
+    await client.call("touch", { uri: "docs://readme" })
+    await until(() => updates.length === 1)
+    assert.equal(ended, false)
+    sub.close()
+    assert.deepEqual(await sub.closed, { reason: "client" })
+    await server.close()
+  })
+
+  test("reconnect 미지정 = 서버가 내려가면 closed server (기존 계약)", async () => {
+    const server = await start(0)
+    const client = createClient({ url: server.url })
+    const sub = await client.subscribe(["docs://readme"])
+    await server.close()
+    assert.equal((await sub.closed).reason, "server")
   })
 })

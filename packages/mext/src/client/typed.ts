@@ -3,7 +3,7 @@ import { MextError } from "../errors.ts"
 import { APPROVAL_META_KEY, COMMAND_META_KEY, MANIFEST_HASH_META_KEY, TOOLS_META_KEY } from "../mcp/constants.ts"
 import type { ToolExposure } from "../mcp/dispatch.ts"
 import type { Help } from "../mcp/help.ts"
-import { resolveReconnect } from "./reconnect.ts"
+import { resolveReconnect, runReconnect, type ReconnectStream } from "./reconnect.ts"
 import {
   createRemoteClient,
   isRecord,
@@ -43,6 +43,7 @@ import type {
   ServerInfo,
   SubscribeOptions,
   Subscription,
+  ReconnectTarget,
   SubscriptionEnd,
   TaskHandle,
   TaskStatus,
@@ -126,19 +127,23 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
   const baseFetch: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init))
   const headersOf = options.headers
   const tokenOf = options.token
-  const remote = createRemoteClient({
-    url: options.url,
-    clientInfo: options.clientInfo ?? { name: "mext-client", version: VERSION },
-    ...(options.extensions ? { extensions: options.extensions } : {}),
-    ...(tokenOf !== undefined ? { token: typeof tokenOf === "function" ? tokenOf : () => tokenOf } : {}),
-    fetch: (async (input, init) => {
-      const extra = typeof headersOf === "function" ? await headersOf() : headersOf
-      if (!extra) return baseFetch(input, init)
-      const headers = new Headers(init?.headers)
-      for (const [name, value] of Object.entries(extra)) headers.set(name, value)
-      return baseFetch(input, { ...init, headers })
-    }) as typeof fetch,
-  })
+  /** target = 재구독 시도 한 번의 url · headers 덮어쓰기 (client headers 위). 없으면 기본 연결 */
+  const makeRemote = (target?: ReconnectTarget): RemoteClient =>
+    createRemoteClient({
+      url: target?.url ?? options.url,
+      clientInfo: options.clientInfo ?? { name: "mext-client", version: VERSION },
+      ...(options.extensions ? { extensions: options.extensions } : {}),
+      ...(tokenOf !== undefined ? { token: typeof tokenOf === "function" ? tokenOf : () => tokenOf } : {}),
+      fetch: (async (input, init) => {
+        const extra = typeof headersOf === "function" ? await headersOf() : headersOf
+        if (!extra && !target?.headers) return baseFetch(input, init)
+        const headers = new Headers(init?.headers)
+        for (const [name, value] of Object.entries(extra ?? {})) headers.set(name, value)
+        for (const [name, value] of Object.entries(target?.headers ?? {})) headers.set(name, value)
+        return baseFetch(input, { ...init, headers })
+      }) as typeof fetch,
+    })
+  const remote = makeRemote()
 
   /* 런타임 검사 · 개발 모드 경고 (specs/http.md §11) */
   const dev = isDevelopment()
@@ -487,38 +492,75 @@ export function createClient<C extends CommandMap<C> = AnyCommands>(options: Cli
 
   /** subscriptions/listen (specs/client.md §2.4). 알림 중 notifications/resources/updated 만 onUpdate */
   const subscribe = async (uris: readonly string[], o: SubscribeOptions): Promise<Subscription> => {
-    resolveReconnect(o.reconnect) // 무효 값 = 요청 전 TypeError
+    const rc = resolveReconnect(o.reconnect) // 무효 값 = 요청 전 TypeError
     let open = true
     const onUpdate = o.onUpdate
-    const stream = await guarded("", o, () =>
-      remote.listen(
+    /** 스트림 1개를 열고 ack 를 기다린다. ack 전 실패 = reject */
+    const openStream = async (via: RemoteClient, signal: AbortSignal | undefined): Promise<ReconnectStream> => {
+      const stream = await via.listen(
         { resourceSubscriptions: [...uris] },
         {
-          ...sig(o),
+          ...(signal ? { signal } : {}),
           ...(o.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: o.idleTimeoutMs }),
           onNotification: (method, params) => {
             if (open && method === "notifications/resources/updated" && typeof params.uri === "string") onUpdate?.({ uri: params.uri })
           },
         },
-      ),
-    )
-    const acked = stream.acknowledged.resourceSubscriptions
-    const closed = stream.done.then((end): SubscriptionEnd => {
+      )
+      const acked = stream.acknowledged.resourceSubscriptions
+      return {
+        resources: Array.isArray(acked) ? acked.filter((u): u is string => typeof u === "string") : [],
+        get lastActivityAt() {
+          return stream.lastActivityAt
+        },
+        done: stream.done.then((end): SubscriptionEnd => (end.reason === "error" ? { reason: "error", error: toCallError(end.error) } : end)),
+        close: () => stream.close(),
+      }
+    }
+    const first = await guarded("", o, () => openStream(remote, o.signal))
+    if (!rc) {
+      const closed = first.done.then((end) => {
+        open = false
+        return end
+      })
+      return {
+        resources: first.resources,
+        get lastActivityAt() {
+          return first.lastActivityAt
+        },
+        closed,
+        close: () => {
+          open = false
+          first.close()
+        },
+      }
+    }
+    const session = runReconnect(first, {
+      rc,
+      open: (target, signal) => openStream(target ? makeRemote(target) : remote, signal),
+      toCallError,
+      targetError: (cause) =>
+        new CallError({ code: "REMOTE_ERROR", message: `reconnect target failed: ${errorText(cause)}`, reconnect: { phase: "target" } }, "", { cause }),
+    })
+    const stop = (): void => {
       open = false
-      if (end.reason !== "error") return end
-      const error = normalize(end.error, "", undefined)
-      return { reason: "error", error: error instanceof CallError ? error : new CallError({ code: "REMOTE_ERROR", message: errorText(error) }, "", { cause: error }) }
+      session.close()
+    }
+    o.signal?.addEventListener("abort", stop, { once: true })
+    const closed = session.closed.then((end) => {
+      open = false
+      o.signal?.removeEventListener("abort", stop)
+      return end
     })
     return {
-      resources: Array.isArray(acked) ? acked.filter((u): u is string => typeof u === "string") : [],
+      get resources() {
+        return session.resources
+      },
       get lastActivityAt() {
-        return stream.lastActivityAt
+        return session.lastActivityAt
       },
       closed,
-      close: () => {
-        open = false
-        stream.close()
-      },
+      close: stop,
     }
   }
 
@@ -661,6 +703,12 @@ function normalize(error: unknown, command: string, signal: AbortSignal | undefi
     )
   }
   return error
+}
+
+/** 어떤 오류든 CallError 로 (normalize 뒤에도 CallError 가 아니면 transport 없는 REMOTE_ERROR) */
+function toCallError(error: unknown): CallError {
+  const normalized = normalize(error, "", undefined)
+  return normalized instanceof CallError ? normalized : new CallError({ code: "REMOTE_ERROR", message: errorText(normalized) }, "", { cause: normalized })
 }
 
 function errorText(error: unknown): string {
