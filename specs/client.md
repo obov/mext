@@ -183,8 +183,9 @@ const sub = await client.subscribe(["docs://readme", "users://usr_1/profile"], {
   onUpdate: ({ uri }) => refetch(uri),       // notifications/resources/updated 마다
   signal,                                    // 선택. abort = close()
   idleTimeoutMs: 45_000,                     // 선택. 무수신 시간 제한 (아래 keepalive)
+  reconnect: true,                           // 선택. 자동 재연결 opt-in (아래 reconnect). 미지정 = 없음
 })
-sub.resources                                // 서버가 받아들인 URI (ack)
+sub.resources                                // 서버가 받아들인 URI (ack). reconnect 사용 시 최신 ack
 sub.close()                                  // 스트림 종료
 const end = await sub.closed                 // { reason: "client" } · { reason: "server" } · { reason: "error", error: CallError }
 ```
@@ -201,8 +202,10 @@ closed        스트림이 끝나면 resolve (reject 하지 않는다)
               client = close() · signal abort
               server = 서버의 완료 result · 스트림 정상 종료 (서버 종료 · 배포 · mext dev 재시작 · closeSubscriptions)
               error = ack 뒤 연결 오류 (error = CallError REMOTE_ERROR)
-재연결        자동 재연결 없음. server · error 이후 다시 받으려면 호출 코드가 subscribe 를 다시 부른다
+              reconnect 사용 시 = 아래 reconnect 의 closed
+재연결        reconnect 미지정 · false = 자동 재연결 없음. server · error 이후 다시 받으려면 호출 코드가 subscribe 를 다시 부른다
               끊긴 동안의 갱신은 다시 보내지 않는다 → 재구독 후 자원을 한 번 다시 읽는다
+              opt-in 자동 재연결 = 아래 reconnect (MCP 모드 전용. 기본 on 아님)
 keepalive     서버 15초 주석은 알림으로 전달하지 않고 버린다. 대신 수신 시각만 기록한다 (주석 · 알림 · 모든 수신 바이트)
               sub.lastActivityAt = 마지막 수신 시각 (Date.now() 와 같은 epoch ms, ack 시점부터). 호출 코드가 now - lastActivityAt 로 멈춘 스트림을 직접 판단한다
               idleTimeoutMs (선택) = 이 시간 동안 아무것도 오지 않으면 스트림을 닫는다. closed = { reason: "error", error } (CallError REMOTE_ERROR,
@@ -210,6 +213,71 @@ keepalive     서버 15초 주석은 알림으로 전달하지 않고 버린다.
               미지정 = client 쪽 무응답 시간 제한 없음 (기본 동작 그대로). keepalive 주기는 서버 값이라 client 에 박지 않는다 — 값은 호출 코드가 서버 주기보다 넉넉히 정한다
               프록시의 읽기 시간 제한이 더 짧으면 그 값에 끊긴다 (= server · error)
 listChanged   요청하지 않는다 (mext 서버는 ack 에서 항상 뺀다, mext.md §12.5)
+```
+
+#### reconnect — 선택적 자동 재연결
+
+호출 코드마다 반복되는 재구독 루프 (백오프 · 재구독 직후 재읽기 · 상태 표시) 를 줄이는 opt-in 범용 primitive. 주소 재해석 · 기기 이탈 같은 도입 프로젝트 고유 정책은 `target` · `shouldRetry` hook 으로만 둔다. HTTP 모드 subscribe 는 지금처럼 미지원.
+
+```ts
+reconnect?: boolean | ReconnectOptions       // true = 아래 기본값 전부. 미지정 · false = 재연결 없음 (위 계약 그대로)
+
+type ReconnectOptions = {
+  initialDelayMs?: number                    // 500
+  maxDelayMs?: number                        // 30_000
+  multiplier?: number                        // 2
+  jitter?: boolean                           // true
+  maxAttempts?: number                       // Infinity. 연속 재구독 시도 상한 (0 = 재시도 안 함)
+  shouldRetry?: (error: CallError) => boolean
+  target?: (info: { attempt: number }) =>
+    { url?: string; headers?: Record<string, string> } | Promise<{ url?: string; headers?: Record<string, string> }>
+  onResubscribe?: (info: { resources: string[]; attempt: number }) => void
+  onStatus?: (status: ReconnectStatus) => void
+}
+type ReconnectStatus =
+  | { state: "connected" }                                                       // 재구독 ack 마다
+  | { state: "reconnecting"; attempt: number; delayMs: number; cause: SubscriptionEnd }   // 끊김 · 시도 실패 뒤 대기 시작
+// SubscriptionEnd = closed 의 값 ({ reason: "server" } · { reason: "error", error }). 최종 종료는 status 가 아니라 closed 로만 알린다
+```
+
+```text
+백오프        delayMs = min(maxDelayMs, initialDelayMs × multiplier^(attempt-1)). jitter = 그 값의 50~100% (equal jitter)
+              attempt = 이번에 할 재구독 시도 번호. 끊김 직후 첫 시도 = 1, 시도 실패마다 +1, ack 성공 시 초기화
+              maxAttempts = 0 이상 정수 또는 Infinity (기본). 시도 n 직전 n > maxAttempts 면 재시도 없이 종료 (reconnecting 을 내지 않음), closed = 마지막 끊김. 0 = 재시도 안 함
+              알려진 한계: ack 직후 반복 종료는 attempt 가 매번 초기화돼 백오프가 커지지 않는다 (의도. 호출 코드가 onStatus · shouldRetry 로 제어)
+옵션 검증      subscribe 호출 시 요청 전. 무효 = TypeError (clamp 안 함)
+              initialDelayMs = 양의 유한수, ≤ 2^31-1
+              maxDelayMs = 양의 유한수, ≤ 2^31-1, ≥ initialDelayMs
+              multiplier = 유한수, ≥ 1
+              maxAttempts = 0 이상 정수 또는 Infinity
+              jitter = boolean
+              shouldRetry · target · onResubscribe · onStatus = 함수
+첫 subscribe  ack 전 실패 = 지금처럼 reject (재시도 없음). 호출 코드가 오류를 직접 받는다. reconnect 는 첫 ack 뒤부터 동작
+재구독 요청    항상 처음 요청한 URI 목록 전체 (ack 로 축소하지 않음). 서버가 이전에 뺀 URI 도 다시 시도한다
+              sub.resources = 최신 ack (재구독마다 갱신되는 getter)
+빈 ack        ack 가 [] (첫 ack 포함) = 더 받을 자원 없음 → 재시도 없이 closed = { reason: "server" }. 첫 ack [] 는 지금처럼 subscribe resolve (resources = []) 뒤 closed server
+closed        reconnect 사용 시 closed = 최종 종료만 (resolve 한 번). 중간 끊김은 onStatus reconnecting 으로만 알린다. 새 reason 없음 (3가지 그대로)
+              client = close() · abort (백오프 대기 중 · 재구독 시도 중 포함. 대기 타이머 해제, 진행 중 요청 취소)
+              close · abort 이후 onUpdate · onStatus · onResubscribe 모두 부르지 않는다. target 대기 중 · 재구독 요청 중 close = 즉시 closed client,
+              늦게 온 target 결과 · ack 는 버리고 그 스트림은 닫는다
+              server · error = 재시도 대상이 아니거나 maxAttempts 소진 시 마지막 끊김의 reason · error
+재시도 대상    첫 ack 뒤 끊김 · 재구독 시도의 ack 전 실패에 같은 판정
+              기본 = server 종료 · REMOTE_ERROR 중 details.transport 가 있는 것 (connect · stream · http 중 status 408 · 429 · 5xx)
+              재시도 안 함 = UNAUTHENTICATED (401) · details.rpc 가 있는 JSON-RPC 오류 · transport 없는 REMOTE_ERROR · 그 밖의 code
+              shouldRetry 를 주면 기본 판정 대신 그 결과 (server 종료는 CallError 가 없어 항상 재시도). 401 도 token 함수 갱신 뒤 재시도하려면 여기서 opt-in
+              shouldRetry 예외 = false 취급 (재시도 안 함, closed = 그 끊김)
+url · headers createClient 의 token · headers 함수는 지금처럼 요청 (시도) 마다 다시 불린다
+              target 이 있으면 각 재구독 시도 직전에 불러 url · headers (client headers 위에 덮어씀) 를 그 시도에만 쓴다. 첫 subscribe 에는 부르지 않는다
+              target 예외 = 재시도 중단, closed = { reason: "error", error }. error = CallError REMOTE_ERROR, details = { reconnect: { phase: "target" } }, cause = 던진 값
+              (details.transport · details.rpc 없음으로 전송 오류와 구분. shouldRetry 에는 넘기지 않는다)
+순서          재구독 ack = sub.resources 갱신 → onStatus connected → onResubscribe. reconnecting = 대기 타이머 시작과 함께 (target 호출 전)
+onResubscribe 재구독 ack 마다 1회 ({ resources = 최신 ack, attempt = 성공한 시도 번호 (1 이상) }). 의미 = "이 자원들은 갱신을 놓쳤을 수 있다, 한 번 다시 읽어라"
+              onUpdate 를 합성 호출하지 않는다. 첫 subscribe 의 ack 에는 부르지 않는다. 끊긴 동안의 갱신 재전송은 없다 (E2 범위 밖)
+              콜백 예외는 스트림 · 재연결에 영향 없음 (onUpdate · onStatus 도 같다)
+status        reconnecting.attempt = 곧 할 시도 번호 (위 백오프의 attempt)
+idleTimeoutMs idle 초과 = 지금처럼 closed error (REMOTE_ERROR transport stream) → reconnect 사용 시 기본 재시도 대상
+              타이머는 스트림마다 새로 시작. 재구독 시도의 ack 전 초과 = 그 시도 실패
+              sub.lastActivityAt = 모든 스트림을 통틀어 마지막 수신 시각. 재연결 대기 중에는 갱신 없음
 ```
 
 ## 3. 타입
