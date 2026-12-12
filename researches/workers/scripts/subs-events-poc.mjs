@@ -460,7 +460,7 @@ const logLines = (w) =>
 
 const WAIT = 1200
 
-/** mext (변경 없음) · BUS = none | do-ws. s1 · s2 = 서로 다른 isolate. first = s1 의 첫 요청 (discover | listen) */
+/** mext (변경 없음) · BUS = none | do-ws. s1 · s2 = 서로 다른 isolate. first = s1 의 첫 요청 (discover | listen | touch) */
 async function mextScenario(work, dir, date, bus, first, retry = false) {
   const module = join(work, `handler-${date}.mjs`)
   const stateModule = join(work, `state-${date}.mjs`)

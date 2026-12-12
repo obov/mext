@@ -10,7 +10,7 @@
 | 항목 | 판정 |
 | -- | -- |
 | 자원 갱신 구독, 지금 mext | 다른 isolate 로 전달되지 않는다. bus 가 없으면 같은 isolate 의 listen 에만 전달된다 (M0) |
-| MextBus 를 DO 로 주입 (mext 코드 그대로) | **조건부 동작, 지원으로 보기 어렵다.** isolate 의 bus 구독이 완료되면 다른 isolate 발행이 그 isolate 의 동시 listen A · B 모두에 전달된다. 한쪽을 닫은 뒤에도 계속된다 (M4 · M5, mext 직접 관찰). 하지만 PoC 의 한 isolate (s1) 에서는 모든 실행에서 bus 구독이 완료되지 않았다. 원인은 미확인이다. 그 isolate 의 listen 은 모두 0건이었다 (M1 ~ M3). bus 쪽에서 2초 제한 · 재시도를 걸어도 타이머조차 실행되지 않았다 (M6). mext 는 HTTP 에서 다시 구독하는 경로가 없어, 그 isolate 는 수명 내내 전달하지 못한다 (§2). 구독 WebSocket 이 그것을 연 요청이 끝난 뒤에도 이벤트를 받는 것 (M4) 은 로컬 workerd 관찰이다. 실제 Workers 에서의 보장은 문서에서 찾지 못했다 (검증 전) |
+| MextBus 를 DO 로 주입 (mext 코드 그대로) | **조건부 동작, 지원으로 보기 어렵다.** isolate 의 bus 구독이 완료되면 다른 isolate 발행이 그 isolate 의 동시 listen A · B 모두에 전달된다. 한쪽을 닫은 뒤에도 계속된다 (M4 · M5, mext 직접 관찰). 하지만 PoC 의 한 isolate (s1) 에서는 모든 실행에서 bus 구독이 완료되지 않았다. 원인은 미확인이다. 그 isolate 의 listen 은 모두 0건이었다 (M1 ~ M3). bus 쪽에서 2초 제한 · 재시도를 걸어도 재시도 로그 (`2초 초과`) 가 한 번도 찍히지 않았다 (M6. 타이머 미실행인지 출력 미수집인지는 구분하지 않음). mext 는 HTTP 에서 다시 구독하는 경로가 없어, 그 isolate 는 수명 내내 전달하지 못한다 (§2). 구독 WebSocket 이 그것을 연 요청이 끝난 뒤에도 이벤트를 받는 것 (M4) 은 로컬 workerd 관찰이다. 실제 Workers 에서의 보장은 문서에서 찾지 못했다 (검증 전) |
 | 동작하는 구조 | listen 요청마다 **자기 요청 컨텍스트에서** 구독하고, 받은 갱신을 자기 스트림에만 쓴다. DO 허브 WebSocket (R1 ws) 과 폴링 (R1 poll) 둘 다 동작했다: 동시 listen 2개, 다른 isolate 에서 발행, 한쪽을 닫은 뒤에도 계속 전달. 구독이 각 listen 요청 안에서 열리고 닫히므로 요청 간 수명에 기대지 않는다. 이 시험은 mext 없는 재현이다 (mext 에 적용한 시험은 후속 1) |
 | 구독 권장 방식 | DO 허브 (WebSocket Hibernation) + listen 요청별 구독. mext 의 허브를 "listen 마다 bus.subscribe" 로 바꾼다. 런타임 분기는 없다. `MextBus` 타입은 그대로다. 지금 구현은 state 당 subscribe 1회로 동작하는데, 이것은 spec 에 적힌 계약이 아니다. 후속 1 이 "listen 당 1회 · 수명 = 그 listen" 을 처음 명시한다 (§3.4 · §7) |
 | Events callback 전달, 지금 mext | 불가. `pinnedPost` (`events/callback.ts:121-152`) 는 두 date 모두 예외다. 2026-12-09 = `The options.lookup option is not implemented`, 2025-04-01 = `[unenv] http.request is not implemented yet!`. 주소를 IP 로 줘도 같다 (lookup 을 항상 넘김) (E1) |
@@ -47,7 +47,7 @@
 | M1 | mext 그대로 + MextBus = DO 허브 WebSocket. s1 첫 요청 = discover | s1: `bus.subscribe 시작` 만 찍히고 완료 · 실패가 없다. s1 발행 시점 허브 소켓 0. s1 의 A · B · C 모두 0건 |
 | M2 | M1, s1 첫 요청 = listen | M1 과 같다 (구독을 연 listen 이 열려 있어도 완료되지 않음) |
 | M3 | M1, s1 첫 요청 = touch | M1 과 같다 |
-| M6 | M2 + doBus 가 구독 연결에 2초 제한 · 최대 3회 재시도 | M2 와 같다. `2초 초과` 로그도 없다 (그 컨텍스트에서 타이머도 실행되지 않음) |
+| M6 | M2 + doBus 가 구독 연결에 2초 제한 · 최대 3회 재시도 | M2 와 같다. 재시도 로그 (`2초 초과`) 가 한 번도 찍히지 않았다 (타이머 미실행인지 출력 미수집인지는 구분하지 않음) |
 | (M1 ~ M3 · M6 의 s2) | s2 첫 요청 = touch | 구독 완료. 이후 발행마다 `bus 메시지 수신`. s2 에는 listen 이 없어 전달 대상이 없다 |
 | M4 | M1 구성. s1 touch 로 허브를 먼저 깨운 뒤 s2 첫 요청 = touch (구독을 연 요청은 곧 끝남) → s2 에 listen A · B | s2 구독 완료. s1 발행 → A 1 · B 1. s2 발행 → A 2 · B 2. A 를 닫은 뒤 s1 발행 → B 3. hung 로그 없음 |
 | M5 | M4 와 같고 s2 첫 요청 = listen A (구독을 연 요청이 열린 채) | M4 와 같다 (A · B 모두 수신, B 3건) |
