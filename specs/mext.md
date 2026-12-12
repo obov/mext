@@ -1208,7 +1208,7 @@ memoryState      isolate 별 저장 → 다른 isolate 에서 URL 승인의 대�
                  긴 작업 = 앱이 외부 job (Queues · Workflows 등) 에 맡긴다 (§12.6 재시작 규칙과 같다)
 자원 갱신 구독   bus 없음 = 같은 isolate 의 listen 만. 다른 isolate 미전달. 조사 (researches/workers/subs-events.md, 로컬 workerd PoC):
                  bus 를 DO 허브로 주입 (mext 그대로) = 조건부. bus 구독이 완료된 isolate 에서는 다른 isolate 발행이 동시 listen 모두에
-                 전달된다 (mext 직접 관찰). 한 isolate (s1) 에서는 원인 미확인으로 구독이 완료되지 않았고, HTTP 에 재구독 경로가 없어
+                 전달된다 (mext 직접 관찰). PoC 의 한 isolate 에서는 원인 미확인으로 구독이 완료되지 않았고, HTTP 에 재구독 경로가 없어
                  그 isolate 의 listen 은 전부 0건이다. 구독을 연 요청이 끝난 뒤의 WebSocket 수신 = 로컬 관찰 (실제 Workers 보장 = 검증 전).
                  listen 요청마다 자기 컨텍스트에서 구독 (DO 허브 WebSocket Hibernation · seq 커서 폴링) 은 mext 없는 재현에서 동작한다
                  → 권장 = 허브의 listen 별 구독 (MextBus 타입 불변. subscribe 호출 수 · 수명은 지금 계약에 없음 → 함께 명시)
