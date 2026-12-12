@@ -1211,8 +1211,9 @@ MCP Events       callback 전달이 node:https 의 lookup 고정 연결을 쓴�
 OTel span        mext 의 @opentelemetry/api 연결 = 변수 specifier 동적 import (선택 peer, 번들러 미포함) → 번들에 없어 import 실패
                  = mext.command span 없음 (no-op, 오류 로그 없음). instrumentation.ts register() 는 실행된다 (모듈 표).
                  조사 (researches/workers/otel.md, workerd PoC): 표에 정적 specifier 항목 (해석될 때만) 으로 api 를 넘기면 span 동작.
-                 리터럴 specifier · 무조건 항목 = 미설치 프로젝트 번들 실패. 내보내기 = 요청 끝 ctx.waitUntil(provider.forceFlush())
-                 필수 (없으면 Simple · Batch 모두 0건). 앱 span 부모 연결 = AsyncLocalStorageContextManager. Workers 내장 tracing
+                 리터럴 specifier · 무조건 항목 = api 미설치 프로젝트 (MCP SDK 2.4.x 고정, MYA-365) 번들 실패. 내보내기 = 요청 끝 ctx.waitUntil(provider.forceFlush())
+                 필수 (없으면 Simple · Batch 모두 0건). handler.js 에 flush 자리가 없어 도입 프로젝트가 Worker main 래퍼에서
+                 같은 .mext/instrumentation.js 를 import 해 부른다 (원본 instrumentation.ts = 다른 모듈 인스턴스). 앱 span 부모 연결 = AsyncLocalStorageContextManager. Workers 내장 tracing
                  (observability.traces) = 플랫폼 자동 span 만 (mext span 아님, traceparent 전파 없음, 로컬 workerd no-op)
 대상 아님        stdio · mext start · dev · inspect · server.js (Node 전용)
 ```
