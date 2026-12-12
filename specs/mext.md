@@ -1191,10 +1191,11 @@ Feedback         feedback 명령어 · ref 영수증                            
 URL 승인         isolate A 의 대기 요청 → isolate B 승인 페이지 grant → 재시도 실행. grant 는 1회만 소비   지원, 원자적 take 를 가진 외부 store 필수
                  (같은 grant 를 노린 동시 재시도 = 하나만 실행, 나머지 = 다시 승인 요청)
 Tasks            짧은 task (waitUntil 안에서 끝남): isolate A 에서 생성 → isolate B 의 tasks/get · 결과       지원, 외부 store 필수
-                 미구현: Durable Objects store 로 isolate 간 URL 승인 · Tasks 검증 (MYA-352)
 외부 store       state.store = 도입 프로젝트의 MextStore (§12.1). Workers 예 = Durable Objects (RPC 메서드 get · set · delete · take,
                  DO 안 저장 = 단일 스레드라 take 가 원자적). 바인딩 = mext.config.ts 에서 import("cloudflare:workers") 의 env
                  (mext 코드 분기 없음. Node 등 다른 런타임 = import 실패 → store 없음). 시험 = tests/fixtures/workerd/do-store.ts
+                 (DO 클래스 = state-object.ts, 별도 서비스 + cross-script 바인딩. main 모듈에서 export 해도 같다)
+                 mext build = "cloudflare:workers" 에 UNDECLARED_DEPENDENCY 경고 1줄 (외부로 남아 wrangler 가 처리, 동작 무관)
 검증 전 (공식 지원 아님, 동작할 수 있음)
                  progress SSE · listen ack · OpenAPI 문서 · approval ask/client (MRTR 과 같은 requestState 경로)
 

@@ -241,6 +241,38 @@ async function observeUi(url: string): Promise<{ resources: unknown; read: unkno
   return { resources, read, view: sent.structuredContent }
 }
 
+/* ---------------------------------------------------------------- 외부 store (Durable Objects): URL 승인 · Tasks (§10.1) */
+
+/** tests/fixtures/workerd/state-object.ts 의 DO 클래스 */
+const STATE_CLASS = "MextStateObject"
+/** URL 모드 elicitation 을 선언한 클라이언트 */
+const ELICIT_URL = { "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {}, url: {} } } }
+/** tasks 확장을 선언한 클라이언트 */
+const TASKS_CLIENT = { "io.modelcontextprotocol/clientCapabilities": { elicitation: {}, extensions: { "io.modelcontextprotocol/tasks": {} } } }
+
+/** 승인 페이지 (routes/approve/[id].ts). body 없음 = GET */
+async function approvePage(url: string, id: string, method: "GET" | "POST"): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${url}/approve/${id}`, { method, headers: { Authorization: `Bearer ${TOKEN}` } })
+  return { status: res.status, body: await res.json() }
+}
+
+/** ops.deploy 1 라운드 → url 입력 요청의 승인 id · 재시도 옵션 */
+async function requestApproval(url: string, target: string): Promise<{ id: string; pageUrl: string; retry: CallOptions }> {
+  const first = await call(url, "ops.deploy", { target }, { meta: ELICIT_URL })
+  assert.equal(first.resultType, "input_required", JSON.stringify(first))
+  const request = first.inputRequests["ask-0"]
+  assert.equal(request.params.mode, "url", JSON.stringify(request))
+  const pageUrl = String(request.params.url)
+  const id = pageUrl.slice(pageUrl.lastIndexOf("/") + 1)
+  const retry: CallOptions = { meta: ELICIT_URL, inputResponses: { "ask-0": { action: "accept" } }, ...(first.requestState ? { requestState: first.requestState } : {}) }
+  return { id, pageUrl, retry }
+}
+
+/** tasks/get (Mcp-Name = taskId) */
+function getTask(url: string, taskId: string): Promise<any> {
+  return rpc(url, "tasks/get", { taskId }, { headers: { "Mcp-Name": taskId } }).then(result)
+}
+
 /* ---------------------------------------------------------------- 시험 */
 
 /** workerd stderr 에 이 문구가 있으면 실패 (전역 범위 금지 동작 · 처리 안 된 예외 · 요청 간 I/O 로 멈춘 코드) */
@@ -254,7 +286,11 @@ function suite(date: () => string, label: string): void {
       await setup()
       const module = join(work, `worker-${date()}.mjs`)
       await timed(`bundle ${date()}`, () => bundleWorker(join(project, ".mext/handler.js"), module, { compatibilityDate: date(), projectRoot: project }))
+      // Durable Object 서비스 (MextStateObject, 메모리 저장) = s1 · s2 의 외부 store
+      const stateModule = join(work, `state-${date()}.mjs`)
+      await bundleWorker(join(project, "state-object.ts"), stateModule, { compatibilityDate: date(), projectRoot: project })
       const service = (name: string, bindings: Record<string, string>) => ({ name, module, compatibilityDate: date(), bindings })
+      const stored = (name: string) => ({ ...service(name, { MEXT_SECRET: SECRET }), durableObjectBindings: { MEXT_STATE: { className: STATE_CLASS, serviceName: "state" } } })
       workerd = await timed(`workerd start ${date()}`, () =>
         startWorkerd([
           // a · b = 같은 MEXT_SECRET, 서로 다른 isolate. pub = PUBLIC_URL. n1 · n2 = secret 없음
@@ -263,6 +299,10 @@ function suite(date: () => string, label: string): void {
           service("pub", { MEXT_SECRET: SECRET, PUBLIC_URL: PUBLIC }),
           service("n1", {}),
           service("n2", {}),
+          // s1 · s2 = 같은 MEXT_SECRET + 같은 DO store (MEXT_STATE), 서로 다른 isolate. state = DO 클래스만 담은 서비스
+          stored("s1"),
+          stored("s2"),
+          { name: "state", module: stateModule, compatibilityDate: date(), durableObjects: [STATE_CLASS] },
         ]),
       )
       urls = workerd.urls
@@ -387,6 +427,68 @@ function suite(date: () => string, label: string): void {
       const html = readFileSync(join(project, ".mext/ui/board/show.html"), "utf8")
       assert.deepEqual((node.read as { contents: { uri: string; text: string }[] }).contents.map((c) => [c.uri, c.text]), [[BOARD_URI, html]])
       assert.equal((node.view as { id: string }).id, `view:${JSON.stringify({ frames: BOARD_FRAMES, stale: false })}`)
+    })
+
+    test("URL 승인 (DO store): isolate A 대기 요청 → isolate B 승인 페이지 grant → 재시도 실행, 재전송 = 실행 없음", async () => {
+      const { id, pageUrl, retry } = await requestApproval(urls.s1!, "prod")
+      // 승인 URL = approval.url.page (요청 origin 의 /approve/<id>)
+      assert.equal(pageUrl, `${urls.s1}/approve/${id}`)
+      // 다른 isolate 의 승인 페이지가 대기 요청을 읽는다
+      const pending = await approvePage(urls.s2!, id, "GET")
+      assert.equal(pending.status, 200, JSON.stringify(pending.body))
+      assert.equal(pending.body.command, "ops.deploy")
+      assert.deepEqual(pending.body.input, { target: "prod" })
+      // 승인 전 재시도 = 다시 url 입력 요청
+      const early = await call(urls.s2!, "ops.deploy", { target: "prod" }, retry)
+      assert.equal(early.resultType, "input_required", JSON.stringify(early))
+      assert.deepEqual((await approvePage(urls.s2!, id, "POST")).body, { ok: true })
+      // grant (isolate B 가 저장) → isolate A 의 재시도가 소비해 실행
+      assert.deepEqual((await call(urls.s1!, "ops.deploy", { target: "prod" }, retry)).structuredContent, { deployed: "prod", by: "workerd-bot" })
+      const replay = await call(urls.s2!, "ops.deploy", { target: "prod" }, retry)
+      assert.equal(replay.resultType, "input_required", JSON.stringify(replay))
+      // 처리된 요청 = 승인 페이지에서 없음
+      assert.equal((await approvePage(urls.s1!, id, "GET")).status, 404)
+    })
+
+    test("URL 승인 (DO store): 같은 grant 를 노린 동시 재시도 (isolate 두 개) = 하나만 실행", async () => {
+      for (const target of ["stage", "canary"]) {
+        const { id, retry } = await requestApproval(urls.s2!, target)
+        assert.deepEqual((await approvePage(urls.s1!, id, "POST")).body, { ok: true })
+        const results = await Promise.all([urls.s1!, urls.s2!, urls.s1!, urls.s2!].map((url) => call(url, "ops.deploy", { target }, retry)))
+        const ran = results.filter((r) => r.structuredContent?.deployed === target)
+        assert.equal(ran.length, 1, JSON.stringify(results))
+        assert.ok(results.filter((r) => r !== ran[0]).every((r) => r.resultType === "input_required"), JSON.stringify(results))
+      }
+    })
+
+    test("store 없는 서비스 = 지금 동작: 승인 = ask (confirm), 승인 페이지 404, tasks 확장 미선언", async () => {
+      const asked = await call(urls.a!, "ops.deploy", { target: "prod" }, { meta: ELICIT_URL })
+      assert.equal(asked.resultType, "input_required", JSON.stringify(asked))
+      assert.notEqual(asked.inputRequests["ask-0"].params.mode, "url", JSON.stringify(asked))
+      assert.equal((await approvePage(urls.a!, "x", "POST")).status, 404)
+      assert.equal((await result(await rpc(urls.a!, "server/discover"))).capabilities.extensions?.["io.modelcontextprotocol/tasks"], undefined)
+      assert.deepEqual((await result(await rpc(urls.s1!, "server/discover"))).capabilities.extensions?.["io.modelcontextprotocol/tasks"], {})
+    })
+
+    test("Tasks (DO store): isolate A 에서 생성 (waitUntil) → isolate B 의 tasks/get completed · 결과 = 동기 결과", async () => {
+      const created = await call(urls.s1!, "ops.build", { name: "app" }, { meta: TASKS_CLIENT })
+      assert.equal(created.resultType, "task", JSON.stringify(created))
+      assert.equal(created.status, "working")
+      const deadline = Date.now() + 10_000
+      let task = await getTask(urls.s2!, created.taskId)
+      while (task.status === "working" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        task = await getTask(urls.s2!, created.taskId)
+      }
+      assert.equal(task.status, "completed", JSON.stringify(task))
+      assert.deepEqual(task.result.structuredContent, { built: "app", task: true })
+      // 같은 명령어의 동기 결과 (tasks 미선언 클라이언트) = task 결과 (ctx.task 만 다르다)
+      const sync = await call(urls.s2!, "ops.build", { name: "app" })
+      assert.equal(sync.resultType, "complete")
+      assert.deepEqual(sync.structuredContent, { built: "app", task: false })
+      // 다른 isolate 에서도 다른 주체 · 없는 id = 없는 task
+      const unknown = await readRpc(await rpc(urls.s2!, "tasks/get", { taskId: "AAAAAAAAAAAAAAAAAAAAAA" }, { headers: { "Mcp-Name": "AAAAAAAAAAAAAAAAAAAAAA" } }))
+      assert.equal(unknown.error?.code, -32602, JSON.stringify(unknown))
     })
 
     test("workerd stderr: Disallowed · Uncaught · hung 없음", () => {
