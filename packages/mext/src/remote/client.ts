@@ -71,6 +71,14 @@ export interface RequestOptions {
   progressToken?: string | number
 }
 
+/** setTimeout 상한. 넘으면 타이머가 1ms 로 바뀌어 즉시 idle 이 된다 */
+const MAX_IDLE_TIMEOUT_MS = 2 ** 31 - 1
+
+export interface ListenOptions extends RequestOptions {
+  /** 이 시간 (ms) 동안 아무것도 수신하지 않으면 스트림을 닫는다 (RemoteTransportError stream). 양수, 최대 2^31-1. 초과 · 무효 = TypeError. 미지정 = 제한 없음 */
+  idleTimeoutMs?: number
+}
+
 export interface CallToolOptions extends RequestOptions {
   /** input_required 응답 처리 → 이번 라운드의 inputResponses. 없으면 RemoteInputRequiredError */
   onInputRequired?: (request: InputRequired, round: number) => Promise<InputResponses>
@@ -158,6 +166,8 @@ export type ListenEnd = { reason: "client" } | { reason: "server" } | { reason: 
 export interface RemoteListen {
   /** ack (notifications/subscriptions/acknowledged) 의 notifications. ack 없이 완료 = {} */
   readonly acknowledged: Record<string, unknown>
+  /** 마지막 수신 시각 (epoch ms). 주석 (keepalive) 포함 모든 수신 */
+  readonly lastActivityAt: number
   /** 스트림 종료 (reject 하지 않는다) */
   readonly done: Promise<ListenEnd>
   close(): void
@@ -170,7 +180,7 @@ export interface RemoteClient {
    * subscriptions/listen. ack 까지 기다린 뒤 스트림을 계속 읽는다 (알림 = onNotification).
    * ack 전 실패 = reject (401 · JSON-RPC 오류 · 연결 실패 · ack 전 abort = signal.reason)
    */
-  listen(notifications: Record<string, unknown>, options?: RequestOptions): Promise<RemoteListen>
+  listen(notifications: Record<string, unknown>, options?: ListenOptions): Promise<RemoteListen>
   listTools(options?: RequestOptions): Promise<RemoteTool[]>
   listToolsResult(options?: RequestOptions): Promise<ToolsListResult>
   /** resources/read (Mcp-Name = uri) */
@@ -264,20 +274,41 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
     return payload
   }
 
-  const listen = async (notifications: Record<string, unknown>, opts: RequestOptions = {}): Promise<RemoteListen> => {
-    const { signal } = opts
+  const listen = async (notifications: Record<string, unknown>, opts: ListenOptions = {}): Promise<RemoteListen> => {
+    const { signal, idleTimeoutMs } = opts
+    if (idleTimeoutMs !== undefined && !(Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0 && idleTimeoutMs <= MAX_IDLE_TIMEOUT_MS)) {
+      throw new TypeError(`idleTimeoutMs must be a positive number up to ${MAX_IDLE_TIMEOUT_MS} (2^31-1 ms).`)
+    }
     signal?.throwIfAborted()
     const { res, id } = await send("subscriptions/listen", { notifications }, opts, {})
     if (!isEventStream(res)) {
       // JSON 응답 = 오류 (handleMessage 가 던진다) 또는 ack 없는 완료
       handleMessage(await jsonMessage(res), id, res.status)
-      return { acknowledged: {}, done: Promise.resolve({ reason: "server" }), close() {} }
+      return { acknowledged: {}, lastActivityAt: Date.now(), done: Promise.resolve({ reason: "server" }), close() {} }
     }
-    const stream = sseStream(res)
+    // 수신 시각 · idle 제한. idle 초과 = 스트림을 취소하고 idleError 로 끝낸다
+    let lastActivityAt = Date.now()
+    let idleError: RemoteTransportError | undefined
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    const disarm = (): void => clearTimeout(idleTimer)
+    const arm = (): void => {
+      if (idleTimeoutMs === undefined) return
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        idleError = new RemoteTransportError(`Event stream idle for ${idleTimeoutMs} ms.`, { kind: "stream", status: res.status })
+        void stream.cancel()
+      }, idleTimeoutMs)
+    }
+    const stream = sseStream(res, () => {
+      lastActivityAt = Date.now()
+      arm()
+    })
+    arm()
     let closed = false
     const close = (): void => {
       if (closed) return
       closed = true
+      disarm()
       void stream.cancel()
     }
     signal?.addEventListener("abort", close, { once: true })
@@ -294,6 +325,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
     try {
       while (acknowledged === undefined) {
         const message = await stream.next()
+        if (message === undefined && idleError) throw idleError
         if (message === undefined) throw new RemoteTransportError("Event stream ended before subscriptions/listen was acknowledged.", { kind: "stream", status: res.status })
         if (message.method === "notifications/subscriptions/acknowledged") {
           const params = isRecord(message.params) ? message.params : {}
@@ -302,12 +334,14 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
         else if (message.id === id) {
           handleMessage(message, id, res.status)
           signal?.removeEventListener("abort", close)
+          disarm()
           await stream.cancel()
-          return { acknowledged: {}, done: Promise.resolve({ reason: "server" }), close() {} }
+          return { acknowledged: {}, lastActivityAt, done: Promise.resolve({ reason: "server" }), close() {} }
         }
       }
     } catch (error) {
       signal?.removeEventListener("abort", close)
+      disarm()
       await stream.cancel()
       if (signal?.aborted) throw signal.reason
       throw error
@@ -323,7 +357,7 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
             return closed ? { reason: "client" } : { reason: "error", error }
           }
           if (closed) return { reason: "client" }
-          if (message === undefined) return { reason: "server" }
+          if (message === undefined) return idleError ? { reason: "error", error: idleError } : { reason: "server" }
           if (isNotification(message)) notify(message)
           else if (message.id === id) {
             try {
@@ -336,10 +370,18 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
         }
       } finally {
         signal?.removeEventListener("abort", close)
+        disarm()
         await stream.cancel()
       }
     })()
-    return { acknowledged, done, close }
+    return {
+      acknowledged,
+      get lastActivityAt() {
+        return lastActivityAt
+      },
+      done,
+      close,
+    }
   }
 
   const handleMessage = (message: unknown, id: number, status: number): Record<string, unknown> => {
@@ -483,7 +525,8 @@ interface SseStream {
   cancel(): Promise<void>
 }
 
-function sseStream(res: Response): SseStream {
+/** onActivity = 바이트를 받을 때마다 (주석 · keepalive 포함) */
+function sseStream(res: Response, onActivity?: () => void): SseStream {
   if (!res.body) throw new RemoteTransportError("Empty event stream.", { kind: "stream", status: res.status })
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ""
@@ -534,6 +577,7 @@ function sseStream(res: Response): SseStream {
           throw new RemoteTransportError(`Event stream interrupted: ${errorMessage(error)}`, { cause: error, kind: "stream", status: res.status })
         }
         const { done, value } = chunk
+        if (!done) onActivity?.()
         if (done) {
           ended = true
           return dispatch()

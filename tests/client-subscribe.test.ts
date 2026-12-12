@@ -278,3 +278,127 @@ describe("client.subscribe (서버 종료 · 구독 불가 서버 · 연결 오�
     })
   })
 })
+
+describe("client.subscribe lastActivityAt · idleTimeoutMs (가짜 타이머)", () => {
+  const encoder = new TextEncoder()
+  const ACK = `data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/subscriptions/acknowledged", params: { notifications: { resourceSubscriptions: ["docs://readme"] } } })}\n\n`
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+  /** 시험이 직접 보내는 SSE 응답 */
+  function stream(opts: { ack?: boolean } = {}) {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+        if (opts.ack !== false) c.enqueue(encoder.encode(ACK))
+      },
+    })
+    const fetch = (async () => new Response(body, { headers: { "content-type": "text/event-stream" } })) as typeof globalThis.fetch
+    return { fetch, send: (text: string) => controller.enqueue(encoder.encode(text)) }
+  }
+
+  test("keepalive 주석만 오는 동안에도 lastActivityAt 갱신", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 })
+    const s = stream()
+    const sub = await createClient({ url: "http://mext.test/mcp", fetch: s.fetch }).subscribe(["docs://readme"])
+    assert.equal(sub.lastActivityAt, 1_000)
+    t.mock.timers.tick(15_000)
+    s.send(": keepalive\n\n")
+    await flush()
+    assert.equal(sub.lastActivityAt, 16_000)
+    t.mock.timers.tick(15_000)
+    s.send(": keepalive\n\n")
+    await flush()
+    assert.equal(sub.lastActivityAt, 31_000)
+    sub.close()
+    assert.deepEqual(await sub.closed, { reason: "client" })
+  })
+
+  test("idleTimeoutMs 미지정 = 아무것도 오지 않아도 끝나지 않는다", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream()
+    const sub = await createClient({ url: "http://mext.test/mcp", fetch: s.fetch }).subscribe(["docs://readme"])
+    let ended = false
+    void sub.closed.then(() => (ended = true))
+    t.mock.timers.tick(3_600_000)
+    await flush()
+    assert.equal(ended, false)
+    sub.close()
+  })
+
+  test("idleTimeoutMs 초과 (ack 뒤 무수신) = closed error REMOTE_ERROR transport stream", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream()
+    const sub = await createClient({ url: "http://mext.test/mcp", fetch: s.fetch }).subscribe(["docs://readme"], { idleTimeoutMs: 40_000 })
+    t.mock.timers.tick(39_000)
+    s.send(": keepalive\n\n") // 활동 → 제한 시간 다시 시작
+    await flush()
+    t.mock.timers.tick(39_000)
+    await flush()
+    assert.equal(sub.lastActivityAt, 39_000)
+    t.mock.timers.tick(1_000)
+    const end = await sub.closed
+    assert.ok(end.reason === "error")
+    assert.ok(end.error instanceof CallError && end.error.code === "REMOTE_ERROR")
+    assert.deepEqual(end.error.details.transport, { kind: "stream", status: 200 })
+    assert.equal(end.error.status, 200)
+  })
+
+  test("idleTimeoutMs 안에 주석이 계속 오면 끝나지 않는다", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream()
+    const sub = await createClient({ url: "http://mext.test/mcp", fetch: s.fetch }).subscribe(["docs://readme"], { idleTimeoutMs: 20_000 })
+    let ended = false
+    void sub.closed.then(() => (ended = true))
+    for (let i = 0; i < 5; i++) {
+      t.mock.timers.tick(15_000)
+      s.send(": keepalive\n\n")
+      await flush()
+    }
+    assert.equal(ended, false)
+    sub.close()
+  })
+
+  test("ack 전 idle 초과 = subscribe reject (REMOTE_ERROR transport stream)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream({ ack: false })
+    const pending = createClient({ url: "http://mext.test/mcp", fetch: s.fetch }).subscribe(["docs://readme"], { idleTimeoutMs: 5_000 })
+    const result = pending.then(() => assert.fail("resolved"), (e: unknown) => e)
+    await flush()
+    t.mock.timers.tick(5_000)
+    const error = await result
+    assert.ok(isCallError(error, "REMOTE_ERROR"))
+    assert.deepEqual(error.details.transport, { kind: "stream", status: 200 })
+  })
+
+  test("idleTimeoutMs 구독을 close() 하면 타이머 해제 = 제한 시간을 넘겨도 closed client", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream()
+    const sub = await createClient({ url: "http://mext.test/mcp", fetch: s.fetch }).subscribe(["docs://readme"], { idleTimeoutMs: 5_000 })
+    sub.close()
+    t.mock.timers.tick(60_000)
+    await flush()
+    assert.deepEqual(await sub.closed, { reason: "client" })
+  })
+
+  test("ack 전 idle 대기 중 signal abort = signal.reason 으로 reject (REMOTE_ERROR 아님)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 })
+    const s = stream({ ack: false })
+    const controller = new AbortController()
+    const reason = new Error("stop")
+    const result = createClient({ url: "http://mext.test/mcp", fetch: s.fetch })
+      .subscribe(["docs://readme"], { idleTimeoutMs: 5_000, signal: controller.signal })
+      .then(() => assert.fail("resolved"), (e: unknown) => e)
+    await flush()
+    controller.abort(reason)
+    assert.equal(await result, reason)
+    t.mock.timers.tick(60_000)
+  })
+
+  test("idleTimeoutMs 가 양수 · 2^31-1 이하가 아니면 TypeError", async () => {
+    const client = createClient({ url: "http://mext.test/mcp", fetch: stream().fetch })
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]) {
+      await assert.rejects(client.subscribe(["docs://readme"], { idleTimeoutMs: bad }), TypeError)
+    }
+  })
+})
