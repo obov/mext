@@ -288,7 +288,7 @@ function suite(date: () => string, label: string): void {
       await timed(`bundle ${date()}`, () => bundleWorker(join(project, ".mext/handler.js"), module, { compatibilityDate: date(), projectRoot: project }))
       // Durable Object 서비스 (MextStateObject, 메모리 저장) = s1 · s2 의 외부 store
       const stateModule = join(work, `state-${date()}.mjs`)
-      await bundleWorker(join(project, "state-object.ts"), stateModule, { compatibilityDate: date(), projectRoot: project })
+      await timed(`bundle state ${date()}`, () => bundleWorker(join(project, "state-object.ts"), stateModule, { compatibilityDate: date(), projectRoot: project }))
       const service = (name: string, bindings: Record<string, string>) => ({ name, module, compatibilityDate: date(), bindings })
       const stored = (name: string) => ({ ...service(name, { MEXT_SECRET: SECRET }), durableObjectBindings: { MEXT_STATE: { className: STATE_CLASS, serviceName: "state" } } })
       workerd = await timed(`workerd start ${date()}`, () =>
@@ -486,7 +486,7 @@ function suite(date: () => string, label: string): void {
       const sync = await call(urls.s2!, "ops.build", { name: "app" })
       assert.equal(sync.resultType, "complete")
       assert.deepEqual(sync.structuredContent, { built: "app", task: false })
-      // 다른 isolate 에서도 다른 주체 · 없는 id = 없는 task
+      // 없는 id = 없는 task (-32602)
       const unknown = await readRpc(await rpc(urls.s2!, "tasks/get", { taskId: "AAAAAAAAAAAAAAAAAAAAAA" }, { headers: { "Mcp-Name": "AAAAAAAAAAAAAAAAAAAAAA" } }))
       assert.equal(unknown.error?.code, -32602, JSON.stringify(unknown))
     })

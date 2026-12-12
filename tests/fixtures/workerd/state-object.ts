@@ -14,7 +14,9 @@ export class MextStateObject extends DurableObject {
     return (await this.live(key))?.value
   }
 
+  /** ttlMs 검사 = memoryState 와 같다 (양수만) */
   async set(key: string, value: string, ttlMs: number): Promise<void> {
+    if (!(ttlMs > 0)) throw new RangeError("ttlMs must be a positive number")
     await this.ctx.storage.put<Entry>(key, { value, expiresAt: Date.now() + ttlMs })
   }
 
@@ -29,6 +31,7 @@ export class MextStateObject extends DurableObject {
     return entry?.value
   }
 
+  /** 만료 값은 읽을 때만 지운다 (alarm · 주기 정리 없음 = 시험용. 실제 어댑터는 alarm 등으로 정리) */
   private async live(key: string): Promise<Entry | undefined> {
     const entry = await this.ctx.storage.get<Entry>(key)
     if (entry === undefined) return undefined
