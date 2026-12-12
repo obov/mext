@@ -40,7 +40,8 @@ export async function bundleWorker(
     absWorkingDir: options.projectRoot,
     outfile,
     keepNames: true,
-    external: ["__STATIC_CONTENT_MANIFEST"],
+    // cloudflare:* = workerd 내장 (wrangler 의 cloudflare-internal 플러그인과 같다)
+    external: ["__STATIC_CONTENT_MANIFEST", "cloudflare:*"],
     format: "esm",
     target: "es2024",
     supported: { "import-source": true, using: true },
@@ -150,6 +151,10 @@ export interface WorkerdService {
   compatibilityFlags?: string[]
   /** 텍스트 바인딩 (nodejs_compat + compat date ≥ 2025-04-01 = process.env 로도 보인다) */
   bindings?: Record<string, string>
+  /** Durable Object namespace 바인딩: 이름 → 다른 서비스 (serviceName) 가 정의한 className (cross-script) */
+  durableObjectBindings?: Record<string, { className: string; serviceName: string }>
+  /** 이 서비스 모듈이 export 하는 Durable Object 클래스. 저장소 = 메모리 (프로세스 종료 = 소멸) */
+  durableObjects?: string[]
 }
 
 export interface Workerd {
@@ -172,13 +177,20 @@ export function workerdConfig(services: readonly WorkerdService[], configDir: st
   lines.push(`  sockets = [${services.map((s) => `(name = ${capnpString(s.name)}, address = "127.0.0.1:0", http = (), service = ${capnpString(s.name)})`).join(", ")}],`)
   lines.push(`);`)
   for (const s of services) {
-    const bindings = Object.entries(s.bindings ?? {}).map(([k, v]) => `(name = ${capnpString(k)}, text = ${capnpString(v)})`)
+    const bindings = [
+      ...Object.entries(s.bindings ?? {}).map(([k, v]) => `(name = ${capnpString(k)}, text = ${capnpString(v)})`),
+      ...Object.entries(s.durableObjectBindings ?? {}).map(
+        ([k, v]) => `(name = ${capnpString(k)}, durableObjectNamespace = (className = ${capnpString(v.className)}, serviceName = ${capnpString(v.serviceName)}))`,
+      ),
+    ]
+    const objects = (s.durableObjects ?? []).map((c) => `(className = ${capnpString(c)}, uniqueKey = ${capnpString(`${s.name}-${c}`)})`)
     lines.push(
       `const ${s.name} :Workerd.Worker = (`,
       `  modules = [(name = "worker.mjs", esModule = embed ${capnpString(relative(configDir, s.module))})],`,
       `  compatibilityDate = ${capnpString(s.compatibilityDate)},`,
       `  compatibilityFlags = [${(s.compatibilityFlags ?? ["nodejs_compat"]).map(capnpString).join(", ")}],`,
       `  bindings = [${bindings.join(", ")}],`,
+      ...(objects.length > 0 ? [`  durableObjectNamespaces = [${objects.join(", ")}],`, `  durableObjectStorage = (inMemory = void),`] : []),
       `);`,
     )
   }
