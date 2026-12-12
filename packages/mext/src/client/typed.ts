@@ -77,7 +77,7 @@ export class CallError<Code extends string = string> extends Error {
   readonly body: Record<string, unknown>
   /** 호출한 명령어 ID */
   readonly command: string
-  /** HTTP status (401 · JSON-RPC 오류) */
+  /** HTTP status (401 · JSON-RPC 오류 · 전송 실패 http · stream = 받은 응답의 상태, stream 은 200 일 수 있다) */
   readonly status: number | undefined
 
   constructor(body: Record<string, unknown> & { code: Code; message: string }, command: string, options: { status?: number; cause?: unknown } = {}) {
@@ -646,7 +646,14 @@ function normalize(error: unknown, command: string, signal: AbortSignal | undefi
     const task = { taskId: error.taskId, status: error.status, ...(error.error ? { error: error.error } : {}) }
     return new CallError({ code: "REMOTE_ERROR", message: error.message, task }, command, { cause: error })
   }
-  if (error instanceof RemoteTransportError) return new CallError({ code: "REMOTE_ERROR", message: error.message }, command, { cause: error })
+  if (error instanceof RemoteTransportError) {
+    const transport = error.kind ? { kind: error.kind, ...(error.status === undefined ? {} : { status: error.status }) } : undefined
+    return new CallError(
+      { code: "REMOTE_ERROR", message: error.message, ...(transport ? { transport } : {}) },
+      command,
+      { cause: error, ...(error.status === undefined ? {} : { status: error.status }) },
+    )
+  }
   return error
 }
 

@@ -7,6 +7,7 @@ export {
   RemoteInputRequiredError,
   RemoteRpcError,
   RemoteTransportError,
+  type RemoteTransportKind,
   RemoteUnauthorizedError,
 } from "./client.ts"
 export type {

@@ -210,7 +210,31 @@ describe("client.subscribe (서버 종료 · 구독 불가 서버 · 연결 오�
 
   test("연결 실패 = CallError REMOTE_ERROR", async () => {
     const client = createClient({ url: "http://127.0.0.1:1/mcp", token: "plain" })
-    await assert.rejects(client.subscribe(["docs://readme"]), (error) => isCallError(error, "REMOTE_ERROR"))
+    await assert.rejects(client.subscribe(["docs://readme"]), (error) => {
+      assert.ok(isCallError(error, "REMOTE_ERROR"))
+      assert.deepEqual(error.details.transport, { kind: "connect" })
+      assert.equal(error.status, undefined)
+      return true
+    })
+  })
+
+  test("ack 전 비 JSON-RPC HTTP 응답 (502) = REMOTE_ERROR transport http · status 502", async () => {
+    const client = createClient({ url: "http://mext.test/mcp", fetch: async () => new Response("<html>Bad Gateway</html>", { status: 502, headers: { "content-type": "text/html" } }) })
+    await assert.rejects(client.subscribe(["docs://readme"]), (error) => {
+      assert.ok(isCallError(error, "REMOTE_ERROR"))
+      assert.deepEqual(error.details.transport, { kind: "http", status: 502 })
+      assert.equal(error.status, 502)
+      return true
+    })
+  })
+
+  test("ack 전 스트림 종료 = REMOTE_ERROR transport stream", async () => {
+    const client = createClient({ url: "http://mext.test/mcp", fetch: async () => new Response("", { headers: { "content-type": "text/event-stream" } }) })
+    await assert.rejects(client.subscribe(["docs://readme"]), (error) => {
+      assert.ok(isCallError(error, "REMOTE_ERROR"))
+      assert.deepEqual(error.details.transport, { kind: "stream", status: 200 })
+      return true
+    })
   })
 
   test("ack 뒤 스트림 오류 = closed error (CallError REMOTE_ERROR, reject 없음)", async () => {
@@ -235,6 +259,8 @@ describe("client.subscribe (서버 종료 · 구독 불가 서버 · 연결 오�
     const end = await sub.closed
     assert.equal(end.reason, "error")
     assert.ok(end.reason === "error" && end.error instanceof CallError && end.error.code === "REMOTE_ERROR")
+    assert.deepEqual(end.error.details.transport, { kind: "stream", status: 200 })
+    assert.equal(end.error.status, 200)
   })
 
   test("ack 전 JSON-RPC 오류 = CallError REMOTE_ERROR (rpc)", async () => {
