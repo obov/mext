@@ -239,4 +239,66 @@ describe("subscribe reconnect (서버 재시작)", () => {
     sub.close()
     await b.close()
   })
+
+  test("idleTimeoutMs: idle 초과 = closed error 와 같은 끊김 → 기본 재시도 대상. 타이머는 스트림마다 새로 시작, 대기 중 lastActivityAt 갱신 없음", async () => {
+    // keepalive 주석이 오지 않도록 idle 을 짧게 (서버 keepalive 는 15초)
+    const server = await start(0)
+    const client = createClient({ url: server.url })
+    const statuses: ReconnectStatus[] = []
+    const resubs: number[] = []
+    let atReconnecting = 0
+    let during = 0
+    const sub = await client.subscribe(["docs://readme"], {
+      idleTimeoutMs: 150,
+      reconnect: {
+        initialDelayMs: 300,
+        maxDelayMs: 300,
+        jitter: false,
+        onStatus: (s) => {
+          statuses.push(s)
+          if (s.state === "reconnecting") {
+            atReconnecting = sub.lastActivityAt
+            setTimeout(() => (during = sub.lastActivityAt), 100)
+          }
+        },
+        onResubscribe: ({ attempt }) => resubs.push(attempt),
+      },
+    })
+    await until(() => resubs.length >= 2) // 첫 idle → 재구독 → 새 스트림도 idle → 재구독
+    const first = statuses.find((s) => s.state === "reconnecting")
+    assert.equal(first?.state === "reconnecting" && first.cause.reason, "error")
+    const cause = first?.state === "reconnecting" && first.cause.reason === "error" ? first.cause.error : undefined
+    assert.equal(cause?.code, "REMOTE_ERROR")
+    assert.deepEqual((cause?.details.transport as { kind: string } | undefined)?.kind, "stream")
+    assert.ok(atReconnecting > 0)
+    assert.equal(during, atReconnecting)
+    assert.deepEqual(resubs.slice(0, 2), [1, 1]) // ack 마다 attempt 초기화
+    sub.close()
+    await server.close()
+  })
+
+  test("idleTimeoutMs: 재구독 시도의 ack 전 idle 초과 = 그 시도 실패 → 다음 시도 (maxAttempts 소진 시 closed = 마지막 오류)", async () => {
+    const server = await start(0)
+    const base = globalThis.fetch
+    let calls = 0
+    const stalled = (): Response => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "content-type": "text/event-stream" } })
+    const client = createClient({
+      url: server.url,
+      fetch: ((i, init) => (++calls === 1 ? base(i, init) : Promise.resolve(stalled()))) as typeof fetch,
+    })
+    const statuses: ReconnectStatus[] = []
+    const sub = await client.subscribe(["docs://readme"], {
+      idleTimeoutMs: 100,
+      reconnect: { initialDelayMs: 10, maxDelayMs: 10, jitter: false, maxAttempts: 2, onStatus: (s) => statuses.push(s) },
+    })
+    await server.close() // 첫 스트림 종료 → 재구독 (모두 ack 없이 멈춤)
+    const end = await sub.closed
+    assert.equal(end.reason, "error")
+    assert.equal(end.reason === "error" && (end.error.details.transport as { kind: string }).kind, "stream")
+    assert.equal(calls, 3) // 첫 subscribe + 시도 2회
+    assert.deepEqual(
+      statuses.map((s) => (s.state === "reconnecting" ? s.attempt : s.state)),
+      [1, 2],
+    )
+  })
 })
